@@ -153,6 +153,16 @@ Scheduled market monitors live in `.cursor/automations/` — enable those only v
 
 Do **not** parallelize heavy read-only routes (`/api/ai/eod-trade-report/*`, `/api/ai/eod-local-base-replay/*`, `/api/ai/radar-scorecard/*`). One date at a time; `sleep` ≥2s between calls (`NQ_API_DELAY_S` in audit scripts). Prefer local premium-tape replay from cached `radar-YYYY-MM-DD.zip` when batching many sessions.
 
+### Failure-week gate replay (post-merge check)
+
+After stabilization merges, re-check Nov 25–27 material losers against **current** `Settings()` (hydrated `executionChart`, day policy, post-win state):
+
+```bash
+backend/.venv/bin/python backend/scripts/failure_week_gate_replay.py --closed /path/to/closed-export.json
+```
+
+Writes `/opt/cursor/artifacts/failure-week-replay-latest.{json,md}`. Optional `--api-base https://api.jashuvatrade.xyz`, `--min-loss`, `--dates`.
+
 ### Radar / EOD storage (analysis-only from Aug 26+)
 - Intraday telemetry lives under `{TRADE_STORE_DIR}/radar_archives/telemetry/` (`*.premium.jsonl`, `*.funnel.jsonl`).
 - At **16:00 IST finalize**, the daily ZIP (`radar-YYYY-MM-DD.zip`) keeps only what EOD replay needs: **premium tape**, **funnel events**, **scorecard**, and radar entries. Alerts tape and pipeline history are **not** stored by default.
