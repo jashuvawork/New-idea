@@ -167,12 +167,19 @@ def session_call_near_day_high_blocked(
     from app.engines.index_tick_helpers import resolve_index_session
     from app.engines.session_intent_authority import resolve_session_intent
 
-    intent = resolve_session_intent(sym, snap, state, settings=settings)
-    meta["sessionIntent"] = intent
-
+    from app.engines.day_mode_counter_trap import day_mode_counter_near_extreme_chase_blocked
     from app.engines.session_intent_authority import _local_pad_from_candidate
 
     local_pad = _local_pad_from_candidate(candidate)
+    dm_blocked, dm_reason, dm_meta = day_mode_counter_near_extreme_chase_blocked(
+        side, snap, state, local_pad=local_pad, settings=settings,
+    )
+    meta.update(dm_meta)
+    if dm_blocked:
+        return True, dm_reason, meta
+
+    intent = resolve_session_intent(sym, snap, state, settings=settings)
+    meta["sessionIntent"] = intent
     near_cap = float(
         getattr(settings, "session_intent_counter_near_base_max_pct", 8.0) or 8.0
     )
