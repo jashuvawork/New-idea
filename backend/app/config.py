@@ -2103,6 +2103,11 @@ class Settings(BaseSettings):
     fake_trap_day_mode_counter_side_chopish_enabled: bool = True
     fake_trap_day_mode_counter_side_min_pad_pct: float = 10.0
     fake_trap_day_mode_counter_side_suppress_fade_waivers: bool = True
+    # Nov27 NIFTY CE @ HOD: block BEARISH DAY + mid-pad CE near session high (PE mirror at low).
+    day_mode_counter_near_extreme_enabled: bool = True
+    day_mode_counter_near_extreme_off_pct: float = 0.20
+    day_mode_counter_near_extreme_min_pad_pct: float = 10.0
+    index_rally_flip_deny_counter_day_near_extreme: bool = True
     counter_day_block_post_spike_red_candle_exec: bool = True
     counter_day_post_spike_min_big_red_bars: int = 1
     counter_day_post_spike_min_drawdown_pct: float = 8.0
@@ -4329,7 +4334,7 @@ class Settings(BaseSettings):
     session_slide_open_lane_end_minute: int = 45
     session_slide_open_put_max_local_pad_pct: float = 22.0
     session_call_near_day_high_block_enabled: bool = True
-    session_call_near_day_high_off_high_pct: float = 0.15
+    session_call_near_day_high_off_high_pct: float = 0.22
     session_call_near_day_high_min_session_move_pct: float = 25.0
     session_post_win_afternoon_hard_block_enabled: bool = True
     session_post_win_afternoon_start_hour: int = 11

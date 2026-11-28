@@ -204,6 +204,8 @@ def index_rally_side_flip_bypass(
     side: Side | str,
     snap: SymbolSnapshot,
     *,
+    state: Any = None,
+    local_pad: float = 0.0,
     settings: Any = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """
@@ -230,6 +232,22 @@ def index_rally_side_flip_bypass(
     locked = session_locked_side(sym)
     direction = market_direction(snap)
     breadth = (snap.breadth.bias or "NEUTRAL").upper() if snap.breadth else "NEUTRAL"
+
+    if bool(
+        getattr(settings, "index_rally_flip_deny_counter_day_near_extreme", True)
+    ) and float(local_pad or 0) > 0:
+        from app.engines.day_mode_counter_trap import index_rally_flip_denied_counter_day_at_extreme
+
+        denied, deny_reason, deny_meta = index_rally_flip_denied_counter_day_at_extreme(
+            sym,
+            side_v,
+            snap,
+            state,
+            local_pad=float(local_pad or 0),
+            settings=settings,
+        )
+        if denied:
+            return False, deny_reason, deny_meta
 
     if side_v == "CALL":
         return _call_rally_bypass(

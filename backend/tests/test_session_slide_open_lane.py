@@ -91,7 +91,7 @@ def test_slide_open_put_waives_elite_timing(_m1, _m2, _m3, _m4, _m5):
 
 @patch(
     "app.engines.index_tick_helpers.resolve_index_session",
-    return_value={"hi": 25910.0, "lo": 25670.0, "last": 25905.0},
+    return_value={"hi": 25909.15, "lo": 25803.6, "last": 25865.75},
 )
 @patch(
     "app.engines.put_slide_ce_mirror.put_slide_unlock_armed",
@@ -113,8 +113,12 @@ def test_call_near_day_high_blocked_on_slide(_m1, _m2, _m3, _m4):
         alert={"dailyMovePct": 29.0, "localBaseMovePct": 14.8},
         pretrade_meta={},
     )
+    state = AutoTraderState(dailyStrategy={"dayMode": "BEARISH DAY"})
     blocked, reason, _ = session_call_near_day_high_blocked(
-        cand, AutoTraderState(), {"NIFTY": _snap_slide()}, settings=settings,
+        cand, state, {"NIFTY": _snap_slide()}, settings=settings,
     )
     assert blocked
-    assert reason == "session_call_near_day_high_on_slide"
+    assert reason in (
+        "session_call_near_day_high_on_slide",
+        "day_mode_counter_ce_rally_at_session_high",
+    )

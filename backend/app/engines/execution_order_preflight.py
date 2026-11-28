@@ -116,6 +116,7 @@ def execution_order_preflight_blocked(
     premium_chart: Optional[PremiumChart] = None,
     premium_candles_1m: Optional[list] = None,
     chart_meta: Optional[dict[str, Any]] = None,
+    state: Any = None,
     settings: Any = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """
@@ -133,13 +134,31 @@ def execution_order_preflight_blocked(
     meta["freshAlertPremium"] = alert.get("premium")
     meta["freshAlertVelocity3s"] = alert.get("velocity3s")
 
+    pad = float(
+        alert.get("localBaseMovePct")
+        or alert.get("localPadPct")
+        or alert.get("padPct")
+        or 0
+    )
+    if pad <= 0:
+        from app.engines.session_intent_authority import _local_pad_from_candidate
+
+        pad = _local_pad_from_candidate(candidate)
+    if pad > 0:
+        alert = {**alert, "localBaseMovePct": pad}
+        meta["freshAlertLocalPadPct"] = round(pad, 2)
+
     from app.engines.index_extreme_launch_block import index_extreme_launch_preflight_blocked
 
+    trader_state = state or getattr(candidate, "trader_state", None) or getattr(
+        candidate, "state", None,
+    )
     extreme_blocked, extreme_reason, extreme_meta = index_extreme_launch_preflight_blocked(
         getattr(candidate, "side", None),
         snap,
         premium_chart=premium_chart,
         alert=alert,
+        state=trader_state,
         settings=settings,
     )
     meta["indexExtremeLaunch"] = extreme_meta

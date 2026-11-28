@@ -9,6 +9,7 @@ import pytest
 from app.engines.day_mode_counter_trap import (
     counter_day_exec_post_spike_red_candle_blocked,
     counter_day_mode_side,
+    day_mode_counter_near_extreme_chase_blocked,
     day_mode_counter_side_trap_chopish,
 )
 from app.engines.explosion_detector import ExplosionEvent
@@ -164,6 +165,28 @@ def _make_candles_spike_dump(base: float, peak: float, ltp: float) -> list:
     o_b, c_b = c_red, ltp
     candles.append([0, o_b, max(o_b, ltp) + 1, min(o_b, ltp) - 1, c_b])
     return candles
+
+
+@patch("app.engines.index_tick_helpers.resolve_index_session")
+def test_day_mode_counter_ce_at_session_high_nov27(mock_ext):
+    mock_ext.return_value = {
+        "hi": 25909.15,
+        "lo": 25803.6,
+        "last": 25865.75,
+        "open": 25836.0,
+    }
+    state = AutoTraderState(dailyStrategy={"dayMode": "BEARISH DAY"})
+    snap = _snap()
+    blocked, reason, meta = day_mode_counter_near_extreme_chase_blocked(
+        Side.CALL,
+        snap,
+        state,
+        local_pad=14.84,
+        settings=_settings(),
+    )
+    assert blocked
+    assert reason == "day_mode_counter_ce_rally_at_session_high"
+    assert meta.get("offSessionHighPct", 99) < 0.2
 
 
 def test_counter_day_exec_red_candle_trap():

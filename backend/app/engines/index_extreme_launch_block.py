@@ -94,6 +94,7 @@ def index_extreme_launch_preflight_blocked(
     *,
     premium_chart: Optional[PremiumChart] = None,
     alert: Optional[dict[str, Any]] = None,
+    state: Any = None,
     settings: Any = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """
@@ -180,8 +181,14 @@ def index_extreme_launch_preflight_blocked(
         if bool(getattr(settings, "pre_entry_index_extreme_allow_slide_flip_waiver", True)):
             from app.engines.index_rally_side_flip import index_rally_side_flip_bypass
 
+            pad = _local_pad_pct_from_alert(alert)
             slide_ok, slide_reason, slide_meta = index_rally_side_flip_bypass(
-                sym, Side.PUT, snap, settings=settings,
+                sym,
+                Side.PUT,
+                snap,
+                state=state,
+                local_pad=pad,
+                settings=settings,
             )
             meta["indexSlideFlipWaiver"] = {
                 "ok": slide_ok,
@@ -216,8 +223,14 @@ def index_extreme_launch_preflight_blocked(
         if bool(getattr(settings, "pre_entry_index_extreme_allow_rally_flip_waiver", True)):
             from app.engines.index_rally_side_flip import index_rally_side_flip_bypass
 
+            pad = _local_pad_pct_from_alert(alert)
             rally_ok, rally_reason, rally_meta = index_rally_side_flip_bypass(
-                sym, Side.CALL, snap, settings=settings,
+                sym,
+                Side.CALL,
+                snap,
+                state=state,
+                local_pad=pad,
+                settings=settings,
             )
             meta["indexRallyFlipWaiver"] = {
                 "ok": rally_ok,

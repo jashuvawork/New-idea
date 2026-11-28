@@ -3423,6 +3423,7 @@ async def _open_from_candidate(
         premium_chart=prem_chart_obj,
         premium_candles_1m=(chart_meta or {}).get("_premiumCandles1m"),
         chart_meta=chart_meta if chart_meta else None,
+        state=state,
         settings=settings,
     )
     ctx_extra["executionOrderPreflight"] = pre_meta
