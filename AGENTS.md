@@ -165,6 +165,8 @@ Writes `/opt/cursor/artifacts/failure-week-replay-latest.{json,md}`. Optional `-
 
 Winner collateral check (same script): `--audit winners --dates all --min-win 5000 --skip-postwin-second-leg` → `winner-gate-impact-latest.{json,md}`.
 
+Day-type / old-vs-current stack (last two weeks + 5y context): `backend/.venv/bin/python backend/scripts/day_stack_historical_audit.py` → `day-readiness-historical-audit.{json,md}`.
+
 ### Radar / EOD storage (analysis-only from Aug 26+)
 - Intraday telemetry lives under `{TRADE_STORE_DIR}/radar_archives/telemetry/` (`*.premium.jsonl`, `*.funnel.jsonl`).
 - At **16:00 IST finalize**, the daily ZIP (`radar-YYYY-MM-DD.zip`) keeps only what EOD replay needs: **premium tape**, **funnel events**, **scorecard**, and radar entries. Alerts tape and pipeline history are **not** stored by default.
