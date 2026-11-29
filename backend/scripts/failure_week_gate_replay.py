@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.request
 from contextlib import contextmanager
@@ -29,6 +30,9 @@ DEFAULT_DATES = ("2026-11-25", "2026-11-26", "2026-11-27")
 DEFAULT_MIN_LOSS = -4000.0
 OUT_JSON = Path("/opt/cursor/artifacts/failure-week-replay-latest.json")
 OUT_MD = Path("/opt/cursor/artifacts/failure-week-replay-latest.md")
+WIN_JSON = Path("/opt/cursor/artifacts/winner-gate-impact-latest.json")
+WIN_MD = Path("/opt/cursor/artifacts/winner-gate-impact-latest.md")
+DEFAULT_MIN_WIN = 5000.0
 
 # Canonical legs from the Nov stabilization incident (overridden by --closed / --api).
 DEFAULT_FAILURE_WEEK_LEGS = (
@@ -424,6 +428,10 @@ def _eval_leg(
     verdict["wouldBlockOnMain"] = len(blocks) > 0
     verdict["meta"] = meta
     verdict["localPadPct"] = round(local_pad, 2)
+    verdict["beforeEntryEarliest"] = at.hour * 60 + at.minute < earliest_m
+    verdict["entryBeforeClockOnly"] = bool(blocks) and all(
+        b.startswith("entry_before_") for b in blocks
+    )
     return verdict
 
 
@@ -452,15 +460,100 @@ def _select_legs(
     trades: list[dict[str, Any]],
     dates: tuple[str, ...],
     min_loss: float,
+    *,
+    all_dates: bool = False,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for t in trades:
         d = str(t.get("sessionDate") or "")[:10]
         pnl = float(t.get("pnlInr") or 0)
-        if d in dates and pnl <= min_loss + 1e-6:
+        if not all_dates and d not in dates:
+            continue
+        if pnl <= min_loss + 1e-6:
             out.append(t)
     out.sort(key=lambda x: (x.get("sessionDate"), x.get("openedAt")))
     return out
+
+
+def _select_winner_legs(
+    trades: list[dict[str, Any]],
+    dates: tuple[str, ...],
+    min_win: float,
+    *,
+    all_dates: bool = False,
+    skip_postwin_second_leg: bool = False,
+    min_prior_win_inr: float = 2000.0,
+) -> list[dict[str, Any]]:
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    for t in trades:
+        if str(t.get("status", "")).upper() != "CLOSED":
+            continue
+        d = str(t.get("sessionDate") or "")[:10]
+        if d:
+            by_day.setdefault(d, []).append(t)
+
+    out: list[dict[str, Any]] = []
+    for t in trades:
+        if str(t.get("status", "")).upper() != "CLOSED":
+            continue
+        d = str(t.get("sessionDate") or "")[:10]
+        pnl = float(t.get("pnlInr") or 0)
+        if not all_dates and dates and d not in dates:
+            continue
+        if pnl < min_win - 1e-6:
+            continue
+        if skip_postwin_second_leg:
+            at = _parse_ts(t.get("openedAt"))
+            side = str(t.get("side") or "").upper()
+            if at and d in by_day:
+                prior_win = False
+                for p in by_day[d]:
+                    pat = _parse_ts(p.get("openedAt"))
+                    if pat is None or pat >= at:
+                        continue
+                    if str(p.get("side") or "").upper() != side:
+                        continue
+                    if float(p.get("pnlInr") or 0) >= min_prior_win_inr:
+                        prior_win = True
+                        break
+                if prior_win:
+                    continue
+        out.append(t)
+    out.sort(key=lambda x: (-float(x.get("pnlInr") or 0), x.get("openedAt")))
+    return out
+
+
+def _classify_winner_blocks(row: dict[str, Any]) -> dict[str, Any]:
+    blocks = list(row.get("blocks") or [])
+    tags: list[str] = []
+    if row.get("entryBeforeClockOnly"):
+        tags.append("clock_only")
+    if any("entry_before_" in b for b in blocks):
+        tags.append("entry_clock")
+    if any("day_mode_counter" in b or "session_high" in b or "participation_veto" in b for b in blocks):
+        tags.append("midpad_session_extreme")
+    if any("post_win" in b for b in blocks):
+        tags.append("post_win_afternoon")
+    if any("live_entry_score_0" in b for b in blocks):
+        tags.append("stale_preflight_score_untrusted")
+    if any("new_session_base" in b for b in blocks):
+        tags.append("nsb_path")
+    structural = [
+        b for b in blocks
+        if not any(
+            x in b
+            for x in (
+                "live_entry_score_0",
+                "post_win",
+                "session_post_win",
+            )
+        )
+    ]
+    row["blockTags"] = tags
+    row["structuralWouldBlock"] = len(structural) > 0
+    row["structuralBlockers"] = structural
+    row["trustworthyBlock"] = row.get("structuralWouldBlock") and "stale_preflight_score_untrusted" not in tags
+    return row
 
 
 def _settings_snapshot(settings: Any) -> dict[str, Any]:
@@ -514,41 +607,165 @@ def _write_reports(summary: dict[str, Any], out_json: Path, out_md: Path) -> Non
     out_md.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _write_winner_reports(summary: dict[str, Any], out_json: Path, out_md: Path) -> None:
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    ss = summary["settingsSnapshot"]
+    lines = [
+        "# Winner gate impact audit (current `Settings()` stack)",
+        "",
+        f"- Entry earliest: **{ss['entryEarliest']}** IST",
+        f"- Min win filter: **₹{summary['filters']['minWinInr']:,.0f}**",
+        "",
+        "| Leg | Entry | Before 10:00? | Live PnL | Block on main? | Blockers |",
+        "|-----|-------|---------------|----------|----------------|----------|",
+    ]
+    for r in summary.get("legs") or []:
+        blockers = "; ".join(r.get("blocks") or []) or "—"
+        blocked = r.get("wouldBlockOnMain")
+        blocked_s = "YES" if blocked else ("NO" if blocked is False else "?")
+        pre_10 = "yes" if r.get("beforeEntryEarliest") else "no"
+        lines.append(
+            f"| {r['leg']} | {r.get('entryIst')} | {pre_10} | "
+            f"{r.get('pnlInr'):,.0f} | **{blocked_s}** | {blockers} |"
+        )
+    lines.extend(
+        [
+            "",
+            f"**{summary['blockedCount']}/{summary['legCount']}** winners blocked (full stack, includes stale ticket preflight).",
+            f"**{summary['structuralBlockCount']}/{summary['legCount']}** blocked on **trustworthy structural** gates only.",
+            f"**{summary['clockOnlyCount']}** blocked **only** by entry clock.",
+            f"**{summary['preEntryEarliestWinners']}** winners entered before earliest clock.",
+            f"**{summary['midPadAtHighCount']}** flagged mid-pad @ session extreme / participation veto.",
+            "",
+            "### Interpretation",
+            "- `stale_preflight_score_*` often fires on **stored tickets** (score 0) — not reliable for winners.",
+            "- Post-win afternoon blocks are **expected** on **second same-side legs** after a big win.",
+            "",
+            "Run: `backend/.venv/bin/python backend/scripts/failure_week_gate_replay.py "
+            "--audit winners --dates all --min-win 5000 --closed /path/to/closed.json`",
+        ]
+    )
+    out_md.write_text("\n".join(lines), encoding="utf-8")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Replay failure-week legs against current gates.")
+    parser = argparse.ArgumentParser(description="Replay legs against current gates (loss or winner audit).")
     parser.add_argument("--closed", type=Path, default=Path("/tmp/closed80.json"))
     parser.add_argument("--api-base", default="", help="Optional API base (e.g. https://api.jashuvatrade.xyz)")
-    parser.add_argument("--dates", default=",".join(DEFAULT_DATES))
+    parser.add_argument(
+        "--audit",
+        choices=("losses", "winners"),
+        default="losses",
+        help="losses = failure-week material losers; winners = upside impact audit",
+    )
+    parser.add_argument(
+        "--dates",
+        default=",".join(DEFAULT_DATES),
+        help="Comma-separated session dates, or 'all'",
+    )
     parser.add_argument("--min-loss", type=float, default=DEFAULT_MIN_LOSS)
-    parser.add_argument("--out-json", type=Path, default=OUT_JSON)
-    parser.add_argument("--out-md", type=Path, default=OUT_MD)
+    parser.add_argument("--min-win", type=float, default=DEFAULT_MIN_WIN)
+    parser.add_argument(
+        "--skip-postwin-second-leg",
+        action="store_true",
+        help="Winner audit: drop same-side legs after another same-day win ≥₹2k",
+    )
+    parser.add_argument("--out-json", type=Path, default=None)
+    parser.add_argument("--out-md", type=Path, default=None)
     args = parser.parse_args()
 
+    os.environ.setdefault("NEXUSQUANT_TESTING", "1")
     from app.config import Settings, set_settings_override
 
     settings = Settings(trade_store_dir="/tmp/nexusquant/trades")
     set_settings_override(settings)
 
-    dates = tuple(d.strip() for d in args.dates.split(",") if d.strip())
+    all_dates = str(args.dates).strip().lower() == "all"
+    dates = () if all_dates else tuple(d.strip() for d in args.dates.split(",") if d.strip())
     all_trades = _load_closed(args.closed if args.closed.is_file() else None, args.api_base or None)
-    legs = _select_legs(all_trades, dates, args.min_loss)
+
+    if args.audit == "winners":
+        legs = _select_winner_legs(
+            all_trades,
+            dates,
+            args.min_win,
+            all_dates=all_dates,
+            skip_postwin_second_leg=args.skip_postwin_second_leg,
+        )
+        out_json = args.out_json or WIN_JSON
+        out_md = args.out_md or WIN_MD
+    else:
+        legs = _select_legs(all_trades, dates, args.min_loss, all_dates=all_dates)
+        out_json = args.out_json or OUT_JSON
+        out_md = args.out_md or OUT_MD
 
     rows = [_eval_leg(t, all_trades, settings) for t in legs]
+    if args.audit == "winners":
+        rows = [_classify_winner_blocks(r) for r in rows]
+    blocked_rows = [r for r in rows if r.get("wouldBlockOnMain")]
+    clock_only = [r for r in blocked_rows if r.get("entryBeforeClockOnly")]
+    pre_clock_wins = [r for r in rows if r.get("beforeEntryEarliest") and float(r.get("pnlInr") or 0) > 0]
+    structural_blocked = [r for r in rows if r.get("structuralWouldBlock")]
+    trustworthy = [r for r in rows if r.get("trustworthyBlock")]
+    midpad = [r for r in rows if "midpad_session_extreme" in (r.get("blockTags") or [])]
+
     summary = {
         "generatedAtIst": datetime.now(IST).isoformat(),
-        "canonicalLegs": list(DEFAULT_FAILURE_WEEK_LEGS),
+        "audit": args.audit,
         "settingsSnapshot": _settings_snapshot(settings),
-        "filters": {"dates": list(dates), "minLossInr": args.min_loss},
         "legCount": len(rows),
-        "blockedCount": sum(1 for r in rows if r.get("wouldBlockOnMain")),
+        "blockedCount": len(blocked_rows),
         "stillPassCount": sum(1 for r in rows if r.get("wouldBlockOnMain") is False),
+        "structuralBlockCount": len(structural_blocked),
+        "trustworthyBlockCount": len(trustworthy),
+        "clockOnlyCount": len(clock_only),
+        "midPadAtHighCount": len(midpad),
+        "blockedInr": round(sum(float(r.get("pnlInr") or 0) for r in blocked_rows), 2),
+        "structuralBlockedInr": round(sum(float(r.get("pnlInr") or 0) for r in structural_blocked), 2),
+        "preEntryEarliestWinners": len(pre_clock_wins),
         "legs": rows,
     }
-    _write_reports(summary, args.out_json, args.out_md)
-    print(json.dumps({k: summary[k] for k in ("legCount", "blockedCount", "stillPassCount", "settingsSnapshot")}, indent=2))
+    if args.audit == "winners":
+        summary["filters"] = {
+            "dates": "all" if all_dates else list(dates),
+            "minWinInr": args.min_win,
+        }
+        summary["canonicalNote"] = "Top live winners vs current gate stack (collateral damage check)"
+        _write_winner_reports(summary, out_json, out_md)
+    else:
+        summary["canonicalLegs"] = list(DEFAULT_FAILURE_WEEK_LEGS)
+        summary["filters"] = {
+            "dates": "all" if all_dates else list(dates),
+            "minLossInr": args.min_loss,
+        }
+        _write_reports(summary, out_json, out_md)
+
+    print(
+        json.dumps(
+            {k: summary[k] for k in (
+                "audit",
+                "legCount",
+                "blockedCount",
+                "stillPassCount",
+                "structuralBlockCount",
+                "trustworthyBlockCount",
+                "clockOnlyCount",
+                "midPadAtHighCount",
+                "blockedInr",
+                "structuralBlockedInr",
+                "preEntryEarliestWinners",
+                "settingsSnapshot",
+            )
+            if k in summary
+        },
+        indent=2,
+        )
+    )
     for r in rows:
         flag = "BLOCK" if r.get("wouldBlockOnMain") else "PASS"
-        print(r["leg"], flag, r.get("blocks"))
+        print(r["leg"], f"pnl={r.get('pnlInr'):.0f}", flag, r.get("blocks"))
     return 0
 
 

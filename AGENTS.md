@@ -163,6 +163,8 @@ backend/.venv/bin/python backend/scripts/failure_week_gate_replay.py --closed /p
 
 Writes `/opt/cursor/artifacts/failure-week-replay-latest.{json,md}`. Optional `--api-base https://api.jashuvatrade.xyz`, `--min-loss`, `--dates`.
 
+Winner collateral check (same script): `--audit winners --dates all --min-win 5000 --skip-postwin-second-leg` → `winner-gate-impact-latest.{json,md}`.
+
 ### Radar / EOD storage (analysis-only from Aug 26+)
 - Intraday telemetry lives under `{TRADE_STORE_DIR}/radar_archives/telemetry/` (`*.premium.jsonl`, `*.funnel.jsonl`).
 - At **16:00 IST finalize**, the daily ZIP (`radar-YYYY-MM-DD.zip`) keeps only what EOD replay needs: **premium tape**, **funnel events**, **scorecard**, and radar entries. Alerts tape and pipeline history are **not** stored by default.
