@@ -4339,6 +4339,16 @@ class Settings(BaseSettings):
     session_post_win_afternoon_hard_block_enabled: bool = True
     session_post_win_afternoon_start_hour: int = 11
     session_post_win_afternoon_start_minute: int = 30
+    # Post-win material win floor (INR); also scaled by post_win_material_win_capital_pct (e.g. 5% → ₹2k @ 40k book).
+    post_win_material_win_min_inr: float = 1500.0
+    post_win_material_win_capital_pct: float = 0.05
+    # Expiry morning gap (10:00–11:30): block aligned re-chase after morning win (26 Nov 84400 class).
+    session_post_win_expiry_morning_chase_block_enabled: bool = True
+    session_post_win_expiry_morning_chase_cross_index: bool = True
+    session_post_win_expiry_morning_chase_shallow_at_extreme: bool = True
+    session_post_win_expiry_morning_shallow_pad_min_pct: float = 4.0
+    session_post_win_expiry_morning_shallow_pad_max_pct: float = 8.0
+    session_post_win_expiry_morning_near_base_waive_pad_pct: float = 3.5
     worst_day_slow_bounce_min_rank: float = 55.0
   # Worst-day defensive ITM fade — alternate index, tight targets, 1 lot
     worst_day_itm_fade_enabled: bool = True
