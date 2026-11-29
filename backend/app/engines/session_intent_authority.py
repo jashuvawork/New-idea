@@ -348,7 +348,9 @@ def _post_win_afternoon_band_active(state: Any, *, settings: Any = None) -> tupl
     post_win, pw = _post_session_win(state)
     if not post_win:
         return False, meta
-    min_win = float(getattr(settings, "chop_post_win_afternoon_min_win_inr", 2000.0) or 2000.0)
+    from app.engines.capital_allocator import resolve_post_win_material_win_inr
+
+    min_win = resolve_post_win_material_win_inr(settings=settings)
     if float(pw.get("lastPnlInr") or 0) < min_win:
         return False, meta
     meta.update(pw)
@@ -397,6 +399,18 @@ def session_intent_blocks_entry(
     if pm_band and not _side_counter_to_participation(side_u, intent):
         # Same-side re-entry after a morning win in the afternoon chop band (26 Nov stack).
         return True, "session_post_win_afternoon_same_side", {**meta, **pm_meta}
+
+    from app.engines.post_win_expiry_morning_chase import (
+        post_win_expiry_morning_aligned_chase_blocked,
+    )
+
+    if not _side_counter_to_participation(side_u, intent):
+        am_block, am_reason, am_meta = post_win_expiry_morning_aligned_chase_blocked(
+            candidate, state, snapshots, settings=settings,
+        )
+        meta["postWinExpiryMorning"] = am_meta
+        if am_block:
+            return True, am_reason, meta
 
     from app.engines.session_slide_open_lane import session_call_near_day_high_blocked
 
