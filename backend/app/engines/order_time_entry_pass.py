@@ -263,7 +263,8 @@ def order_time_entry_blocked(
             from app.engines.session_intent_authority import session_intent_blocks_entry
 
             si_blocked, si_reason, si_meta = session_intent_blocks_entry(
-                candidate, state, snapshots, settings=settings,
+                candidate, state, snapshots, settings=settings, chart_meta=chart_meta,
+                order_time=True,
             )
             meta["checks"]["sessionIntent"] = {
                 "blocked": si_blocked,
