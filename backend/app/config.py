@@ -4670,6 +4670,8 @@ class Settings(BaseSettings):
     radar_hindsight_vertical_min_move_pct: float = 40.0
     radar_hindsight_lookahead_seconds: int = 1800
     radar_funnel_dedupe_seconds: int = 60
+    # Throttle for _explosion_candidates skip logs (once per key/reason).
+    radar_funnel_candidate_skip_dedupe_seconds: int = 180
     radar_health_stale_seconds: int = 45
     radar_archive_finalize_hour: int = 16
     radar_archive_finalize_minute: int = 0

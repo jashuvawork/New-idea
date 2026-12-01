@@ -1342,6 +1342,7 @@ def record_funnel_gate_block(
     cycle_id: str | None = None,
     now: datetime | None = None,
     extra: Mapping[str, Any] | None = None,
+    dedupe_seconds: int | None = None,
 ) -> bool:
     """Persist one contract-level gate block for funnel RCA (selector/pretrade rejects)."""
     settings = get_settings()
@@ -1356,7 +1357,10 @@ def record_funnel_gate_block(
     current = _aware(now)
     date = current.strftime("%Y-%m-%d")
     key = _contract_key(sym, sd, stk)
-    dedupe_seconds = max(1, int(settings.radar_funnel_dedupe_seconds))
+    if dedupe_seconds is None:
+        dedupe_seconds = max(1, int(settings.radar_funnel_dedupe_seconds))
+    else:
+        dedupe_seconds = max(1, int(dedupe_seconds))
     signature = f"{date}:{key}:{reason_s}"
     with _lock:
         previous = _last_funnel_event.get(signature)
