@@ -1827,6 +1827,13 @@ def elite_entry_allowed(
         or flip_chase_waive
         or index_cont_elite_chase
     )
+    from app.engines.chase_fresh_base import fresh_base_chase_waiver
+
+    fresh_chase_waive, fresh_chase_meta = fresh_base_chase_waiver(
+        evidence, side=resolved_side, snap=mirror_snap, settings=settings,
+    )
+    if fresh_chase_meta.get("freshBasePadPct") is not None or fresh_chase_waive:
+        assessment = {**assessment, "freshBaseChase": fresh_chase_meta}
     from app.engines.session_mode_feedback import post_win_fresh_base_pad_in_capture_band
 
     if not elite_base_setup_allowed(
@@ -1834,7 +1841,7 @@ def elite_entry_allowed(
         mega_ok=mega_ok or building_rip_helper_ok,
         settings=settings,
     ):
-        if continuation_waive:
+        if continuation_waive or fresh_chase_waive:
             pass
         elif bool(getattr(settings, "elite_trade_v_rip_only_enabled", False)):
             assessment = {**assessment, "side": resolved_side}
@@ -1900,7 +1907,7 @@ def elite_entry_allowed(
         side=resolved_side,
         ranking=ranking,
     )
-    if fvq_blocked and not continuation_waive and not flip_capture_waive:
+    if fvq_blocked and not continuation_waive and not flip_capture_waive and not fresh_chase_waive:
         assessment = {**assessment, "side": resolved_side, "mustTake": must_take}
         return False, fvq_reason, assessment
 
@@ -2004,6 +2011,9 @@ def elite_entry_allowed(
         return False, shallow_reason, assessment
 
     local = _number(assessment.get("localBasePct"))
+    if fresh_chase_waive:
+        # Pad from the fresh rally base, not the morning/session base.
+        local = min(local, _number(fresh_chase_meta.get("freshBasePadPct")))
     if local > max_local + 1e-6 and not continuation_waive:
         from app.engines.best_trade_policy import symmetric_best_trade_capture_active
 

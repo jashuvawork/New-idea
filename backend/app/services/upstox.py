@@ -98,6 +98,54 @@ def _cache_set(key: str, value: Any) -> None:
     _response_cache[key] = (time.monotonic(), value)
 
 
+# --- #813 regression (lost in #870): Upstox candles are newest-first and the V2
+# historical endpoint excludes today. Behind ``upstox_candles_chronological_enabled``.
+_INTRADAY_UNIT_FOR_INTERVAL: dict[str, tuple[str, int]] = {
+    "1minute": ("minutes", 1),
+    "30minute": ("minutes", 30),
+    "day": ("days", 1),
+}
+
+
+def _candle_ts(row: Any) -> Optional[datetime]:
+    raw: Any = None
+    if isinstance(row, (list, tuple)) and row:
+        raw = row[0]
+    elif isinstance(row, dict):
+        raw = row.get("timestamp") or row.get("time") or row.get("ts")
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=IST)
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=IST)
+
+
+def chronological_candles(*series: list[Any]) -> list[Any]:
+    """Merge candle series oldest → newest, deduplicated by timestamp (later wins).
+
+    Every chart consumer (``closes[-1]`` = live bar, ``_pct_change`` lookbacks) assumes
+    oldest-first. Rows without a parseable timestamp keep their given order.
+    """
+    rows = [row for s in series for row in (s or [])]
+    if not rows:
+        return []
+    stamped: dict[datetime, Any] = {}
+    for row in rows:
+        ts = _candle_ts(row)
+        if ts is None:
+            return rows
+        stamped[ts] = row
+    return [stamped[ts] for ts in sorted(stamped)]
+
+
+def _chronological_enabled(settings: Any) -> bool:
+    return bool(getattr(settings, "upstox_candles_chronological_enabled", False))
+
+
 def rate_limit_recovery_active() -> bool:
     """True briefly after cooldown clears — use gentler REST pacing."""
     return time.monotonic() < _rate_limit_recovery_until_mono
@@ -763,8 +811,44 @@ class UpstoxClient:
             f"/historical-candle/{encoded_key}/{interval}/{to_date}/{from_date}",
         )
         candles = data.get("candles", []) if isinstance(data, dict) else data
-        result = candles[-count:] if candles else []
+        if _chronological_enabled(self.settings):
+            history = candles if isinstance(candles, list) else []
+            today: list[Any] = []
+            intraday_unit = _INTRADAY_UNIT_FOR_INTERVAL.get(interval)
+            if intraday_unit is not None:
+                try:
+                    # Rate-limit safe: one cached intraday call per instrument per
+                    # ``upstox_candles_intraday_merge_cache_seconds`` even on forced
+                    # refreshes (the forming bar is patched with live LTP downstream).
+                    today = await self._intraday_for_merge(
+                        instrument_key, intraday_unit[0], intraday_unit[1],
+                    )
+                except Exception as exc:
+                    if isinstance(exc, UpstoxError) and "rate limited" in str(exc).lower():
+                        raise
+                    logger.warning("Intraday candles failed for %s: %s", instrument_key, exc)
+            merged = chronological_candles(history, today)
+            result = merged[-count:] if merged else []
+        else:
+            result = candles[-count:] if candles else []
         if result and not force_refresh:
+            _cache_set(cache_key, result)
+        return result
+
+    async def _intraday_for_merge(
+        self, instrument_key: str, unit: str, interval: int,
+    ) -> list[Any]:
+        ttl = float(
+            getattr(self.settings, "upstox_candles_intraday_merge_cache_seconds", 20) or 20
+        )
+        cache_key = f"v3intraday-merge:{instrument_key}:{unit}:{interval}"
+        cached = _cache_get(cache_key, ttl)
+        if cached is not None:
+            return cached
+        result = await self.get_intraday_candles_v3(
+            instrument_key, unit=unit, interval=interval, force_refresh=True,
+        )
+        if result:
             _cache_set(cache_key, result)
         return result
 
@@ -789,6 +873,8 @@ class UpstoxClient:
         )
         candles = data.get("candles", []) if isinstance(data, dict) else data
         result = candles if isinstance(candles, list) else []
+        if _chronological_enabled(self.settings):
+            result = chronological_candles(result)
         if result and not force_refresh:
             _cache_set(cache_key, result)
         return result

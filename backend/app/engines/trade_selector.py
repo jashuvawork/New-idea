@@ -89,6 +89,48 @@ class EntryCandidate:
     pretrade_meta: Optional[dict] = None
 
 
+def _selector_reject_extra(candidate: EntryCandidate, reason: str) -> dict:
+    """Pad/base context + would-be fresh-base read for chase-gate rejects (cheap, no I/O)."""
+    try:
+        from app.config import get_settings
+
+        settings = get_settings()
+        if not bool(getattr(settings, "rejection_context_logging_enabled", True)):
+            return {}
+        from app.engines.rejection_context import reject_context_fields
+
+        alert = candidate.alert if isinstance(candidate.alert, dict) else {}
+        extra = dict(reject_context_fields(alert))
+        r = str(reason or "")
+        if "chase" in r:
+            from types import SimpleNamespace
+
+            from app.engines.chase_fresh_base import fresh_base_chase_waiver
+
+            probe = SimpleNamespace(**{
+                k: getattr(settings, k)
+                for k in (
+                    "chase_fresh_base_max_age_minutes",
+                    "chase_fresh_base_min_lift_pct",
+                    "chase_fresh_base_max_pad_pct",
+                    "chase_fresh_base_min_session_excess_pct",
+                )
+            })
+            probe.chase_fresh_base_enabled = True
+            probe.chase_fresh_base_require_index_agree = False
+            _ok, meta = fresh_base_chase_waiver(
+                {**alert, "side": candidate.side.value if hasattr(candidate.side, "value") else candidate.side},
+                side=str(getattr(candidate.side, "value", candidate.side)),
+                settings=probe,
+            )
+            meta["freshBaseWouldWaiveIgnoringIndex"] = bool(_ok)
+            meta["freshBaseFlagOn"] = bool(getattr(settings, "chase_fresh_base_enabled", False))
+            extra["freshBaseProbe"] = meta
+        return extra
+    except Exception:
+        return {}
+
+
 def _record_selector_gate_rejection(candidate: EntryCandidate, reason: str) -> None:
     """Best-effort funnel telemetry when selector rejects before SELECTED."""
     try:
@@ -100,6 +142,7 @@ def _record_selector_gate_rejection(candidate: EntryCandidate, reason: str) -> N
             float(candidate.strike or 0),
             str(reason or "selector_rejected"),
             stage="SELECTOR_GATE",
+            extra=_selector_reject_extra(candidate, reason),
         )
     except Exception:
         pass
