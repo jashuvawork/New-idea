@@ -10,6 +10,11 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from app.config import get_settings
+from app.engines.rejection_context import (
+    compact_gate_meta,
+    exec_reject_exemption_fields,
+    reject_context_fields,
+)
 from app.engines.daily_18pct_strategy import (
     compute_trading_limits,
     scale_lots_for_limits,
@@ -692,7 +697,11 @@ def _exec_premium_fade_funnel_fields(chart_meta: Optional[dict]) -> dict[str, An
         fields["indexTurnExecFadeBypass"] = bool(chart_meta.get("indexTurnExecFadeBypass"))
     if chart_meta.get("indexTurnExecFade"):
         fields["indexTurnExecFade"] = chart_meta.get("indexTurnExecFade")
+    if bool(getattr(get_settings(), "rejection_context_logging_enabled", True)):
+        fields.update(exec_reject_exemption_fields(chart_meta))
     return fields
+
+
 
 
 def _stash_exec_chart_reject_telemetry(
@@ -701,13 +710,25 @@ def _stash_exec_chart_reject_telemetry(
     reason: str,
 ) -> None:
     r = str(reason or "")
-    if "premium_fading" not in r and "premium_chart_fading" not in r:
+    log_all = bool(getattr(get_settings(), "rejection_context_logging_enabled", True))
+    if not log_all and "premium_fading" not in r and "premium_chart_fading" not in r:
         return
     payload = _exec_premium_fade_funnel_fields(chart_meta)
     if not payload:
         return
     base = dict(candidate.pretrade_meta or {})
     base["execChartReject"] = {**payload, "reason": r}
+    candidate.pretrade_meta = base
+
+
+def _stash_gate_reject_meta(candidate: EntryCandidate, gate: str, meta: Any) -> None:
+    if not bool(getattr(get_settings(), "rejection_context_logging_enabled", True)):
+        return
+    compact = compact_gate_meta(meta)
+    if not compact:
+        return
+    base = dict(candidate.pretrade_meta or {})
+    base["gateRejectMeta"] = {"gate": gate, **compact}
     candidate.pretrade_meta = base
 
 
@@ -3428,6 +3449,7 @@ async def _open_from_candidate(
     )
     ctx_extra["executionOrderPreflight"] = pre_meta
     if pre_blocked:
+        _stash_gate_reject_meta(candidate, "executionOrderPreflight", pre_meta)
         _stash_exec_chart_reject_telemetry(candidate, chart_meta, pre_reason)
         _record_deferred_candidate_fallback(candidate, pre_reason)
         return False, pre_reason
@@ -3450,6 +3472,7 @@ async def _open_from_candidate(
     )
     ctx_extra["orderTimeEntryPass"] = ot_meta
     if ot_blocked:
+        _stash_gate_reject_meta(candidate, "orderTimeEntryPass", ot_meta)
         _stash_exec_chart_reject_telemetry(candidate, chart_meta, ot_reason)
         _record_deferred_candidate_fallback(candidate, ot_reason)
         return False, ot_reason
@@ -5530,8 +5553,17 @@ async def _process_locked(
                         )
                         _pre = getattr(best, "pretrade_meta", None) or {}
                         _exec_reject = _pre.get("execChartReject") or {}
+                        _log_ctx = bool(
+                            getattr(get_settings(), "rejection_context_logging_enabled", True)
+                        )
+                        if _log_ctx:
+                            reject_evt.update(reject_context_fields(_alert))
+                            _gm = (best.pretrade_meta or {}).get("gateRejectMeta")
+                            if _gm:
+                                reject_evt["gateMeta"] = _gm
                         if _exec_reject and (
-                            "premium_fading" in str(reason or "")
+                            _log_ctx
+                            or "premium_fading" in str(reason or "")
                             or "premium_chart_fading" in str(reason or "")
                         ):
                             reject_evt.update(

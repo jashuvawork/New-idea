@@ -1744,6 +1744,21 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     funnel_file = funnel_path(date)
     if funnel_file.exists():
         artifacts["funnel_events.jsonl"] = _read_bytes_locked(funnel_file)
+        if bool(getattr(settings, "rejection_followup_enabled", True)) and tape.exists():
+            try:
+                from app.services.rejection_followup import (
+                    build_rejection_followups,
+                    followups_jsonl,
+                    iter_jsonl,
+                )
+
+                # Streams the tape once; only rejected contracts are kept in memory.
+                followups = build_rejection_followups(
+                    _read_jsonl(funnel_file), iter_jsonl(tape),
+                )
+                artifacts["rejection_followups.jsonl"] = followups_jsonl(followups)
+            except Exception as exc:  # never block finalize on RCA extras
+                logger.warning("Rejection follow-up build failed for %s: %s", date, exc)
     tape_present = tape.exists()
     path = add_archive_artifacts(date, artifacts)
     tape_bundled = False

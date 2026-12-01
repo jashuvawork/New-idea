@@ -310,6 +310,11 @@ class Settings(BaseSettings):
     upstox_expiries_cache_seconds: int = 600
     upstox_funds_cache_seconds: int = 90
     upstox_candles_cache_seconds: int = 120
+    # #813 fix lost in #870: sort Upstox candles oldest-first and merge today's V3
+    # intraday bars into V2 history. Without it every premium/index 1m read compares
+    # live LTP with bars from up to two sessions ago. DEFAULT OFF pending owner approval.
+    upstox_candles_chronological_enabled: bool = False
+    upstox_candles_intraday_merge_cache_seconds: int = 20
     upstox_max_expiry_probes: int = 2
     capital_refresh_seconds: int = 90
     fetch_constituents_in_snapshot: bool = True
@@ -361,6 +366,19 @@ class Settings(BaseSettings):
     elite_trade_min_score: float = 90.0
     # EOD (12d): 20% cap beats 25% on win rate (+54% vs 47%) and total P&L (+₹410k vs +₹375k).
     elite_trade_max_local_base_pct: float = 20.0
+    # Dec 1: measure the elite chase gates' pad from a fresh ICT base during a strong
+    # rally (see app/engines/chase_fresh_base.py). DEFAULT OFF.
+    chase_fresh_base_enabled: bool = False
+    chase_fresh_base_max_age_minutes: float = 30.0
+    chase_fresh_base_min_lift_pct: float = 8.0
+    chase_fresh_base_max_pad_pct: float = 25.0
+    chase_fresh_base_min_session_excess_pct: float = 10.0
+    chase_fresh_base_require_index_agree: bool = True
+    # Rejection logging: attach exemption flags / pad context to ORDER_REJECTED and
+    # selector chase GATED rows; +15/+30 min follow-ups built post-hoc from the
+    # premium tape at finalize (no broker calls).
+    rejection_context_logging_enabled: bool = True
+    rejection_followup_enabled: bool = True
     elite_trade_min_stage: str = "ARMED"  # BASE | ARMED | TRIGGERED | EXPANDING
     elite_trade_weekly_cap: int = 8
     elite_trade_must_take_enabled: bool = True
