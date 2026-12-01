@@ -363,6 +363,26 @@ def _explosion_candidates(
     )
 
     out: list[EntryCandidate] = []
+
+    def _log_candidate_skip(reason: str, alert_row: Any = None) -> None:
+        """Write a throttled GATED funnel row. Logging only — no behaviour change."""
+        row = alert_row if isinstance(alert_row, dict) else (alert if isinstance(alert, dict) else {})
+        try:
+            from app.services.radar_learning import record_funnel_gate_block
+
+            record_funnel_gate_block(
+                str(symbol or "").upper(),
+                str(row.get("side") or ""),
+                float(row.get("strike") or 0),
+                str(reason or "candidate_skipped"),
+                stage="SELECTOR_GATE",
+                dedupe_seconds=int(
+                    getattr(settings, "radar_funnel_candidate_skip_dedupe_seconds", 180) or 180
+                ),
+            )
+        except Exception:
+            return
+
     for alert in snap.explosionAlerts or []:
         from app.engines.early_radar_pad_capture import (
             alert_has_building_coil_pad,
@@ -523,6 +543,7 @@ def _explosion_candidates(
                 settings=settings,
             )
         if not alert.get("tradeable") and not lift_ready and not chop_rally_capture:
+            _log_candidate_skip("not_tradeable")
             continue
         from app.engines.index_continuation_rally_near_miss import (
             index_continuation_rally_premium_bypass_active,
@@ -540,6 +561,7 @@ def _explosion_candidates(
             peak_move_pct=float(alert.get("peakMovePct") or 0),
             snap=snap,
         ) and not _cont_prem:
+            _log_candidate_skip("premium_out_of_band")
             continue
         side_v = str(alert.get("side") or "").upper()
         tier_u = str(alert.get("tier") or "").upper()
@@ -603,6 +625,7 @@ def _explosion_candidates(
                         and depth <= max_steps
                     )
                 ):
+                    _log_candidate_skip("otm_not_allowed")
                     continue
         from app.engines.explosion_entry_guards import (
             deep_itm_near_strike_substitute_blocked,
@@ -615,6 +638,7 @@ def _explosion_candidates(
             snap,
         )
         if itm_substitute:
+            _log_candidate_skip(_itm_reason or "deep_itm_substitute")
             continue
         far_otm, _far_reason = far_otm_near_base_substitute_blocked(
             Side(side_v),
@@ -624,6 +648,7 @@ def _explosion_candidates(
             candidate_score=float(alert.get("score") or 0),
         )
         if far_otm:
+            _log_candidate_skip(_far_reason or "far_otm_substitute")
             continue
         tier_u = str(alert.get("tier") or "").upper()
         elite_only = bool(getattr(settings, "explosion_elite_exploding_only", True))
@@ -659,6 +684,7 @@ def _explosion_candidates(
                         and not armed_base_live_ok
                         and not coil_pad_live_ok
                     ):
+                        _log_candidate_skip("not_top_moment")
                         continue
                 elif not lift_ready and not _building_aligned_ict_alert_ok(
                     alert, snap, tier_u, state=state, snapshots={symbol: snap},
@@ -684,6 +710,7 @@ def _explosion_candidates(
                             snapshots={symbol: snap},
                         )
                     ):
+                        _log_candidate_skip("building_not_aligned_ict")
                         continue
         elif tier_u not in ("ELITE", "EXPLODING"):
             from app.engines.morning_premium_capture import is_premium_capture_alert
@@ -694,6 +721,7 @@ def _explosion_candidates(
                 and not ict_ok
                 and not chop_rally_capture
             ):
+                _log_candidate_skip("tier_not_elite_or_capture")
                 continue
         # Only when chart aligns — drop counter-trend explosions at selection.
         if bool(getattr(settings, "explosion_require_chart_align_enabled", True)):
@@ -751,6 +779,7 @@ def _explosion_candidates(
                     side_v, snap, alert=alert,
                 )
                 if not local_base_ok and not pad_lane_ok and not grade_a_ok and not candlestick_ok:
+                    _log_candidate_skip("chart_not_aligned")
                     continue
         score_val = float(alert.get("explosionScore", 0))
         daily_move = float(alert.get("dailyMovePct") or alert.get("openPremiumMove") or 0)
@@ -807,6 +836,7 @@ def _explosion_candidates(
                 ),
             )
         if score_val < min_explosion_score:
+            _log_candidate_skip("explosion_score_below_min")
             continue
         # Explosion score is primary quality — don't block on low symbol TQS alone
         if (
@@ -814,6 +844,7 @@ def _explosion_candidates(
             and snap.tradeQualityScore < 25
             and score_val < settings.aggressive_min_explosion_score + 10
         ):
+            _log_candidate_skip("low_tqs_low_score")
             continue
 
         event = ExplosionEvent(
@@ -837,6 +868,7 @@ def _explosion_candidates(
         if not counter_trend_entry_allowed(
             event.side, snap, explosion_event=event, alert=alert if isinstance(alert, dict) else None,
         ):
+            _log_candidate_skip("counter_trend_blocked")
             continue
         from app.engines.winner_entry_guards import chop_weak_explosion_blocks_entry
 
@@ -847,8 +879,9 @@ def _explosion_candidates(
             tqs=snap.tradeQualityScore,
             tier=event.tier, explosion_event=event, alert=alert,
         )
-        chop_blocked, _ = chop_weak_explosion_blocks_entry(cand_probe, snap)
+        chop_blocked, chop_reason = chop_weak_explosion_blocks_entry(cand_probe, snap)
         if chop_blocked:
+            _log_candidate_skip(chop_reason or "chop_weak_explosion")
             continue
         suggestion = SuggestedTrade(
             id=alert.get("id", "x"),
@@ -871,18 +904,21 @@ def _explosion_candidates(
             alert=alert if isinstance(alert, dict) else None,
         )
         if not passed:
+            _log_candidate_skip("explosion_entry_check_failed")
             continue
 
         from app.engines.rally_capture import cross_side_chase_blocked
 
-        blocked_x, _ = cross_side_chase_blocked(event, snap)
+        blocked_x, x_reason = cross_side_chase_blocked(event, snap)
         if blocked_x:
+            _log_candidate_skip(x_reason or "cross_side_chase")
             continue
 
         blocked, reason = _reentry_blocked(
             symbol, event.side, event.strike, snap, explosion_event=event, state=state,
         )
         if blocked:
+            _log_candidate_skip(reason or "reentry_blocked")
             continue
 
         rank = score_val * 0.55 + snap.tradeQualityScore * 0.25
@@ -1050,6 +1086,7 @@ def _explosion_candidates(
         )
         late_blocked, _late_reason = late_fade_chase_blocked(event, ict, snap=snap)
         if late_blocked and not first_lift_ready:
+            _log_candidate_skip(_late_reason or "late_fade_chase")
             continue
         from app.engines.session_mode_feedback import session_peak_late_reentry_blocked
 
@@ -1064,6 +1101,7 @@ def _explosion_candidates(
             snap=snap,
         )
         if late_reentry and not first_lift_ready:
+            _log_candidate_skip("late_reentry_blocked")
             continue
         from app.engines.explosion_entry_guards import (
             detect_fake_explosion_trap,
@@ -1085,6 +1123,7 @@ def _explosion_candidates(
             bullish_local_base=bool(bullish_base.get("active")),
         )
         if immature_blocked and not must_take and not first_lift_ready:
+            _log_candidate_skip("immature_base")
             continue
         chase_blocked, _chase_reason = tier_promotion_pad_chase_blocked(
             event,
@@ -1092,6 +1131,7 @@ def _explosion_candidates(
             alert=alert,
         )
         if chase_blocked and not first_lift_ready and not early_pad:
+            _log_candidate_skip("chase_blocked")
             continue
         pi_blocked, _pi_reason = post_impulse_consolidation_entry_blocked(
             event,
@@ -1103,6 +1143,7 @@ def _explosion_candidates(
             or alert.get("ictArmedBaseLaunch")
             or alert.get("armedBaseLaunch")
         ):
+            _log_candidate_skip("premium_impulse_blocked")
             continue
         # Must-take already proved the 10–65% near-base band; pass that so the
         # hard window does not re-raise the unstructured 28% floor.
@@ -1115,6 +1156,7 @@ def _explosion_candidates(
             alert=alert if isinstance(alert, dict) else None,
         )
         if window_blocked and not first_lift_ready:
+            _log_candidate_skip("entry_window_blocked")
             continue
         from app.engines.morning_premium_capture import is_premium_capture_event
 
@@ -1126,6 +1168,7 @@ def _explosion_candidates(
             snap=snap,
         )
         if live_blocked and not must_take and not first_lift_ready:
+            _log_candidate_skip(_live_reason or "live_confirmation_blocked")
             continue
         from app.engines.entry_timing import assess_entry_timing, timing_blocks_entry
 
@@ -1150,6 +1193,7 @@ def _explosion_candidates(
                 )
             )
         ):
+            _log_candidate_skip(_timing_reason or "timing_blocked")
             continue
         ext_blocked, _ext_reason = extended_session_chase_blocked(
             event, ict=ict, alert=alert,
@@ -1172,12 +1216,14 @@ def _explosion_candidates(
                 readiness_reason=first_lift_readiness_reason,
             )
         ):
+            _log_candidate_skip(_ext_reason or "extended_session_chase")
             continue
         # Don't chase the exhaustion of a completed move (symmetric CE/PE). Surgical: a
         # genuine near-base entry is exempt by construction (current sits at the window low),
         # so this only blocks the late/mid-rip chase — even for must-take/first-lift.
         pp_blocked, _pp_reason = post_peak_chase_blocked(event)
         if pp_blocked:
+            _log_candidate_skip(_pp_reason or "post_peak_chase")
             continue
         from app.engines.explosion_entry_guards import explosion_session_rip_fall_entry_blocked
 
@@ -1197,15 +1243,7 @@ def _explosion_candidates(
             momentum5_pct=mom5,
         )
         if rip_fall:
-            from app.services.radar_learning import record_funnel_gate_block
-
-            record_funnel_gate_block(
-                str(symbol or "").upper(),
-                side_v,
-                float(strike or 0),
-                rf_reason,
-                stage="SELECTOR_GATE",
-            )
+            _log_candidate_skip(rf_reason or "session_rip_fall")
             continue
         from app.engines.rally_capture import infer_alert_causal_grade
 
@@ -1225,6 +1263,7 @@ def _explosion_candidates(
             } if _alert_dict is not None else None,
         )
         if st_blocked:
+            _log_candidate_skip(_st_reason or "session_trough_late_chase")
             continue
         coil_blocked, _coil_reason = coil_top_entry_blocked(
             event,
@@ -1234,6 +1273,7 @@ def _explosion_candidates(
             state=state,
         )
         if coil_blocked:
+            _log_candidate_skip(_coil_reason or "coil_top_entry")
             continue
         trap_block, _trap_reason, trap_meta = detect_fake_explosion_trap(
             cand_probe, snap, state=state, ict=ict,
@@ -1258,6 +1298,7 @@ def _explosion_candidates(
                 building_rip_ready=building_ok,
             )
             if reject:
+                _log_candidate_skip(_reject_reason or _trap_reason or "fake_explosion_trap")
                 continue
         # Displacement-only without flat base / FVG / real rip — skip (Jul20 noise).
         # Raised floor to early-window min (28%) so ~22% displacement spikes stay out.
@@ -1272,6 +1313,7 @@ def _explosion_candidates(
                 getattr(settings, "explosion_early_window_min_move_pct", 28.0) or 28.0
             )
         ):
+            _log_candidate_skip("displacement_without_base")
             continue
         rank += ict_explosion_rank_bonus(ict, trading_mode)
         if first_lift_readiness_reason in (
