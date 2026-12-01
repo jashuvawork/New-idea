@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 from app.config import get_settings
 
 IST = ZoneInfo("Asia/Kolkata")
+# Unpatched class for isinstance/parsing (replays and tests freeze ``datetime.now``).
+_DateTime = datetime
 from app.engines.chop_day_guards import resolve_chop_day_mode_from_state
 from app.engines.day_mode_counter_trap import breadth_confirms_day_bias, counter_day_mode_side
 from app.models.schemas import AutoTraderState, Side, SymbolSnapshot, TimeframeChartRead
@@ -333,6 +335,99 @@ def session_intent_suppresses_premium_led_bypass(
     return False
 
 
+def _as_ist(ts: Any) -> _DateTime | None:
+    if ts is None:
+        return None
+    if isinstance(ts, str):
+        try:
+            ts = _DateTime.fromisoformat(ts)
+        except ValueError:
+            return None
+    if not isinstance(ts, _DateTime):
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=IST)
+    return ts.astimezone(IST)
+
+
+_RESET_EXITS = ("SESSION_RESET", "manual_reset")
+
+
+def _same_day_closed_trades(state: Any, now: datetime) -> list[dict[str, Any]]:
+    """Closed trades whose exit happened today (IST) before ``now`` — in-memory + today's archive.
+
+    Unlike ``collect_session_trades`` the in-memory list is date-filtered, so a win left in
+    ``closedPaperTrades`` from a previous session can never arm today's post-win band.
+    """
+    today = now.date()
+    reset_at = None
+    try:
+        from app.services import trade_store
+
+        reset_at = _as_ist(trade_store.get_session_reset_at())
+    except Exception:
+        reset_at = None
+
+    out: dict[str, dict[str, Any]] = {}
+
+    def _add(tid: str, side: Any, pnl: Any, exit_reason: Any, closed: Any) -> None:
+        closed_at = _as_ist(closed)
+        if closed_at is None or closed_at.date() != today or closed_at > now:
+            return
+        if reset_at is not None and closed_at <= reset_at:
+            return
+        if str(exit_reason or "") in _RESET_EXITS:
+            return
+        key = tid or f"anon-{len(out)}"
+        if key in out:
+            return
+        side_v = getattr(side, "value", side)
+        out[key] = {
+            "id": tid,
+            "side": str(side_v or "").upper(),
+            "pnlInr": float(pnl or 0),
+            "closedAt": closed_at,
+        }
+
+    try:
+        from app.engines.session_trade_integrity import is_phantom_session_trade
+    except Exception:  # pragma: no cover - defensive
+        is_phantom_session_trade = None  # type: ignore[assignment]
+    for t in list(getattr(state, "closedPaperTrades", None) or []):
+        if is_phantom_session_trade is not None:
+            try:
+                if is_phantom_session_trade(t):
+                    continue
+            except Exception:
+                pass
+        _add(
+            str(getattr(t, "id", "") or ""),
+            getattr(t, "side", ""),
+            getattr(t, "pnlInr", 0),
+            getattr(t, "exitReason", ""),
+            getattr(t, "closedAt", None),
+        )
+
+    try:
+        from app.services import trade_store
+
+        day = trade_store.get_day_detail(today.isoformat())
+        for row in (day or {}).get("trades", []) or []:
+            if row.get("status") != "CLOSED":
+                continue
+            _add(
+                str(row.get("id") or ""),
+                row.get("side"),
+                row.get("pnlInr"),
+                row.get("exitReason"),
+                row.get("closedAt"),
+            )
+    except Exception:
+        pass
+
+    return sorted(out.values(), key=lambda r: r["closedAt"])
+
+
 def _post_win_afternoon_band_active(state: Any, *, settings: Any = None) -> tuple[bool, dict[str, Any]]:
     settings = settings or get_settings()
     meta: dict[str, Any] = {}
@@ -343,19 +438,121 @@ def _post_win_afternoon_band_active(state: Any, *, settings: Any = None) -> tupl
     sm = int(getattr(settings, "session_post_win_afternoon_start_minute", 30) or 30)
     if now.hour < sh or (now.hour == sh and now.minute < sm):
         return False, meta
+    from app.engines.capital_allocator import resolve_post_win_material_win_inr
+
+    min_win = resolve_post_win_material_win_inr(settings=settings)
+
+    if bool(getattr(settings, "session_post_win_afternoon_same_day_only", True)):
+        # Last closed trade of TODAY (IST) must be a material win; no win today => no band.
+        trades = _same_day_closed_trades(state, now)
+        if not trades:
+            return False, meta
+        last = trades[-1]
+        if last["pnlInr"] <= 0 or last["pnlInr"] < min_win:
+            return False, meta
+        meta.update({
+            "lastPnlInr": round(last["pnlInr"], 2),
+            "lastWinSide": last["side"],
+            "lastWinClosedAt": last["closedAt"].isoformat(),
+            "postSessionWin": True,
+            "postWinSameDay": True,
+            "postWinMinInr": round(min_win, 2),
+        })
+        meta["postWinAfternoonBand"] = True
+        return True, meta
+
     from app.engines.explosion_entry_guards import _post_session_win
 
     post_win, pw = _post_session_win(state)
     if not post_win:
         return False, meta
-    from app.engines.capital_allocator import resolve_post_win_material_win_inr
-
-    min_win = resolve_post_win_material_win_inr(settings=settings)
     if float(pw.get("lastPnlInr") or 0) < min_win:
         return False, meta
     meta.update(pw)
     meta["postWinAfternoonBand"] = True
     return True, meta
+
+
+def _tf_attr(tf: Any, name: str) -> Any:
+    if isinstance(tf, dict):
+        return tf.get(name)
+    return getattr(tf, name, None)
+
+
+def _premium_5m_read(chart_meta: dict[str, Any] | None) -> tuple[str, float] | None:
+    """(direction, momentumPct) of the 5m premium chart from a live execution chart."""
+    if not isinstance(chart_meta, dict):
+        return None
+    candidates: list[Any] = []
+    reads = chart_meta.get("_premiumMtfReads")
+    if isinstance(reads, dict):
+        candidates.append(reads.get("5m"))
+    pm = chart_meta.get("premiumMtf")
+    if isinstance(pm, dict):
+        tfs = pm.get("timeframes")
+        if isinstance(tfs, dict):
+            candidates.append(tfs.get("5m"))
+        candidates.append(pm.get("5m"))
+    for tf in candidates:
+        if tf is None:
+            continue
+        mom = _tf_attr(tf, "momentumPct")
+        if mom is None:
+            continue
+        direction = str(_tf_attr(tf, "direction") or "").upper()
+        return direction, float(mom or 0)
+    return None
+
+
+def post_win_near_base_waiver(
+    candidate: Any,
+    chart_meta: dict[str, Any] | None,
+    *,
+    settings: Any = None,
+    order_time: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """Return ("pass" | "defer" | "block", meta) for the post-win same-side re-entry.
+
+    pass  — premium within N% of its base and 5m premium chart rising >= M% (live chart).
+    defer — near base but no execution chart yet (pretrade); order-time pass decides.
+    block — everything else (incl. snapshot-fallback / stale charts).
+    """
+    settings = settings or get_settings()
+    meta: dict[str, Any] = {}
+    if not bool(getattr(settings, "session_post_win_afternoon_near_base_waive_enabled", True)):
+        return "block", meta
+    max_pad = float(getattr(settings, "session_post_win_afternoon_near_base_max_pad_pct", 5.0) or 5.0)
+    min_mom = float(
+        getattr(settings, "session_post_win_afternoon_near_base_min_premium_5m_pct", 5.0) or 5.0
+    )
+    pad = _local_pad_from_candidate(candidate)
+    meta["postWinNearBasePadPct"] = round(pad, 2)
+    if pad <= 0 or pad > max_pad + 1e-9:
+        return "block", meta
+    if chart_meta is None:
+        if order_time:
+            # Final pass before the order: no live chart => no waiver.
+            return "block", meta
+        order_time_will_check = bool(
+            getattr(settings, "order_time_entry_pass_enabled", True)
+        ) and bool(getattr(settings, "order_time_entry_pass_session_intent", True))
+        if order_time_will_check:
+            meta["postWinNearBaseDeferred"] = True
+            return "defer", meta
+        return "block", meta
+    if str(chart_meta.get("source") or "") == "snapshot_fallback":
+        meta["postWinNearBaseStaleChart"] = True
+        return "block", meta
+    read = _premium_5m_read(chart_meta)
+    if read is None:
+        return "block", meta
+    direction, mom = read
+    meta["postWinNearBasePremium5mPct"] = round(mom, 3)
+    meta["postWinNearBasePremium5mDirection"] = direction
+    if direction == "BULLISH" and mom >= min_mom - 1e-9:
+        meta["postWinNearBaseWaiver"] = True
+        return "pass", meta
+    return "block", meta
 
 
 def session_intent_blocks_entry(
@@ -364,6 +561,8 @@ def session_intent_blocks_entry(
     snapshots: dict[str, SymbolSnapshot],
     *,
     settings: Any = None,
+    chart_meta: dict[str, Any] | None = None,
+    order_time: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Hard block counter-participation entries when session leg + HTF MTF agree."""
     settings = settings or get_settings()
@@ -397,8 +596,20 @@ def session_intent_blocks_entry(
 
     pm_band, pm_meta = _post_win_afternoon_band_active(state, settings=settings)
     if pm_band and not _side_counter_to_participation(side_u, intent):
-        # Same-side re-entry after a morning win in the afternoon chop band (26 Nov stack).
-        return True, "session_post_win_afternoon_same_side", {**meta, **pm_meta}
+        # Same-side re-entry after a win earlier TODAY in the afternoon chop band (26 Nov stack).
+        win_side = str(pm_meta.get("lastWinSide") or "").upper()
+        if win_side and win_side != side_u:
+            # Waiver is for re-entering the side that just won (Nov23 PE->PE), not a flip
+            # into the other side after a win (Nov25 CE win -> 83600 PE −₹18k).
+            verdict, w_meta = "block", {"postWinNearBaseSideMismatch": True}
+        else:
+            verdict, w_meta = post_win_near_base_waiver(
+                candidate, chart_meta, settings=settings, order_time=order_time,
+            )
+        pm_meta = {**pm_meta, **w_meta}
+        if verdict == "block":
+            return True, "session_post_win_afternoon_same_side", {**meta, **pm_meta}
+        meta.update(pm_meta)
 
     from app.engines.post_win_expiry_morning_chase import (
         post_win_expiry_morning_aligned_chase_blocked,

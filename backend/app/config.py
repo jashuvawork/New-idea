@@ -4339,6 +4339,14 @@ class Settings(BaseSettings):
     session_post_win_afternoon_hard_block_enabled: bool = True
     session_post_win_afternoon_start_hour: int = 11
     session_post_win_afternoon_start_minute: int = 30
+    # #1018 fix: post-win band needs a qualifying win closed earlier in the SAME IST day
+    # (never carried over from a prior session / stale in-memory state).
+    session_post_win_afternoon_same_day_only: bool = True
+    # Narrow re-entry waiver (Nov23 25400 PE +₹25.5k class): premium still near its base
+    # and the 5m premium chart rising. Needs a live (non-snapshot) execution chart.
+    session_post_win_afternoon_near_base_waive_enabled: bool = True
+    session_post_win_afternoon_near_base_max_pad_pct: float = 5.0
+    session_post_win_afternoon_near_base_min_premium_5m_pct: float = 5.0
     # Post-win material win floor (INR); also scaled by post_win_material_win_capital_pct (e.g. 5% → ₹2k @ 40k book).
     post_win_material_win_min_inr: float = 1500.0
     post_win_material_win_capital_pct: float = 0.05
