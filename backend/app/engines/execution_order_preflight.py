@@ -109,6 +109,65 @@ def _sync_live_event_premium(candidate: Any, premium_chart: Optional[PremiumChar
             pass
 
 
+def session_extended_chase_blocked(
+    candidate: Any,
+    alert: dict[str, Any],
+    premium_chart: Optional[PremiumChart],
+    settings: Any,
+) -> tuple[bool, dict[str, Any]]:
+    """
+    Block CE/PE orders whose premium is already far above that contract's session low.
+
+    Local-base pads reset after every pullback, so a premium that has tripled on the day
+    can still look "near base". The session low is the extension the trade actually pays.
+    """
+    meta: dict[str, Any] = {}
+    if not bool(
+        getattr(settings, "execution_order_preflight_session_extended_block_enabled", True)
+    ):
+        return False, meta
+    symbol = str(getattr(candidate, "symbol", "") or alert.get("symbol") or "").upper()
+    side = getattr(candidate, "side", None) or alert.get("side")
+    strike = float(getattr(candidate, "strike", 0) or alert.get("strike") or 0)
+    if not symbol or side is None or strike <= 0:
+        return False, meta
+    premium = 0.0
+    if premium_chart is not None:
+        premium = float(premium_chart.lastPremium or 0)
+    if premium <= 0:
+        premium = float(alert.get("premium") or getattr(candidate, "premium", 0) or 0)
+    if premium <= 0:
+        return False, meta
+
+    from app.engines.explosion_detector import get_session_low_premium
+
+    try:
+        session_low = float(get_session_low_premium(symbol, strike, side) or 0)
+    except (TypeError, ValueError):
+        session_low = 0.0
+    if session_low <= 0:
+        return False, meta
+
+    off_low = (premium - session_low) / session_low * 100.0
+    min_prem = float(
+        getattr(settings, "execution_order_preflight_session_extended_min_premium_inr", 200.0)
+        or 200.0
+    )
+    max_off = float(
+        getattr(settings, "execution_order_preflight_session_extended_max_off_low_pct", 80.0)
+        or 80.0
+    )
+    meta = {
+        "premium": round(premium, 2),
+        "sessionLowPremium": round(session_low, 2),
+        "offSessionLowPct": round(off_low, 1),
+        "maxOffSessionLowPct": max_off,
+        "minPremiumInr": min_prem,
+    }
+    blocked = premium >= min_prem - 1e-9 and off_low >= max_off - 1e-9
+    return blocked, meta
+
+
 def execution_order_preflight_blocked(
     candidate: Any,
     snap: Optional[SymbolSnapshot],
@@ -147,6 +206,14 @@ def execution_order_preflight_blocked(
     if pad > 0:
         alert = {**alert, "localBaseMovePct": pad}
         meta["freshAlertLocalPadPct"] = round(pad, 2)
+
+    ext_blocked, ext_meta = session_extended_chase_blocked(
+        candidate, alert, premium_chart, settings,
+    )
+    if ext_meta:
+        meta["sessionExtendedChase"] = ext_meta
+    if ext_blocked:
+        return True, "exec_preflight_session_extended_chase", meta
 
     from app.engines.index_extreme_launch_block import index_extreme_launch_preflight_blocked
 
