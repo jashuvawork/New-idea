@@ -4661,6 +4661,9 @@ class Settings(BaseSettings):
     steady_climb_shadow_min_rise_pct: float = 16.0
     steady_climb_shadow_min_up_bar_share: float = 0.6
     steady_climb_shadow_min_index_move_pct: float = 0.0
+    # Shadow window starts at the open: Dec 02's big moves (SENSEX PE +127%, NIFTY PE +56%)
+    # ran 09:15–09:30, before the 10:00 order clock. Recording only — no orders.
+    steady_climb_shadow_start_hm: str = "09:15"
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.

@@ -40,7 +40,7 @@ class ClimbParams:
     itm_max_steps: float = 2.0
     premium_min: float = 15.0
     premium_max: float = 700.0
-    start_hm: str = "10:00"
+    start_hm: str = "09:15"  # shadow records the open too (live orders still start 10:00)
     end_hm: str = "14:45"
     cooldown_seconds: float = 600.0
     sample_seconds: float = 2.0
