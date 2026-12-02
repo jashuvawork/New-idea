@@ -115,6 +115,12 @@ def pipeline_history_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.pipeline.jsonl"
 
 
+def shadow_steady_climb_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_steady_climb.jsonl"
+
+
 def session_telemetry_paths(date: str) -> list[Path]:
     """Intraday JSONL files for one session (premium tape, funnel, optional tapes)."""
     if not _DATE_RE.fullmatch(date):
@@ -124,6 +130,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         funnel_path(date),
         alerts_tape_path(date),
         pipeline_history_path(date),
+        shadow_steady_climb_path(date),
     ]
 
 
@@ -582,6 +589,28 @@ def _forward_outcomes(
     return update_archive_outcomes(date, updates, now=current)
 
 
+def _observe_steady_climb_shadow(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+) -> None:
+    """Shadow-only steady-climb detector: simulated signals to its own JSONL, never orders."""
+    try:
+        from app.engines.steady_climb_shadow import observe_tape_batch
+
+        events = observe_tape_batch(current, contracts)
+        if events:
+            _append_jsonl_lines(
+                shadow_steady_climb_path(date),
+                [
+                    json.dumps({"ts": current.isoformat(), **ev}, default=str, separators=(",", ":"))
+                    for ev in events
+                ],
+            )
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("steady-climb shadow skipped: %s", exc)
+
+
 def record_market_observations(
     snapshots: Mapping[str, Any],
     *,
@@ -643,6 +672,7 @@ def record_market_observations(
             "contracts": contracts,
         },
     )
+    _observe_steady_climb_shadow(current, date, contracts)
     if bool(getattr(settings, "radar_alerts_tape_enabled", True)):
         alerts = _snapshot_alerts(snapshots)
         if alerts:
@@ -683,6 +713,32 @@ def record_market_observations(
     except Exception:
         pass
     return len(contracts)
+
+
+def read_steady_climb_shadow(date: str) -> list[dict[str, Any]]:
+    """Shadow steady-climb events for one session: live telemetry, else the daily ZIP."""
+    path = shadow_steady_climb_path(date)
+    if path.exists():
+        return _read_jsonl(path)
+    from app.services.radar_archive import archive_path
+
+    zip_path = archive_path(date)
+    if not zip_path.exists():
+        return []
+    try:
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            if "shadow_steady_climb.jsonl" not in archive.namelist():
+                return []
+            data = archive.read("shadow_steady_climb.jsonl").decode("utf-8")
+    except (OSError, zipfile.BadZipFile):
+        return []
+    out: list[dict[str, Any]] = []
+    for line in data.splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
 
 
 def _read_premium_tape_from_zip(date: str) -> list[dict[str, Any]]:
@@ -1744,6 +1800,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
         pipeline_file = pipeline_history_path(date)
         if pipeline_file.exists():
             artifacts["pipeline_history.jsonl"] = _read_bytes_locked(pipeline_file)
+    shadow_file = shadow_steady_climb_path(date)
+    if shadow_file.exists():
+        artifacts["shadow_steady_climb.jsonl"] = _read_bytes_locked(shadow_file)
     drain_deferred_funnel_rows()
     funnel_file = funnel_path(date)
     if funnel_file.exists():

@@ -4651,6 +4651,16 @@ class Settings(BaseSettings):
     radar_archive_retention_days: int = 90
     radar_archive_min_free_disk_gb: float = 5.0
     radar_archive_min_keep_archives: int = 7  # never pruned by the disk guard (EOD replay window)
+    # Steady-climb detector — SHADOW ONLY (app/engines/steady_climb_shadow.py). Watches the
+    # archived premium tape for slow grinds the explosion detector misses; writes simulated
+    # signals/exits to telemetry/{date}.shadow_steady_climb.jsonl (bundled into the daily ZIP).
+    # Never places orders or touches trading state. Offline (Nov 02–Dec 02 tape) these
+    # defaults were break-even on Nov 02–20 and −2.6%/trade on Nov 23–Dec 02: an experiment,
+    # not a validated lane. Replay: backend/scripts/steady_climb_shadow_replay.py.
+    steady_climb_shadow_enabled: bool = True
+    steady_climb_shadow_min_rise_pct: float = 16.0
+    steady_climb_shadow_min_up_bar_share: float = 0.6
+    steady_climb_shadow_min_index_move_pct: float = 0.0
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.
