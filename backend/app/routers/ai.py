@@ -471,6 +471,19 @@ async def radar_funnel(date: str):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/steady-climb-shadow/{date}")
+async def steady_climb_shadow(date: str):
+    """Shadow-only steady-climb lane: simulated signals, exits and summary (no orders)."""
+    from app.engines.steady_climb_shadow import summarize
+    from app.services.radar_learning import read_steady_climb_shadow
+
+    try:
+        events = await asyncio.to_thread(read_steady_climb_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
+
+
 @router.get("/local-base-audit/{date}")
 async def local_base_audit(date: str):
     """5-layer local-base proof scorecard for one session (detection → MFE capture)."""
