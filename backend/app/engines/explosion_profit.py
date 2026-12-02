@@ -2488,6 +2488,57 @@ def _never_green_min_hold_seconds(trade: PaperTrade, settings: Any) -> float:
     return base
 
 
+def _planned_stop_points(trade: PaperTrade) -> float:
+    """The trade's own entry-time stop (exitPlan), 0 when none was planned."""
+    plan = (trade.entryContext or {}).get("exitPlan") or {}
+    for key in ("stopPoints", "entryStopPoints"):
+        try:
+            v = float(plan.get(key) or 0)
+        except (TypeError, ValueError):
+            v = 0.0
+        if v > 0:
+            return v
+    return 0.0
+
+
+def early_hold_hard_stop_reason(
+    trade: PaperTrade,
+    *,
+    pnl_pts: float,
+    hold_seconds: float,
+    settings: Any = None,
+) -> Optional[str]:
+    """Honour the planned stop during the min-hold window on fast-premium symbols.
+
+    The 300s executed-entry / never-green holds suit NIFTY (cheap premium, slow rupee
+    moves) but let SENSEX losers run 2–3× past the plan before any stop could fire.
+    Only the trade's own exitPlan stop is used, and only inside that window — after it
+    the normal adaptive / never-green owners decide. Same rule for CALL and PUT.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "early_hold_hard_stop_enabled", True)):
+        return None
+    raw = str(getattr(settings, "early_hold_hard_stop_symbols_csv", "SENSEX") or "")
+    symbols = {s.strip().upper() for s in raw.split(",") if s.strip()}
+    if str(trade.symbol or "").upper() not in symbols:
+        return None
+    # 0–1 DTE already honours the planned stop on price (near_expiry_price_stop) — one owner.
+    if near_expiry_price_stop_active(trade, settings=settings):
+        return None
+    stop_points = _planned_stop_points(trade)
+    if stop_points <= 0:
+        return None
+    hold = float(hold_seconds or 0)
+    min_hold = _cfg_float(settings, "early_hold_hard_stop_min_hold_seconds", 10.0)
+    window = _cfg_float(settings, "early_hold_hard_stop_window_seconds", 300.0)
+    if hold < min_hold or hold >= window:
+        return None
+    ratio = _cfg_float(settings, "early_hold_hard_stop_breach_ratio", 1.0)
+    if float(pnl_pts or 0) <= -stop_points * ratio:
+        return "explosion_early_hold_hard_stop"
+    return None
+
+
 def never_green_hard_stop_reason(
     trade: PaperTrade,
     *,
@@ -2981,6 +3032,16 @@ def evaluate_explosion_exit(
         trade.entryContext = {}
     if v3 or "liveVelocity3s" not in trade.entryContext:
         trade.entryContext["liveVelocity3s"] = round(v3, 3)
+
+    if not hold_to_sl:
+        early_stop = early_hold_hard_stop_reason(
+            trade,
+            pnl_pts=pnl_pts,
+            hold_seconds=hold,
+            settings=settings,
+        )
+        if early_stop:
+            return early_stop, pnl_inr
 
     from app.engines.explosion_entry_guards import faded_rip_no_green_exit_reason
 

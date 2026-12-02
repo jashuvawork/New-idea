@@ -76,11 +76,30 @@ class Settings(BaseSettings):
     shadow_trade_all_signals: bool = True
     # Live: skip INR force-stops / scratch exits — let open trades hit structural SL.
     live_hold_to_structural_sl: bool = False
-    # Force-flat open legs (live + paper) at live_session_close_* (default 15:35 IST).
+    # Force-flat open legs (live + paper) at live_session_close_* (default 15:15 IST).
+    # Must run before the 15:30 close: Upstox rejects intraday (product I) orders after
+    # the window shuts ("AMO orders are not supported via the API"), and the broker's own
+    # auto square-off fills first (Dec02 NIFTY 25550 PE: bot exit at 15:35 rejected ×237).
     # power_hour_end (15:45) is broker last-print / market phase only — not hold time.
     live_session_close_force_exit_enabled: bool = True
     live_session_close_force_exit_hour: int = 15
-    live_session_close_force_exit_minute: int = 35
+    live_session_close_force_exit_minute: int = 15
+    # Fast-premium symbols: honour the trade's own exitPlan stop inside the 300s min-hold
+    # window on 2+ DTE days (0–1 DTE is already owned by near_expiry_price_stop, #1004).
+    # SENSEX premiums (~₹450) move ~3× the rupees of NIFTY per minute, so the hold let
+    # −40pt plans run far past the stop. Tape Nov25–Dec02, early −40 hits that later reached
+    # +20%: SENSEX all days 6/45, 2+ DTE 0/8; NIFTY 11/31 — so NIFTY keeps the hold. CE = PE.
+    early_hold_hard_stop_enabled: bool = True
+    early_hold_hard_stop_symbols_csv: str = "SENSEX"
+    early_hold_hard_stop_breach_ratio: float = 1.0
+    early_hold_hard_stop_min_hold_seconds: float = 10.0
+    # Only inside the min-hold window; afterwards adaptive / never-green own the loss exit.
+    early_hold_hard_stop_window_seconds: float = 300.0
+    # No new equity-index entries at/after this IST clock (a fill needs time to work
+    # before the session-close force-flat above).
+    live_session_entry_cutoff_enabled: bool = True
+    live_session_entry_cutoff_hour: int = 15
+    live_session_entry_cutoff_minute: int = 5
     # Open-trade MTM: reject WS/REST spike glitches vs entry, heatmap, and tick median.
     open_trade_ltp_sanity_enabled: bool = True
     open_trade_ltp_max_dev_from_entry_mult: float = 2.75
@@ -2997,6 +3016,12 @@ class Settings(BaseSettings):
     execution_order_preflight_min_drawdown_pct: float = 8.0
     execution_order_preflight_min_live_score_recheck: bool = True
     execution_order_preflight_force_post_spike_dump: bool = True
+    # Session-extended chase (CE/PE symmetric): refuse orders on premium already far above
+    # its own session low. Nov25–Dec02 tape: premium >=200 and >=80% off session low → 8W/19L;
+    # blocks 4/6 entered losers (SENSEX 83600 PE, 84400 CE, 83900 CE) and keeps the only winner.
+    execution_order_preflight_session_extended_block_enabled: bool = True
+    execution_order_preflight_session_extended_max_off_low_pct: float = 80.0
+    execution_order_preflight_session_extended_min_premium_inr: float = 200.0
     # Final structural pass after preflight — fresh session intent + live index leg (not full pretrade).
     order_time_entry_pass_enabled: bool = True
     order_time_entry_pass_session_intent: bool = True
