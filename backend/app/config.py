@@ -4664,6 +4664,13 @@ class Settings(BaseSettings):
     # Shadow window starts at the open: Dec 02's big moves (SENSEX PE +127%, NIFTY PE +56%)
     # ran 09:15–09:30, before the 10:00 order clock. Recording only — no orders.
     steady_climb_shadow_start_hm: str = "09:15"
+    # Context-aware exit — SHADOW ONLY (app/engines/shadow_exit.py). Classifies each open trade
+    # at entry from the option's own day (RANGE / LATE / FRESH) and records what one extra
+    # context exit would have done next to the real exit (telemetry/{date}.shadow_exit.jsonl,
+    # bundled into the daily ZIP). Reads trader state, never writes it; no orders.
+    # Replay on 47 real trades (Nov 02–Dec 02): RANGE ≈ neutral (−2.6 pts), LATE harmful
+    # (−27.6 pts) — evidence collection, not a validated exit. scripts/shadow_exit_replay.py.
+    shadow_exit_enabled: bool = True
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.

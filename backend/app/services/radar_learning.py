@@ -121,6 +121,12 @@ def shadow_steady_climb_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_steady_climb.jsonl"
 
 
+def shadow_exit_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_exit.jsonl"
+
+
 def session_telemetry_paths(date: str) -> list[Path]:
     """Intraday JSONL files for one session (premium tape, funnel, optional tapes)."""
     if not _DATE_RE.fullmatch(date):
@@ -131,6 +137,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         alerts_tape_path(date),
         pipeline_history_path(date),
         shadow_steady_climb_path(date),
+        shadow_exit_path(date),
     ]
 
 
@@ -611,6 +618,28 @@ def _observe_steady_climb_shadow(
         logger.debug("steady-climb shadow skipped: %s", exc)
 
 
+def _observe_shadow_exit(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+) -> None:
+    """Shadow-only context exit: shadow-vs-actual rows to its own JSONL, never orders."""
+    try:
+        from app.engines.shadow_exit import observe_tape_batch
+
+        events = observe_tape_batch(current, contracts)
+        if events:
+            _append_jsonl_lines(
+                shadow_exit_path(date),
+                [
+                    json.dumps({"ts": current.isoformat(), **ev}, default=str, separators=(",", ":"))
+                    for ev in events
+                ],
+            )
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("shadow exit skipped: %s", exc)
+
+
 def record_market_observations(
     snapshots: Mapping[str, Any],
     *,
@@ -673,6 +702,7 @@ def record_market_observations(
         },
     )
     _observe_steady_climb_shadow(current, date, contracts)
+    _observe_shadow_exit(current, date, contracts)
     if bool(getattr(settings, "radar_alerts_tape_enabled", True)):
         alerts = _snapshot_alerts(snapshots)
         if alerts:
@@ -715,9 +745,8 @@ def record_market_observations(
     return len(contracts)
 
 
-def read_steady_climb_shadow(date: str) -> list[dict[str, Any]]:
-    """Shadow steady-climb events for one session: live telemetry, else the daily ZIP."""
-    path = shadow_steady_climb_path(date)
+def _read_shadow_jsonl(path: Path, date: str, member: str) -> list[dict[str, Any]]:
+    """Shadow rows for one session: live telemetry, else the finalized daily ZIP."""
     if path.exists():
         return _read_jsonl(path)
     from app.services.radar_archive import archive_path
@@ -727,9 +756,9 @@ def read_steady_climb_shadow(date: str) -> list[dict[str, Any]]:
         return []
     try:
         with zipfile.ZipFile(zip_path, "r") as archive:
-            if "shadow_steady_climb.jsonl" not in archive.namelist():
+            if member not in archive.namelist():
                 return []
-            data = archive.read("shadow_steady_climb.jsonl").decode("utf-8")
+            data = archive.read(member).decode("utf-8")
     except (OSError, zipfile.BadZipFile):
         return []
     out: list[dict[str, Any]] = []
@@ -739,6 +768,16 @@ def read_steady_climb_shadow(date: str) -> list[dict[str, Any]]:
         except ValueError:
             continue
     return out
+
+
+def read_steady_climb_shadow(date: str) -> list[dict[str, Any]]:
+    """Shadow steady-climb events for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(shadow_steady_climb_path(date), date, "shadow_steady_climb.jsonl")
+
+
+def read_shadow_exit(date: str) -> list[dict[str, Any]]:
+    """Shadow context-exit compare rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(shadow_exit_path(date), date, "shadow_exit.jsonl")
 
 
 def _read_premium_tape_from_zip(date: str) -> list[dict[str, Any]]:
@@ -1803,6 +1842,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     shadow_file = shadow_steady_climb_path(date)
     if shadow_file.exists():
         artifacts["shadow_steady_climb.jsonl"] = _read_bytes_locked(shadow_file)
+    shadow_exit_file = shadow_exit_path(date)
+    if shadow_exit_file.exists():
+        artifacts["shadow_exit.jsonl"] = _read_bytes_locked(shadow_exit_file)
     drain_deferred_funnel_rows()
     funnel_file = funnel_path(date)
     if funnel_file.exists():
