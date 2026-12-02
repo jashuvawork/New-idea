@@ -121,3 +121,23 @@ def test_can_relogin_after_330_expiry(monkeypatch):
     monkeypatch.setattr(token_manager, "_today_ist", lambda: "2026-06-29")
 
     assert not asyncio.run(token_manager.is_token_valid_today())
+
+
+def _entries_at(h, m):
+    with patch("app.engines.session_timing.get_market_phase", return_value="LIVE_MARKET"):
+        with patch("app.engines.session_timing.datetime") as mock_dt:
+            mock_dt.now.return_value = datetime(2026, 12, 2, h, m, 0, tzinfo=IST)
+            return entries_allowed_now()
+
+
+def test_entries_allowed_before_late_session_cutoff():
+    ok, reason = _entries_at(15, 4)
+    assert ok, reason
+
+
+def test_entries_blocked_at_late_session_cutoff_before_force_flat():
+    """No new trades in the last minutes — a 15:23 fill (Nov20) can't run before force-flat."""
+    for h, m in ((15, 5), (15, 15), (15, 25)):
+        ok, reason = _entries_at(h, m)
+        assert not ok
+        assert reason == "after_entry_cutoff_15:05_IST"

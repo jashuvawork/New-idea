@@ -76,11 +76,19 @@ class Settings(BaseSettings):
     shadow_trade_all_signals: bool = True
     # Live: skip INR force-stops / scratch exits — let open trades hit structural SL.
     live_hold_to_structural_sl: bool = False
-    # Force-flat open legs (live + paper) at live_session_close_* (default 15:35 IST).
+    # Force-flat open legs (live + paper) at live_session_close_* (default 15:15 IST).
+    # Must run before the 15:30 close: Upstox rejects intraday (product I) orders after
+    # the window shuts ("AMO orders are not supported via the API"), and the broker's own
+    # auto square-off fills first (Dec02 NIFTY 25550 PE: bot exit at 15:35 rejected ×237).
     # power_hour_end (15:45) is broker last-print / market phase only — not hold time.
     live_session_close_force_exit_enabled: bool = True
     live_session_close_force_exit_hour: int = 15
-    live_session_close_force_exit_minute: int = 35
+    live_session_close_force_exit_minute: int = 15
+    # No new equity-index entries at/after this IST clock (a fill needs time to work
+    # before the session-close force-flat above).
+    live_session_entry_cutoff_enabled: bool = True
+    live_session_entry_cutoff_hour: int = 15
+    live_session_entry_cutoff_minute: int = 5
     # Open-trade MTM: reject WS/REST spike glitches vs entry, heatmap, and tick median.
     open_trade_ltp_sanity_enabled: bool = True
     open_trade_ltp_max_dev_from_entry_mult: float = 2.75

@@ -83,6 +83,12 @@ def entries_allowed_now() -> tuple[bool, str]:
             settings = get_settings()
             label = f"{settings.entry_earliest_hour:02d}:{settings.entry_earliest_minute:02d}"
             return False, f"before_entry_window_{label}_IST"
+        settings = get_settings()
+        if bool(getattr(settings, "live_session_entry_cutoff_enabled", True)):
+            cut_h = int(getattr(settings, "live_session_entry_cutoff_hour", 15))
+            cut_m = int(getattr(settings, "live_session_entry_cutoff_minute", 5))
+            if current >= cut_h * 60 + cut_m:
+                return False, f"after_entry_cutoff_{cut_h:02d}:{cut_m:02d}_IST"
         return True, "ok"
 
     if commodity_paper_evening_active():
