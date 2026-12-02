@@ -166,5 +166,5 @@ Writes `/opt/cursor/artifacts/failure-week-replay-latest.{json,md}`. Optional `-
 ### Radar / EOD storage (analysis-only from Aug 26+)
 - Intraday telemetry lives under `{TRADE_STORE_DIR}/radar_archives/telemetry/` (`*.premium.jsonl`, `*.funnel.jsonl`).
 - At **16:00 IST finalize**, the daily ZIP (`radar-YYYY-MM-DD.zip`) keeps only what EOD replay needs: **premium tape**, **funnel events**, **scorecard**, and radar entries. Alerts tape and pipeline history are **not** stored by default.
-- After finalize, intraday telemetry JSONL is **purged** (data remains in the ZIP). Retention is **7 days** of ZIPs.
+- After finalize, intraday telemetry JSONL is **purged** (data remains in the ZIP). Retention is **90 days** of ZIPs (`RADAR_ARCHIVE_RETENTION_DAYS`, synced from `deploy/env.production.template`); a disk guard drops the oldest ZIPs first when free disk < `RADAR_ARCHIVE_MIN_FREE_DISK_GB` (5), always keeping the newest 7.
 - EOD replay reads `premium_tape.jsonl` from telemetry during the session, or from the ZIP after finalize (`/api/ai/eod-local-base-replay/{DATE}`).

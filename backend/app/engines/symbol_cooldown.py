@@ -17,7 +17,7 @@ _EMERGENCY_EXITS = frozenset({
     "explosion_emergency_stop",
     "explosion_stop_loss",
     "adaptive_stop_loss",
-    "explosion_early_hold_hard_stop",
+    "explosion_planned_stop_hit",
     "simple_stop_loss",
     "adaptive_sl",
 })

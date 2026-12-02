@@ -84,17 +84,15 @@ class Settings(BaseSettings):
     live_session_close_force_exit_enabled: bool = True
     live_session_close_force_exit_hour: int = 15
     live_session_close_force_exit_minute: int = 15
-    # Fast-premium symbols: honour the trade's own exitPlan stop inside the 300s min-hold
-    # window on 2+ DTE days (0–1 DTE is already owned by near_expiry_price_stop, #1004).
-    # SENSEX premiums (~₹450) move ~3× the rupees of NIFTY per minute, so the hold let
-    # −40pt plans run far past the stop. Tape Nov25–Dec02, early −40 hits that later reached
-    # +20%: SENSEX all days 6/45, 2+ DTE 0/8; NIFTY 11/31 — so NIFTY keeps the hold. CE = PE.
-    early_hold_hard_stop_enabled: bool = True
-    early_hold_hard_stop_symbols_csv: str = "SENSEX"
-    early_hold_hard_stop_breach_ratio: float = 1.0
-    early_hold_hard_stop_min_hold_seconds: float = 10.0
-    # Only inside the min-hold window; afterwards adaptive / never-green own the loss exit.
-    early_hold_hard_stop_window_seconds: float = 300.0
+    # Planned stop = hard price stop. Once P&L reaches the trade's own exitPlan stopPoints
+    # (from 10s after entry), exit — no 300s executed-entry hold, no 600s ELITE hold, no
+    # adaptive-stop deferral. Those clocks let losers run 2–3× past plan (Nov25 83600 PE −115
+    # on a −40 plan; Nov26 84400 CE −72). Real trades Nov25–Dec02: +₹20.5k, no winner cut.
+    # 0–1 DTE is owned by near_expiry_price_stop (same rule). Same for CE and PE.
+    planned_stop_price_exit_enabled: bool = True
+    planned_stop_price_exit_symbols_csv: str = "*"  # "*" = all symbols, or e.g. "NIFTY,SENSEX"
+    planned_stop_price_exit_breach_ratio: float = 1.0
+    planned_stop_price_exit_min_hold_seconds: float = 10.0
     # No new equity-index entries at/after this IST clock (a fill needs time to work
     # before the session-close force-flat above).
     live_session_entry_cutoff_enabled: bool = True
@@ -3016,12 +3014,6 @@ class Settings(BaseSettings):
     execution_order_preflight_min_drawdown_pct: float = 8.0
     execution_order_preflight_min_live_score_recheck: bool = True
     execution_order_preflight_force_post_spike_dump: bool = True
-    # Session-extended chase (CE/PE symmetric): refuse orders on premium already far above
-    # its own session low. Nov25–Dec02 tape: premium >=200 and >=80% off session low → 8W/19L;
-    # blocks 4/6 entered losers (SENSEX 83600 PE, 84400 CE, 83900 CE) and keeps the only winner.
-    execution_order_preflight_session_extended_block_enabled: bool = True
-    execution_order_preflight_session_extended_max_off_low_pct: float = 80.0
-    execution_order_preflight_session_extended_min_premium_inr: float = 200.0
     # Final structural pass after preflight — fresh session intent + live index leg (not full pretrade).
     order_time_entry_pass_enabled: bool = True
     order_time_entry_pass_session_intent: bool = True
@@ -4653,9 +4645,12 @@ class Settings(BaseSettings):
     radar_archive_enabled: bool = True
     radar_archive_dir: str = ""  # default: {trade_store_dir}/radar_archives
     radar_archive_top_n_per_day: int = 100
-    # Keep one trading week of daily archives for EOD replay / tradeability review.
-    # Premium tapes are large; unbounded retention fills the disk and stalls the backend.
-    radar_archive_retention_days: int = 7
+    # ~90 calendar days of daily ZIPs (~35 MB each, ~2.2 GB) for strategy research on real
+    # option tape. Premium tapes are large; unbounded retention fills the disk and stalls the
+    # backend, so the disk guard below drops the oldest ZIPs first when free space runs low.
+    radar_archive_retention_days: int = 90
+    radar_archive_min_free_disk_gb: float = 5.0
+    radar_archive_min_keep_archives: int = 7  # never pruned by the disk guard (EOD replay window)
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.

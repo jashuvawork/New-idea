@@ -4129,7 +4129,7 @@ async def _process_open_trades(
             "explosion_time_stop",
             "explosion_trail_sl",
             "adaptive_stop_loss",
-            "explosion_early_hold_hard_stop",
+            "explosion_planned_stop_hit",
             "adaptive_trail_sl",
         ) and pnl < 0:
             cooldown = (
