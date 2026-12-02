@@ -695,7 +695,11 @@ class Settings(BaseSettings):
     # Block flatVerticalQuality chase above ceiling (EOD: FVQ 80–89 → 33% win).
     elite_trade_block_fvq_above: float = 80.0
     # Block very shallow local-base entries until TRIGGERED+ confirms lift (not first tick).
-    elite_trade_shallow_lift_block_enabled: bool = True
+    # OFF (Dec 03): waiting for lift confirmation near the base is what misses the moment.
+    # Radar tape Nov 02–Dec 02, one position per index, planned stop + trail exits: entries
+    # these two shallow first-lift gates blocked averaged +3.6 %/trade (8/13 days profitable,
+    # Nov 02–20) and +2.6 % (5/7 days, Nov 23–Dec 02). Re-enable by env if it misbehaves.
+    elite_trade_shallow_lift_block_enabled: bool = False
     elite_trade_shallow_lift_max_local_pct: float = 10.0
     elite_trade_shallow_lift_min_stage: str = "TRIGGERED"
     # Require ≥2 radar milestones when milestoneCount is present on evidence.
@@ -707,7 +711,8 @@ class Settings(BaseSettings):
     elite_call_chop_shallow_block_enabled: bool = True
     elite_call_chop_shallow_max_local_pct: float = 10.0
     # V-RIP shallow entries must show firstLift, not tier-inferred breakout alone.
-    elite_v_rip_shallow_require_first_lift_enabled: bool = True
+    # OFF (Dec 03) together with elite_trade_shallow_lift_block_enabled — same evidence.
+    elite_v_rip_shallow_require_first_lift_enabled: bool = False
     # PUT V-RIP with confirmed lift near base: calibrated FVQ ceiling (not full exempt).
     elite_fvq_put_v_rip_lift_ceiling: float = 85.0
     elite_fvq_put_v_rip_lift_max_local_pct: float = 15.0
