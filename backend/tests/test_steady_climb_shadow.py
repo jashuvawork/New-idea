@@ -199,3 +199,22 @@ def test_defaults_are_shadow_only_settings():
     assert s.steady_climb_shadow_enabled is True
     p = scs.params_from_settings(s)
     assert p.min_rise_pct == s.steady_climb_shadow_min_rise_pct
+
+
+@pytest.mark.parametrize("side,spot_dir", [("CALL", 1), ("PUT", -1)])
+def test_shadow_records_the_open_window(side, spot_dir):
+    """Default window starts 09:15 so opening grinds are recorded (first signal after 5 min)."""
+    from app.config import Settings
+
+    params = scs.params_from_settings(Settings())
+    assert params.start_hm == "09:15"
+    det = SteadyClimbShadow(ClimbParams(min_rise_pct=12, start_hm=params.start_hm))
+    open_t0 = datetime(2026, 12, 3, 9, 15, 0, tzinfo=IST)
+    events = []
+    for i in range(0, 601, 10):
+        events += det.observe(open_t0 + timedelta(seconds=i), [{
+            "key": f"NIFTY:{side}:26000", "symbol": "NIFTY", "side": side, "strike": 26000.0,
+            "premium": _flat_then_climb(i), "spot": 26000 + spot_dir * 0.08 * i,
+        }])
+    sig = [e for e in events if e["event"] == "SHADOW_SIGNAL"]
+    assert len(sig) == 1 and sig[0]["entryAt"][11:16] < "10:00"

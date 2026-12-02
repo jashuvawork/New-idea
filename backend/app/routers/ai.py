@@ -484,6 +484,19 @@ async def steady_climb_shadow(date: str):
     return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
 
 
+@router.get("/shadow-exit/{date}")
+async def shadow_exit(date: str):
+    """Shadow-only context exit: per trade, what the context exit would have done vs actual."""
+    from app.engines.shadow_exit import summarize
+    from app.services.radar_learning import read_shadow_exit
+
+    try:
+        events = await asyncio.to_thread(read_shadow_exit, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
+
+
 @router.get("/local-base-audit/{date}")
 async def local_base_audit(date: str):
     """5-layer local-base proof scorecard for one session (detection → MFE capture)."""

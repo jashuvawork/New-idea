@@ -695,7 +695,11 @@ class Settings(BaseSettings):
     # Block flatVerticalQuality chase above ceiling (EOD: FVQ 80–89 → 33% win).
     elite_trade_block_fvq_above: float = 80.0
     # Block very shallow local-base entries until TRIGGERED+ confirms lift (not first tick).
-    elite_trade_shallow_lift_block_enabled: bool = True
+    # OFF (Dec 03): waiting for lift confirmation near the base is what misses the moment.
+    # Radar tape Nov 02–Dec 02, one position per index, planned stop + trail exits: entries
+    # these two shallow first-lift gates blocked averaged +3.6 %/trade (8/13 days profitable,
+    # Nov 02–20) and +2.6 % (5/7 days, Nov 23–Dec 02). Re-enable by env if it misbehaves.
+    elite_trade_shallow_lift_block_enabled: bool = False
     elite_trade_shallow_lift_max_local_pct: float = 10.0
     elite_trade_shallow_lift_min_stage: str = "TRIGGERED"
     # Require ≥2 radar milestones when milestoneCount is present on evidence.
@@ -707,7 +711,8 @@ class Settings(BaseSettings):
     elite_call_chop_shallow_block_enabled: bool = True
     elite_call_chop_shallow_max_local_pct: float = 10.0
     # V-RIP shallow entries must show firstLift, not tier-inferred breakout alone.
-    elite_v_rip_shallow_require_first_lift_enabled: bool = True
+    # OFF (Dec 03) together with elite_trade_shallow_lift_block_enabled — same evidence.
+    elite_v_rip_shallow_require_first_lift_enabled: bool = False
     # PUT V-RIP with confirmed lift near base: calibrated FVQ ceiling (not full exempt).
     elite_fvq_put_v_rip_lift_ceiling: float = 85.0
     elite_fvq_put_v_rip_lift_max_local_pct: float = 15.0
@@ -4661,6 +4666,16 @@ class Settings(BaseSettings):
     steady_climb_shadow_min_rise_pct: float = 16.0
     steady_climb_shadow_min_up_bar_share: float = 0.6
     steady_climb_shadow_min_index_move_pct: float = 0.0
+    # Shadow window starts at the open: Dec 02's big moves (SENSEX PE +127%, NIFTY PE +56%)
+    # ran 09:15–09:30, before the 10:00 order clock. Recording only — no orders.
+    steady_climb_shadow_start_hm: str = "09:15"
+    # Context-aware exit — SHADOW ONLY (app/engines/shadow_exit.py). Classifies each open trade
+    # at entry from the option's own day (RANGE / LATE / FRESH) and records what one extra
+    # context exit would have done next to the real exit (telemetry/{date}.shadow_exit.jsonl,
+    # bundled into the daily ZIP). Reads trader state, never writes it; no orders.
+    # Replay on 47 real trades (Nov 02–Dec 02): RANGE ≈ neutral (−2.6 pts), LATE harmful
+    # (−27.6 pts) — evidence collection, not a validated exit. scripts/shadow_exit_replay.py.
+    shadow_exit_enabled: bool = True
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.

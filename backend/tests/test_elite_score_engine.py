@@ -231,6 +231,7 @@ def test_elite_entry_blocks_high_fvq_chase():
 
 
 def test_elite_entry_blocks_shallow_first_lift():
+    """Gate logic when explicitly enabled (default OFF since Dec 03)."""
     ok, reason, _ = elite_entry_allowed(
         _v_evidence(
             localBaseMovePct=8.0,
@@ -240,6 +241,7 @@ def test_elite_entry_blocks_shallow_first_lift():
             velocity3s=1.5,
         ),
         _ranking(rankScore=95.0, grade="S"),
+        settings=Settings(elite_trade_shallow_lift_block_enabled=True, elite_v_rip_shallow_require_first_lift_enabled=True),
     )
     assert ok is False
     assert reason in {
@@ -249,6 +251,7 @@ def test_elite_entry_blocks_shallow_first_lift():
 
 
 def test_elite_entry_blocks_shallow_elite_tier_without_lift():
+    """Gate logic when explicitly enabled (default OFF since Dec 03)."""
     ok, reason, _ = elite_entry_allowed(
         _v_evidence(
             localBaseMovePct=6.5,
@@ -260,6 +263,7 @@ def test_elite_entry_blocks_shallow_elite_tier_without_lift():
             flatVerticalQuality=79.0,
         ),
         _ranking(rankScore=95.0, grade="S"),
+        settings=Settings(elite_trade_shallow_lift_block_enabled=True, elite_v_rip_shallow_require_first_lift_enabled=True),
     )
     assert ok is False
     assert reason in {
@@ -283,7 +287,7 @@ def test_momentum_rally_v_rip_waiver_off_by_default():
             "activeBreakout": True,
             "flatVerticalQuality": 79.0,
         },
-        settings=Settings(),
+        settings=Settings(elite_v_rip_shallow_require_first_lift_enabled=True),
     )
     assert blocked
     assert reason == "elite_v_rip_shallow_first_lift_blocked"
@@ -311,6 +315,7 @@ def test_momentum_rally_waives_v_rip_shallow_on_armed_base_launch_when_opt_in():
 
 
 def test_elite_entry_blocks_v_rip_without_first_lift_even_with_breakout():
+    """Gate logic when explicitly enabled (default OFF since Dec 03)."""
     ok, reason, _ = elite_entry_allowed(
         _v_evidence(
             localBaseMovePct=6.5,
@@ -320,6 +325,7 @@ def test_elite_entry_blocks_v_rip_without_first_lift_even_with_breakout():
             flatVerticalQuality=79.0,
         ),
         _ranking(rankScore=95.0, grade="S"),
+        settings=Settings(elite_trade_shallow_lift_block_enabled=True, elite_v_rip_shallow_require_first_lift_enabled=True),
     )
     assert ok is False
     assert reason == "elite_v_rip_shallow_first_lift_blocked"
@@ -527,7 +533,8 @@ def test_elite_entry_blocks_high_fvq_armed_launch_without_grade_a_reason():
 
 
 
-def test_elite_entry_blocks_shallow_elite_tier_without_lift():
+def test_elite_entry_blocks_shallow_elite_tier_without_lift_exact_reason():
+    """Gate logic when explicitly enabled (default OFF since Dec 03). Was a duplicate name."""
     ok, reason, _ = elite_entry_allowed(
         _v_evidence(
             localBaseMovePct=6.5,
@@ -539,6 +546,7 @@ def test_elite_entry_blocks_shallow_elite_tier_without_lift():
             flatVerticalQuality=79.0,
         ),
         _ranking(rankScore=95.0, grade="S"),
+        settings=Settings(elite_trade_shallow_lift_block_enabled=True, elite_v_rip_shallow_require_first_lift_enabled=True),
     )
     assert ok is False
     assert reason == "elite_shallow_first_lift_blocked"
@@ -1047,3 +1055,15 @@ def test_top_moment_gate_delegates_to_elite_engine():
     assert ok is True
     assert reason == "ok"
     assert moment in ("FTV", "ELITE", "EXPLODING", "V")
+
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_default_settings_do_not_wait_for_first_lift_near_base(side):
+    """Dec 03: near-base V-RIP entries are no longer held back until lift is confirmed."""
+    s = Settings()
+    assert s.elite_trade_shallow_lift_block_enabled is False
+    assert s.elite_v_rip_shallow_require_first_lift_enabled is False
+    ev = _v_evidence(localBaseMovePct=6.5, firstLift=False, activeBreakout=True, armedBaseLaunch=False)
+    ok, reason, _ = elite_entry_allowed(ev, _ranking(rankScore=95.0, grade="S"), settings=s, side=side)
+    assert reason not in {"elite_shallow_first_lift_blocked", "elite_v_rip_shallow_first_lift_blocked"}

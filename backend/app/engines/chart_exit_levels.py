@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, Optional
@@ -388,7 +390,31 @@ def _stamp_entry_baselines(plan_dict: dict[str, Any]) -> dict[str, Any]:
         stamped["entryTrailArmPoints"] = float(stamped["trailArmPoints"])
     if "entryTrailKeepRatio" not in stamped and stamped.get("trailKeepRatio") is not None:
         stamped["entryTrailKeepRatio"] = float(stamped["trailKeepRatio"])
+    # Dec02 NIFTY 25550 PE: microTarget had no baseline, so every 30s refresh re-blended
+    # the previous result (micro × (1 + conf × 0.15)) and it compounded to 1.4e12 pts.
+    if "entryMicroTargetPoints" not in stamped and stamped.get("microTargetPoints") is not None:
+        stamped["entryMicroTargetPoints"] = float(stamped["microTargetPoints"])
     return stamped
+
+
+def _sane_micro_target(merged: dict[str, Any], entry_micro: float | None) -> None:
+    """Keep live micro target finite, anchored to entry, and never above the TP target."""
+    try:
+        micro = float(merged.get("microTargetPoints") or 0)
+    except (TypeError, ValueError):
+        micro = 0.0
+    try:
+        target = float(merged.get("targetPoints") or 0)
+    except (TypeError, ValueError):
+        target = 0.0
+    if not math.isfinite(micro) or micro <= 0:
+        micro = float(entry_micro or 0) or 0.0
+    if target > 0 and micro > target:
+        micro = target
+    if entry_micro is not None and math.isfinite(entry_micro):
+        merged["entryMicroTargetPoints"] = round(min(entry_micro, target) if target > 0 else entry_micro, 2)
+    if micro > 0:
+        merged["microTargetPoints"] = round(micro, 2)
 
 
 def _index_dist_to_premium_pts(
@@ -1345,12 +1371,21 @@ def refresh_open_trade_chart_plan(
             "microTargetPoints": settings.enhanced_micro_target_points,
         })
 
+    entry_micro = plan_dict.get("entryMicroTargetPoints")
+    try:
+        entry_micro = float(entry_micro) if entry_micro is not None else None
+    except (TypeError, ValueError):
+        entry_micro = None
+    blend_from = dict(plan_dict)
+    if entry_micro is not None and math.isfinite(entry_micro) and entry_micro > 0:
+        blend_from["microTargetPoints"] = entry_micro  # re-blend from entry, never compound
     merged = merge_chart_into_exit_plan(
-        plan_dict, snap, trade.side, float(trade.entryPremium or 50),
+        blend_from, snap, trade.side, float(trade.entryPremium or 50),
         local_base_premium=(
             float(ctx.get("localBaseBasePremium") or 0) or None
         ),
     )
+    _sane_micro_target(merged, entry_micro)
     if bool(
         ctx.get("ictFirstLift")
         or ctx.get("firstLiftCapture")
