@@ -84,17 +84,15 @@ class Settings(BaseSettings):
     live_session_close_force_exit_enabled: bool = True
     live_session_close_force_exit_hour: int = 15
     live_session_close_force_exit_minute: int = 15
-    # Fast-premium symbols: honour the trade's own exitPlan stop inside the 300s min-hold
-    # window on 2+ DTE days (0–1 DTE is already owned by near_expiry_price_stop, #1004).
-    # SENSEX premiums (~₹450) move ~3× the rupees of NIFTY per minute, so the hold let
-    # −40pt plans run far past the stop. Tape Nov25–Dec02, early −40 hits that later reached
-    # +20%: SENSEX all days 6/45, 2+ DTE 0/8; NIFTY 11/31 — so NIFTY keeps the hold. CE = PE.
-    early_hold_hard_stop_enabled: bool = True
-    early_hold_hard_stop_symbols_csv: str = "SENSEX"
-    early_hold_hard_stop_breach_ratio: float = 1.0
-    early_hold_hard_stop_min_hold_seconds: float = 10.0
-    # Only inside the min-hold window; afterwards adaptive / never-green own the loss exit.
-    early_hold_hard_stop_window_seconds: float = 300.0
+    # Planned stop = hard price stop. Once P&L reaches the trade's own exitPlan stopPoints
+    # (from 10s after entry), exit — no 300s executed-entry hold, no 600s ELITE hold, no
+    # adaptive-stop deferral. Those clocks let losers run 2–3× past plan (Nov25 83600 PE −115
+    # on a −40 plan; Nov26 84400 CE −72). Real trades Nov25–Dec02: +₹20.5k, no winner cut.
+    # 0–1 DTE is owned by near_expiry_price_stop (same rule). Same for CE and PE.
+    planned_stop_price_exit_enabled: bool = True
+    planned_stop_price_exit_symbols_csv: str = "*"  # "*" = all symbols, or e.g. "NIFTY,SENSEX"
+    planned_stop_price_exit_breach_ratio: float = 1.0
+    planned_stop_price_exit_min_hold_seconds: float = 10.0
     # No new equity-index entries at/after this IST clock (a fill needs time to work
     # before the session-close force-flat above).
     live_session_entry_cutoff_enabled: bool = True

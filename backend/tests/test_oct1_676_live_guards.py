@@ -49,9 +49,9 @@ def _settings() -> Settings:
     )
 
 
-def _exit(side: Side, *, hold: float, best: float, premium: float):
+def _exit(side: Side, *, hold: float, best: float, premium: float, settings=None):
     trade = _never_green_trade(side, best=best)
-    settings = _settings()
+    settings = settings or _settings()
     with patch("app.engines.explosion_profit._hold_seconds", return_value=hold):
         with patch("app.engines.explosion_profit.get_settings", return_value=settings):
             return evaluate_explosion_exit(
@@ -71,15 +71,27 @@ def _exit(side: Side, *, hold: float, best: float, premium: float):
 
 
 def test_never_green_hard_stop_fires_at_300s_for_elite_put_and_call():
+    """Planned stop is a hard price stop: it owns the exit before never-green does."""
     for side in (Side.PUT, Side.CALL):
         reason, pnl = _exit(side, hold=300, best=0.0, premium=70.0)
+        assert reason == "explosion_planned_stop_hit"
+        assert pnl < 0
+
+
+def test_never_green_hard_stop_fires_at_300s_when_planned_stop_off():
+    s = _settings()
+    s.planned_stop_price_exit_enabled = False
+    for side in (Side.PUT, Side.CALL):
+        reason, pnl = _exit(side, hold=300, best=0.0, premium=70.0, settings=s)
         assert reason == "explosion_never_green_hard_stop"
         assert pnl < 0
 
 
-def test_never_green_hard_stop_waits_out_299s_on_elite():
-    reason, _pnl = _exit(Side.PUT, hold=299, best=0.0, premium=70.0)
-    assert reason != "explosion_never_green_hard_stop"
+def test_elite_no_longer_waits_out_299s_past_planned_stop():
+    """Old behaviour waited 300s past the plan; the planned stop now exits immediately."""
+    for side in (Side.PUT, Side.CALL):
+        reason, _pnl = _exit(side, hold=60, best=0.0, premium=70.0)
+        assert reason == "explosion_planned_stop_hit"
 
 
 def test_never_green_min_hold_building_stays_300():
