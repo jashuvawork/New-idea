@@ -300,3 +300,71 @@ def test_corrupt_archive_is_never_silently_overwritten(tmp_path):
 
     assert archive.read_bytes() == original
     assert archives[0]["corrupt"] is True
+
+
+def _touch_archives(directory, dates):
+    directory.mkdir(parents=True, exist_ok=True)
+    for d in dates:
+        (directory / f"radar-{d}.zip").write_bytes(b"x")
+
+
+def test_disk_guard_drops_oldest_archives_until_space_is_free(tmp_path):
+    from app.services import radar_archive as ra
+
+    d = tmp_path / "radar_archives"
+    dates = [f"2026-11-{day:02d}" for day in range(1, 13)]
+    _touch_archives(d, dates)
+    free = iter([1.0, 2.0, 3.0, 9.0])  # GB free after each successive check
+    with patch.object(ra, "_free_disk_gb", side_effect=lambda _p: next(free)):
+        ra._prune_old_archives(
+            d,
+            datetime(2026, 11, 12, 16, 0, tzinfo=IST),
+            90,
+            min_free_disk_gb=5.0,
+            min_keep_archives=7,
+        )
+    left = sorted(p.name[6:16] for p in d.glob("radar-*.zip"))
+    assert left == dates[3:]  # three oldest dropped, then enough space
+
+
+def test_disk_guard_never_drops_newest_archives(tmp_path):
+    from app.services import radar_archive as ra
+
+    d = tmp_path / "radar_archives"
+    dates = [f"2026-11-{day:02d}" for day in range(1, 11)]
+    _touch_archives(d, dates)
+    with patch.object(ra, "_free_disk_gb", return_value=0.5):
+        ra._prune_old_archives(
+            d,
+            datetime(2026, 11, 10, 16, 0, tzinfo=IST),
+            90,
+            min_free_disk_gb=5.0,
+            min_keep_archives=7,
+        )
+    left = sorted(p.name[6:16] for p in d.glob("radar-*.zip"))
+    assert left == dates[-7:]
+
+
+def test_ninety_day_retention_keeps_recent_and_drops_older(tmp_path):
+    from app.services import radar_archive as ra
+
+    d = tmp_path / "radar_archives"
+    _touch_archives(d, ["2026-08-01", "2026-09-10", "2026-11-30"])
+    with patch.object(ra, "_free_disk_gb", return_value=100.0):
+        ra._prune_old_archives(
+            d,
+            datetime(2026, 12, 2, 16, 0, tzinfo=IST),
+            90,
+            min_free_disk_gb=5.0,
+        )
+    left = sorted(p.name[6:16] for p in d.glob("radar-*.zip"))
+    assert left == ["2026-09-10", "2026-11-30"]
+
+
+def test_default_retention_is_ninety_days_with_disk_guard():
+    from app.config import Settings
+
+    s = Settings()
+    assert s.radar_archive_retention_days == 90
+    assert s.radar_archive_min_free_disk_gb > 0
+    assert s.radar_archive_min_keep_archives >= 7

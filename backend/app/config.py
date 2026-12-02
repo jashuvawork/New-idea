@@ -4645,9 +4645,12 @@ class Settings(BaseSettings):
     radar_archive_enabled: bool = True
     radar_archive_dir: str = ""  # default: {trade_store_dir}/radar_archives
     radar_archive_top_n_per_day: int = 100
-    # Keep one trading week of daily archives for EOD replay / tradeability review.
-    # Premium tapes are large; unbounded retention fills the disk and stalls the backend.
-    radar_archive_retention_days: int = 7
+    # ~90 calendar days of daily ZIPs (~35 MB each, ~2.2 GB) for strategy research on real
+    # option tape. Premium tapes are large; unbounded retention fills the disk and stalls the
+    # backend, so the disk guard below drops the oldest ZIPs first when free space runs low.
+    radar_archive_retention_days: int = 90
+    radar_archive_min_free_disk_gb: float = 5.0
+    radar_archive_min_keep_archives: int = 7  # never pruned by the disk guard (EOD replay window)
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.

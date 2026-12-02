@@ -343,21 +343,57 @@ def _write_archive(
         tmp.unlink(missing_ok=True)
 
 
-def _prune_old_archives(directory: Path, now: datetime, retention_days: int) -> None:
-    if retention_days <= 0:
+def _archive_date(path: Path):
+    match = _ARCHIVE_RE.fullmatch(path.name)
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match.group(1), "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _free_disk_gb(directory: Path) -> float:
+    import shutil
+
+    return shutil.disk_usage(directory).free / 1e9
+
+
+def _prune_old_archives(
+    directory: Path,
+    now: datetime,
+    retention_days: int,
+    *,
+    min_free_disk_gb: float = 0.0,
+    min_keep_archives: int = 7,
+) -> None:
+    """Age-based prune, then free disk by dropping the oldest ZIPs (never the newest few)."""
+    if retention_days > 0:
+        cutoff = now.date() - timedelta(days=retention_days)
+        for path in directory.glob("radar-*.zip"):
+            archive_date = _archive_date(path)
+            if archive_date is not None and archive_date < cutoff:
+                path.unlink(missing_ok=True)
+                path.with_suffix(".backup.json").unlink(missing_ok=True)
+    if min_free_disk_gb <= 0:
         return
-    cutoff = now.date() - timedelta(days=retention_days)
-    for path in directory.glob("radar-*.zip"):
-        match = _ARCHIVE_RE.fullmatch(path.name)
-        if not match:
-            continue
+    dated = sorted(
+        (d, p) for p in directory.glob("radar-*.zip") if (d := _archive_date(p)) is not None
+    )
+    removable = dated[: max(0, len(dated) - max(0, int(min_keep_archives)))]
+    for archive_date, path in removable:
         try:
-            archive_date = datetime.strptime(match.group(1), "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        if archive_date < cutoff:
-            path.unlink(missing_ok=True)
-            path.with_suffix(".backup.json").unlink(missing_ok=True)
+            if _free_disk_gb(directory) >= min_free_disk_gb:
+                return
+        except OSError:
+            return
+        logger.warning(
+            "Radar archive disk guard: free < %.1f GB — dropping oldest %s",
+            min_free_disk_gb,
+            path.name,
+        )
+        path.unlink(missing_ok=True)
+        path.with_suffix(".backup.json").unlink(missing_ok=True)
 
 
 def record_top_radars(
@@ -465,7 +501,9 @@ def record_top_radars(
     _prune_old_archives(
         directory,
         current,
-        int(getattr(settings, "radar_archive_retention_days", 365) or 365),
+        int(getattr(settings, "radar_archive_retention_days", 90) or 90),
+        min_free_disk_gb=float(getattr(settings, "radar_archive_min_free_disk_gb", 0.0) or 0.0),
+        min_keep_archives=int(getattr(settings, "radar_archive_min_keep_archives", 7) or 7),
     )
     try:
         from app.services.radar_learning import record_funnel_event
