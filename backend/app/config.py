@@ -3014,12 +3014,6 @@ class Settings(BaseSettings):
     execution_order_preflight_min_drawdown_pct: float = 8.0
     execution_order_preflight_min_live_score_recheck: bool = True
     execution_order_preflight_force_post_spike_dump: bool = True
-    # Session-extended chase (CE/PE symmetric): refuse orders on premium already far above
-    # its own session low. Nov25–Dec02 tape: premium >=200 and >=80% off session low → 8W/19L;
-    # blocks 4/6 entered losers (SENSEX 83600 PE, 84400 CE, 83900 CE) and keeps the only winner.
-    execution_order_preflight_session_extended_block_enabled: bool = True
-    execution_order_preflight_session_extended_max_off_low_pct: float = 80.0
-    execution_order_preflight_session_extended_min_premium_inr: float = 200.0
     # Final structural pass after preflight — fresh session intent + live index leg (not full pretrade).
     order_time_entry_pass_enabled: bool = True
     order_time_entry_pass_session_intent: bool = True
