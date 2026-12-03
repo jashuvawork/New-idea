@@ -19,6 +19,14 @@ The trade's planned stop applies in every mode. The shadow exit is the FIRST of 
 trigger and the real exit, so it only ever adds exits — exactly what it would be if it were
 switched on later. It never places orders and never writes trading state; it reads open /
 closed trades and records SHADOW_EXIT_COMPARE rows (shadow vs actual) to its own file.
+
+WIDE trail (lane ``wide_trail``, ``WideTrailShadow``) — a REPLACEMENT exit, not an extra one:
+it keeps following the option after the real exit until its own exit fires. Dec 03 SENSEX
+83500 PE ran 165 → 290 → 227 → 436; "keep half the gain" trails sell the 227 dip. Rules:
+planned stop until +20 %; then exit when the premium falls below entry + ⅓ of the best gain;
+90-min limit; 15:15 flat. Tape replay (45 trades, ₹18k each): Nov 02–20 +₹57.0k vs real
+exits +₹21.5k, Nov 23–Dec 02 −₹9.1k vs −₹2.8k, Dec 03 +₹31.8k vs −₹6.4k — not proven in
+both halves, so evidence only. Rows: SHADOW_WIDE_EXIT_COMPARE in the same file.
 """
 
 from __future__ import annotations
@@ -48,6 +56,17 @@ class ShadowExitParams:
     fallback_stop_frac: float = 0.18
     slippage_frac: float = 0.005
     sample_seconds: float = 15.0  # 60-min range needs no finer history (~1.3 ms/batch, ~7 MB)
+
+
+@dataclass(frozen=True)
+class WideTrailParams:
+    arm_pct: float = 20.0  # trail arms once the premium is +20 % above entry
+    keep_frac: float = 1.0 / 3.0  # then exit below entry + ⅓ of the best gain
+    max_hold_seconds: float = 5400.0  # 90 min
+    flat_hm: str = "15:15"
+    min_stop_hold_seconds: float = 10.0
+    fallback_stop_frac: float = 0.18
+    slippage_frac: float = 0.005
 
 
 def _num(v: Any) -> float:
@@ -263,7 +282,143 @@ class ShadowExit:
         return out
 
 
+class WideTrailShadow:
+    """Replacement-exit shadow: follows each real trade from its entry to the WIDE exit,
+    even after the real trade has closed; emits SHADOW_WIDE_EXIT_COMPARE once both exist."""
+
+    def __init__(self, params: Optional[WideTrailParams] = None) -> None:
+        self.p = params or WideTrailParams()
+        self._day: Optional[str] = None
+        self._reset()
+
+    def _reset(self) -> None:
+        self._tracked: dict[str, dict[str, Any]] = {}
+        self._done: set[str] = set()
+
+    def _exit(self, st: dict[str, Any], reason: str, prem: float, current: datetime) -> None:
+        px = prem * (1 - self.p.slippage_frac)
+        e = st["entryPremium"]
+        st["shadow"] = {
+            "reason": reason, "at": current.isoformat(), "premium": round(px, 2),
+            "pts": round(px - e, 2), "peakPremium": round(st["peak"], 2),
+        }
+
+    def observe(
+        self,
+        now: datetime,
+        contracts: Iterable[Mapping[str, Any]],
+        open_trades: Iterable[Mapping[str, Any]] = (),
+        closed_trades: Iterable[Mapping[str, Any]] = (),
+    ) -> list[dict[str, Any]]:
+        p = self.p
+        current = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
+        day = current.strftime("%Y-%m-%d")
+        events: list[dict[str, Any]] = []
+        if day != self._day:
+            if self._day is not None:
+                events += self.flush()
+            self._day = day
+            self._reset()
+        t = current.timestamp()
+        hm = current.strftime("%H:%M")
+        prices = {str(c.get("key") or ""): _num(c.get("premium")) for c in contracts if _num(c.get("premium")) > 0}
+
+        for tr in list(open_trades) + list(closed_trades):
+            tid = str(tr.get("id") or "")
+            if not tid or tid in self._tracked or tid in self._done:
+                continue
+            opened = _aware(tr.get("openedAt"))
+            if opened is None or opened.strftime("%Y-%m-%d") != day or opened > current:
+                continue
+            e = _num(tr.get("entryPremium"))
+            if e <= 0:
+                continue
+            stop = _num(tr.get("stopPoints")) or max(9.0, min(40.0, p.fallback_stop_frac * e))
+            self._tracked[tid] = {
+                "tradeId": tid, "key": trade_key(tr), "entryPremium": e,
+                "openedAt": opened.isoformat(), "openedTs": opened.timestamp(),
+                "stopPoints": round(stop, 2), "peak": e, "last": e, "shadow": None, "actual": None,
+            }
+
+        for tr in closed_trades:
+            st = self._tracked.get(str(tr.get("id") or ""))
+            if st is not None and st["actual"] is None and tr.get("closedAt"):
+                closed = _aware(tr.get("closedAt"))
+                st["actual"] = {
+                    "reason": tr.get("exitReason"),
+                    "at": closed.isoformat() if closed else None,
+                    "pts": round(_num(tr.get("pnlPoints")), 2),
+                }
+
+        for st in self._tracked.values():
+            if st["shadow"] is not None:
+                continue
+            prem = prices.get(st["key"])
+            if prem is None:
+                continue
+            e = st["entryPremium"]
+            st["last"] = prem
+            st["peak"] = max(st["peak"], prem)
+            held = t - st["openedTs"]
+            armed = st["peak"] >= e * (1 + p.arm_pct / 100)
+            if armed and prem <= e * (1 + p.keep_frac * (st["peak"] / e - 1)):
+                self._exit(st, "wide_trail", prem, current)
+            elif not armed and held >= p.min_stop_hold_seconds and prem <= e - st["stopPoints"]:
+                self._exit(st, "planned_stop", prem, current)
+            elif held >= p.max_hold_seconds:
+                self._exit(st, "time_limit", prem, current)
+            elif hm >= p.flat_hm:
+                self._exit(st, "session_flat", prem, current)
+
+        for tid in [k for k, st in self._tracked.items() if st["shadow"] and st["actual"]]:
+            events.append(self._compare(self._tracked.pop(tid)))
+            self._done.add(tid)
+        return events
+
+    def _compare(self, st: dict[str, Any]) -> dict[str, Any]:
+        shadow, actual = st["shadow"], st["actual"] or {"reason": None, "at": None, "pts": 0.0}
+        return {
+            "event": "SHADOW_WIDE_EXIT_COMPARE", "lane": "wide_trail",
+            "tradeId": st["tradeId"], "key": st["key"], "entryPremium": st["entryPremium"],
+            "openedAt": st["openedAt"], "stopPoints": st["stopPoints"],
+            "shadow": shadow, "actual": actual,
+            "deltaPts": round(_num(shadow.get("pts")) - _num(actual.get("pts")), 2),
+        }
+
+    def flush(self) -> list[dict[str, Any]]:
+        """Day end / replay end: close any open shadow at its last seen premium."""
+        out = []
+        for tid, st in list(self._tracked.items()):
+            if st["actual"] is None:
+                continue
+            if st["shadow"] is None:
+                px = st["last"] * (1 - self.p.slippage_frac)
+                st["shadow"] = {"reason": "no_tape_last_price", "at": None, "premium": round(px, 2),
+                                "pts": round(px - st["entryPremium"], 2), "peakPremium": round(st["peak"], 2)}
+            out.append(self._compare(st))
+            self._done.add(tid)
+            del self._tracked[tid]
+        return out
+
+
+def summarize_wide(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    rows = [e for e in events if e.get("event") == "SHADOW_WIDE_EXIT_COMPARE"]
+    return {
+        "trades": len(rows),
+        "shadowPts": round(sum(_num((r.get("shadow") or {}).get("pts")) for r in rows), 2),
+        "actualPts": round(sum(_num((r.get("actual") or {}).get("pts")) for r in rows), 2),
+        "deltaPtsTotal": round(sum(_num(r.get("deltaPts")) for r in rows), 2),
+        "better": sum(1 for r in rows if _num(r.get("deltaPts")) > 0.05),
+        "worse": sum(1 for r in rows if _num(r.get("deltaPts")) < -0.05),
+        "exitReasons": dict(sorted(
+            (k, sum(1 for r in rows if (r.get("shadow") or {}).get("reason") == k))
+            for k in {str((r.get("shadow") or {}).get("reason")) for r in rows}
+        )),
+    }
+
+
 def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    events = list(events)
     rows = [e for e in events if e.get("event") == "SHADOW_EXIT_COMPARE"]
     by_mode: dict[str, dict[str, Any]] = {}
     for mode in ("RANGE", "LATE", "FRESH"):
@@ -279,25 +434,38 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         "trades": len(rows),
         "deltaPtsTotal": round(sum(_num(r.get("deltaPts")) for r in rows), 2),
         "byMode": by_mode,
+        "wideTrail": summarize_wide(events),
     }
 
 
 # ----------------------------------------------------------------- live wiring
 _live: Optional[ShadowExit] = None
+_live_wide: Optional[WideTrailShadow] = None
 
 
 def observe_tape_batch(now: datetime, contracts: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Called after each archived premium-tape batch. Reads trader state; never writes it."""
-    global _live
+    global _live, _live_wide
     from app.config import get_settings
 
-    if not bool(getattr(get_settings(), "shadow_exit_enabled", False)):
+    settings = get_settings()
+    context_on = bool(getattr(settings, "shadow_exit_enabled", False))
+    wide_on = bool(getattr(settings, "shadow_wide_exit_enabled", False))
+    if not context_on and not wide_on:
         return []
     from app.engines.auto_trader import get_state
 
     state = get_state()
     open_trades = [trade_view(t) for t in list(state.openPaperTrades or [])]
     closed = [trade_view(t) for t in list(state.closedPaperTrades or [])]
-    if _live is None:
-        _live = ShadowExit()
-    return _live.observe(now, contracts, open_trades, closed)
+    contracts = list(contracts)
+    events: list[dict[str, Any]] = []
+    if context_on:
+        if _live is None:
+            _live = ShadowExit()
+        events += _live.observe(now, contracts, open_trades, closed)
+    if wide_on:
+        if _live_wide is None:
+            _live_wide = WideTrailShadow()
+        events += _live_wide.observe(now, contracts, open_trades, closed)
+    return events

@@ -4676,6 +4676,11 @@ class Settings(BaseSettings):
     # Replay on 47 real trades (Nov 02–Dec 02): RANGE ≈ neutral (−2.6 pts), LATE harmful
     # (−27.6 pts) — evidence collection, not a validated exit. scripts/shadow_exit_replay.py.
     shadow_exit_enabled: bool = True
+    # WIDE trail shadow (lane wide_trail in the same shadow_exit file): planned stop until
+    # +20 %, then exit below entry + ⅓ of the best gain, 90-min limit, 15:15 flat. Follows
+    # the option past the real exit. Replay: much better Nov 02–20 and Dec 03, worse
+    # Nov 23–Dec 02 — evidence only, never orders.
+    shadow_wide_exit_enabled: bool = True
     # Opening-drive lane — SHADOW ONLY (app/engines/opening_drive_shadow.py). At 09:25, if the
     # index is ≥ 0.25 % from its open, records a simulated ATM/1-ITM buy in that direction
     # (telemetry/{date}.shadow_opening_drive.jsonl, bundled into the daily ZIP). No orders;
