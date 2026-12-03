@@ -27,7 +27,7 @@ class _Cand:
     snap: Any = None
 
 
-def _s(enabled=True, lift=6.0, wait=1800.0, gap=20.0):
+def _s(enabled=True, lift=12.0, wait=1800.0, gap=20.0):
     return SimpleNamespace(
         lift_confirm_entry_enabled=enabled,
         lift_confirm_entry_min_lift_pct=lift,
@@ -50,7 +50,7 @@ SIDES = [("SENSEX", Side.PUT, 83500.0), ("NIFTY", Side.CALL, 25650.0)]
 def test_first_confirmation_arms_and_blocks(sym, side, strike):
     blocked, reason, meta = lce.lift_confirm_blocked(_Cand(sym, side, strike, 175.0), settings=_s(), now=0)
     assert blocked and reason == "lift_confirm_armed"
-    assert meta["needPremium"] == pytest.approx(185.5)
+    assert meta["needPremium"] == pytest.approx(196.0)
 
 
 @pytest.mark.parametrize("sym,side,strike", SIDES)
@@ -60,11 +60,11 @@ def test_falling_premium_moves_low_then_lift_passes(sym, side, strike):
     # keeps sliding: low follows it, still blocked
     b, r, m = lce.lift_confirm_blocked(_Cand(sym, side, strike, 150.0), settings=s, now=60)
     assert b and r == "lift_confirm_waiting" and m["low"] == 150.0
-    # +5 % off the new low — not enough
-    b, r, _ = lce.lift_confirm_blocked(_Cand(sym, side, strike, 157.5), settings=s, now=90)
+    # +10 % off the new low — not enough (Dec 03: 6–10 % lifts still bought into the slide)
+    b, r, _ = lce.lift_confirm_blocked(_Cand(sym, side, strike, 165.0), settings=s, now=90)
     assert b and r == "lift_confirm_waiting"
-    # +6 % off the low (below the original arm price) — buy
-    b, r, m = lce.lift_confirm_blocked(_Cand(sym, side, strike, 159.0), settings=s, now=120)
+    # +12 % off the low (below the original arm price) — buy
+    b, r, m = lce.lift_confirm_blocked(_Cand(sym, side, strike, 168.0), settings=s, now=120)
     assert not b and r == "lift_confirm_ok" and m["liftConfirm"] == "lifted"
     assert lce.lift_confirm_summary() == []
 
@@ -95,15 +95,15 @@ def test_keys_are_independent_per_side():
 def test_observer_tracks_low_and_due_after_lift(sym, side, strike):
     s = _s(gap=20)
     lce.lift_confirm_blocked(_Cand(sym, side, strike, 175.0), settings=s, now=0)
-    prices = iter([160.0, 150.0, 158.0, 160.0])
+    prices = iter([160.0, 150.0, 165.0, 168.0])
     snaps = {sym: object()}
     with patch("app.engines.snapshot_fast.resolve_trade_premium", side_effect=lambda *a, **k: next(prices)):
         for t in (10, 20, 30):
             lce.observe_lift_confirm(snaps, settings=s, now=t)
             assert lce.due_lift_candidates(settings=s, now=t) == []
-        lce.observe_lift_confirm(snaps, settings=s, now=40)  # 160 ≥ 150 × 1.06
+        lce.observe_lift_confirm(snaps, settings=s, now=40)  # 168 ≥ 150 × 1.12
     due = lce.due_lift_candidates(settings=s, now=40)
-    assert len(due) == 1 and due[0].premium == 160.0 and due[0].snap is snaps[sym]
+    assert len(due) == 1 and due[0].premium == 168.0 and due[0].snap is snaps[sym]
     # retry throttle
     assert lce.due_lift_candidates(settings=s, now=45) == []
     # the re-run passes the gate at the lifted price
@@ -116,7 +116,7 @@ def test_settings_defaults():
 
     st = Settings()
     assert st.lift_confirm_entry_enabled is True
-    assert st.lift_confirm_entry_min_lift_pct == 6.0
+    assert st.lift_confirm_entry_min_lift_pct == 12.0
     assert st.lift_confirm_entry_max_wait_seconds == 1800.0
 
 
@@ -126,7 +126,7 @@ def test_retry_runs_full_entry_path_and_records_funnel():
     s = _s(gap=0)
     cand = _Cand("SENSEX", Side.PUT, 83500.0, 175.0)
     lce.lift_confirm_blocked(cand, settings=s, now=time.time())
-    lce._pending["SENSEX:PUT:83500"].update(low=150.0, lastPremium=160.0)
+    lce._pending["SENSEX:PUT:83500"].update(low=150.0, lastPremium=170.0)
     state = SimpleNamespace(openPaperTrades=[])
     opener = AsyncMock(return_value=(True, "opened"))
     funnel = AsyncMock()
@@ -136,7 +136,7 @@ def test_retry_runs_full_entry_path_and_records_funnel():
         skipped: list = []
         ok = asyncio.run(at._retry_lift_confirmed_entries(state, None, None, {}, "c1", skipped))
     assert ok is True
-    assert opener.await_args.args[0].premium == 160.0
+    assert opener.await_args.args[0].premium == 170.0
     assert funnel.await_args.args[0]["event"] == "ENTERED_LIFT_CONFIRM"
 
 
@@ -147,7 +147,7 @@ def test_retry_skipped_while_position_open():
     s = _s(gap=0)
     s.selector_best_only_enabled = True
     lce.lift_confirm_blocked(_Cand("NIFTY", Side.CALL, 25650.0, 100.0), settings=s, now=time.time())
-    lce._pending["NIFTY:CALL:25650"].update(low=90.0, lastPremium=100.0)
+    lce._pending["NIFTY:CALL:25650"].update(low=80.0, lastPremium=100.0)
     state = SimpleNamespace(openPaperTrades=[SimpleNamespace(strategyType=StrategyType.EXPLOSIVE)])
     opener = AsyncMock(return_value=(True, "opened"))
     with patch.object(at, "get_settings", return_value=s), patch.object(at, "_open_from_candidate", opener):

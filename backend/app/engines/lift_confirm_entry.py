@@ -7,14 +7,15 @@ premium's lowest print and buy only once it has lifted ``min_lift_pct`` off that
 (the low keeps moving down while the premium keeps falling). The other confirmations
 re-run at the lift.
 
-Evidence (radar tape Nov 02 – Dec 02, same exits for both sides of the comparison:
-18 % stop, +20 % trail keeping half, 30-min limit, 0.5 % slippage):
-  * 46 executed trades — enter-now +₹27.6k; 6 % lift +₹34.2k (better in both halves:
-    Nov 02–20 +₹29.9k vs +₹28.2k, Nov 23–Dec 02 +₹4.2k vs −₹0.6k).
-  * 1,519 selector picks — per-signal average improves with the lift in both halves
-    (6 %: −3.00 % vs −3.58 % and −4.11 % vs −5.56 %).
-The curve is noisy between 4 % and 8 % on the 46 trades; 6 % is the value that is
-better on both datasets and both halves. Switch: ``lift_confirm_entry_enabled``.
+Evidence (radar tape Nov 02 – Dec 02; same exits on both arms: 18 % stop, +20 % trail
+keeping half, 30-min limit, 0.5 % slippage):
+  * 1,519 selector picks — per-signal average improves with the lift in both halves;
+    12 %: −1.83 % vs −3.58 % (Nov 02–20) and −3.34 % vs −5.56 % (Nov 23–Dec 02).
+  * Dec 03 83500 PE — 6 % / 10 % lifts still bought into the slide (₹183 / ₹190 → stop);
+    12 % waited for the real low (₹143) and bought ₹162 at 11:28 → ₹436 by 12:09.
+  * 46 executed trades alone: 12 % +₹17.8k vs enter-now +₹27.6k (6 % was +₹34.2k), so
+    this is a judgement call favouring the larger sample and the owner's objective —
+    review after a few sessions. Switch: ``lift_confirm_entry_enabled`` / min_lift_pct.
 
 CE / PE symmetric: a premium lift is the same signal for either side.
 """
@@ -56,7 +57,7 @@ def reset_lift_confirm() -> None:
 def _params(settings: Any) -> tuple[bool, float, float, float]:
     return (
         bool(getattr(settings, "lift_confirm_entry_enabled", False)),
-        float(getattr(settings, "lift_confirm_entry_min_lift_pct", 6.0) or 6.0),
+        float(getattr(settings, "lift_confirm_entry_min_lift_pct", 12.0) or 12.0),
         float(getattr(settings, "lift_confirm_entry_max_wait_seconds", 1800.0) or 1800.0),
         float(getattr(settings, "lift_confirm_entry_retry_min_interval_seconds", 20.0) or 0.0),
     )
