@@ -4676,6 +4676,14 @@ class Settings(BaseSettings):
     # Replay on 47 real trades (Nov 02–Dec 02): RANGE ≈ neutral (−2.6 pts), LATE harmful
     # (−27.6 pts) — evidence collection, not a validated exit. scripts/shadow_exit_replay.py.
     shadow_exit_enabled: bool = True
+    # Opening-drive lane — SHADOW ONLY (app/engines/opening_drive_shadow.py). At 09:25, if the
+    # index is ≥ 0.25 % from its open, records a simulated ATM/1-ITM buy in that direction
+    # (telemetry/{date}.shadow_opening_drive.jsonl, bundled into the daily ZIP). No orders;
+    # live entries still start 10:00 and the open book stays frozen. Evidence so far is thin
+    # (15 tape trades Nov 02–Dec 02; 5y follow-through weakening) — forward data only.
+    opening_drive_shadow_enabled: bool = True
+    opening_drive_shadow_decision_hm: str = "09:25"
+    opening_drive_shadow_min_drive_pct: float = 0.25
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.
