@@ -497,6 +497,19 @@ async def shadow_exit(date: str):
     return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
 
 
+@router.get("/opening-drive-shadow/{date}")
+async def opening_drive_shadow(date: str):
+    """Shadow-only opening-drive lane (09:25 drive ≥ 0.25 %): simulated signals and exits."""
+    from app.engines.opening_drive_shadow import summarize
+    from app.services.radar_learning import read_opening_drive_shadow
+
+    try:
+        events = await asyncio.to_thread(read_opening_drive_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
+
+
 @router.get("/local-base-audit/{date}")
 async def local_base_audit(date: str):
     """5-layer local-base proof scorecard for one session (detection → MFE capture)."""
