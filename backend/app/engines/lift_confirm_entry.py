@@ -7,15 +7,19 @@ premium's lowest print and buy only once it has lifted ``min_lift_pct`` off that
 (the low keeps moving down while the premium keeps falling). The other confirmations
 re-run at the lift.
 
-Evidence (radar tape Nov 02 – Dec 02; same exits on both arms: 18 % stop, +20 % trail
-keeping half, 30-min limit, 0.5 % slippage):
-  * 1,519 selector picks — per-signal average improves with the lift in both halves;
-    12 %: −1.83 % vs −3.58 % (Nov 02–20) and −3.34 % vs −5.56 % (Nov 23–Dec 02).
-  * Dec 03 83500 PE — 6 % / 10 % lifts still bought into the slide (₹183 / ₹190 → stop);
-    12 % waited for the real low (₹143) and bought ₹162 at 11:28 → ₹436 by 12:09.
-  * 46 executed trades alone: 12 % +₹17.8k vs enter-now +₹27.6k (6 % was +₹34.2k), so
-    this is a judgement call favouring the larger sample and the owner's objective —
-    review after a few sessions. Switch: ``lift_confirm_entry_enabled`` / min_lift_pct.
+Only a FALLING premium waits: the lift is required when, at the moment every other
+confirmation passes, the premium is ≥ ``falling_off_high_pct`` (10 %) below its 5-minute
+high. A premium that is already rising is bought immediately, as before.
+
+Evidence — 47 real trades (Nov 02 – Dec 03) on the radar / live tape, same exits on both
+arms (18 % stop, +20 % trail keeping half, 30-min limit, 0.5 % slippage, ₹18k/trade):
+  enter now always            +₹24.3k   (Nov 02–20 +₹28.2k, Nov 23–Dec 03 −₹3.9k)
+  wait 12 % on every trade    +₹41.9k   (+₹20.2k / +₹21.7k) — 27 trades worse, 15 better
+  wait 12 % only if ≥10 % off the 5-min high (13 of 47 trades)
+                              +₹62.5k   (+₹36.1k / +₹26.4k) — better in both halves
+  (−5 % / −15 % falling cut-offs: +₹43.8k / +₹61.2k; 6–10 % lifts still bought the Dec 03
+  83500 PE into its slide — 12 % waited for the ₹143 low, bought ₹162 → ₹436.)
+1,519 selector picks: a 12 % lift improves the per-signal average in both halves.
 
 CE / PE symmetric: a premium lift is the same signal for either side.
 """
@@ -24,9 +28,13 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from collections import deque
 from typing import Any, Optional
 
 _pending: dict[str, dict[str, Any]] = {}
+# Rolling premium history per contract (all heatmap strikes), for the 5-min high.
+_hist: dict[str, deque] = {}
+_HIST_SECONDS = 330.0
 _day: Optional[str] = None
 
 
@@ -48,10 +56,40 @@ def _roll_day() -> None:
     if d != _day:
         _day = d
         _pending.clear()
+        _hist.clear()
 
 
 def reset_lift_confirm() -> None:
     _pending.clear()
+    _hist.clear()
+
+
+def _falling_params(settings: Any) -> tuple[float, float, float]:
+    return (
+        float(getattr(settings, "lift_confirm_entry_falling_off_high_pct", 10.0) or 0.0),
+        float(getattr(settings, "lift_confirm_entry_falling_lookback_seconds", 300.0) or 300.0),
+        float(getattr(settings, "lift_confirm_entry_min_history_seconds", 120.0) or 0.0),
+    )
+
+
+def record_premium(key: str, premium: float, now: float) -> None:
+    dq = _hist.setdefault(key, deque())
+    dq.append((now, float(premium)))
+    while dq and now - dq[0][0] > _HIST_SECONDS:
+        dq.popleft()
+
+
+def premium_off_recent_high(key: str, premium: float, now: float, lookback: float) -> tuple[Optional[float], float]:
+    """(% below the lookback-window high, seconds of history) — None when no history."""
+    dq = _hist.get(key)
+    if not dq:
+        return None, 0.0
+    w = [p for t, p in dq if now - t <= lookback]
+    if not w:
+        return None, 0.0
+    hi = max(max(w), premium)
+    span = now - dq[0][0]
+    return ((premium / hi - 1.0) * 100.0 if hi > 0 else 0.0), span
 
 
 def _params(settings: Any) -> tuple[bool, float, float, float]:
@@ -91,12 +129,24 @@ def lift_confirm_blocked(
     k = _key(candidate)
     p = _pending.get(k)
     if p is None:
+        cut, lookback, min_hist = _falling_params(settings)
+        off, span = premium_off_recent_high(k, prem, t, lookback)
+        if cut > 0:
+            # Only a falling premium waits; no / too-short history → enter now (old book).
+            if off is None or span < min_hist or off > -cut:
+                return False, "lift_confirm_not_falling", {
+                    "liftConfirm": "not_falling",
+                    "offRecentHighPct": None if off is None else round(off, 2),
+                    "historySeconds": round(span, 1), "fallingCutPct": cut,
+                }
+        off_pct = off
         _pending[k] = {
             "key": k, "candidate": candidate, "armedTs": t, "armedPremium": prem,
             "low": prem, "lastPremium": prem, "lastRetryTs": 0.0,
         }
         return True, "lift_confirm_armed", {
             "liftConfirm": "armed", "armedPremium": round(prem, 2),
+            "offRecentHighPct": None if off_pct is None else round(off_pct, 2),
             "needPremium": round(prem * (1 + min_lift / 100), 2), "minLiftPct": min_lift,
         }
     p["candidate"] = candidate
@@ -118,10 +168,18 @@ def lift_confirm_blocked(
 def observe_lift_confirm(snapshots: dict[str, Any], *, settings: Any, now: Optional[float] = None) -> None:
     """Every cycle: move each armed key's low down with the live premium (no orders)."""
     enabled, _, max_wait, _ = _params(settings)
-    if not enabled or not _pending:
+    if not enabled:
         return
     _roll_day()
     t = time.time() if now is None else now
+    for sym, snap in (snapshots or {}).items():
+        for row in getattr(snap, "heatmap", None) or []:
+            strike = float(getattr(row, "strike", 0) or 0)
+            for side, px in (("CALL", getattr(row, "callLtp", None)), ("PUT", getattr(row, "putLtp", None))):
+                if px and px > 0 and strike > 0:
+                    record_premium(f"{str(sym).upper()}:{side}:{strike:g}", float(px), t)
+    if not _pending:
+        return
     _expire(max_wait, t)
     from app.engines.snapshot_fast import resolve_trade_premium
 

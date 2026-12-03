@@ -4688,11 +4688,15 @@ class Settings(BaseSettings):
     # Once every other confirmation passes, do not buy a still-falling premium: arm the
     # key, track its lowest print, and buy only after it lifts min_lift_pct off that low
     # (all confirmations re-run at the lift). Dec 03 SENSEX 83500 PE entered mid-slide.
-    # 12 %: on 1,519 picks (Nov 02–Dec 02) per-signal avg −1.8 %/−3.3 % vs −3.6 %/−5.6 %
-    # enter-now (both halves); Dec 03 83500 PE 6 %/10 % still stopped, 12 % caught 162 → 436.
-    # On the 46 executed trades alone 12 % was weaker (+₹17.8k vs +₹27.6k) — watch it.
+    # 47 real trades Nov 02–Dec 03: wait 12 % only when ≥10 % off the 5-min high → +₹62.5k
+    # vs +₹24.3k enter-now, better in both halves (waiting on every trade: +₹41.9k).
     lift_confirm_entry_enabled: bool = True
     lift_confirm_entry_min_lift_pct: float = 12.0
+    # Only wait when the premium is falling: ≥ this % below its 5-min high when all other
+    # confirmations pass (0 = always wait). <120 s of history → enter now (old book).
+    lift_confirm_entry_falling_off_high_pct: float = 10.0
+    lift_confirm_entry_falling_lookback_seconds: float = 300.0
+    lift_confirm_entry_min_history_seconds: float = 120.0
     lift_confirm_entry_max_wait_seconds: float = 1800.0
     lift_confirm_entry_retry_min_interval_seconds: float = 20.0
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and

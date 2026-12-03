@@ -27,8 +27,12 @@ class _Cand:
     snap: Any = None
 
 
-def _s(enabled=True, lift=12.0, wait=1800.0, gap=20.0):
+def _s(enabled=True, lift=12.0, wait=1800.0, gap=20.0, cut=0.0):
+    # cut=0 → always wait (isolates the lift mechanics); falling tests pass cut=10.
     return SimpleNamespace(
+        lift_confirm_entry_falling_off_high_pct=cut,
+        lift_confirm_entry_falling_lookback_seconds=300.0,
+        lift_confirm_entry_min_history_seconds=120.0,
         lift_confirm_entry_enabled=enabled,
         lift_confirm_entry_min_lift_pct=lift,
         lift_confirm_entry_max_wait_seconds=wait,
@@ -153,3 +157,56 @@ def test_retry_skipped_while_position_open():
     with patch.object(at, "get_settings", return_value=s), patch.object(at, "_open_from_candidate", opener):
         ok = asyncio.run(at._retry_lift_confirmed_entries(state, None, None, {}, "c1", []))
     assert ok is False and opener.await_count == 0
+
+
+# ----------------------------------------------------------- falling-only condition
+
+
+def _hist(key, prices, start=0.0, step=20.0):
+    for i, p in enumerate(prices):
+        lce.record_premium(key, p, start + i * step)
+    return start + (len(prices) - 1) * step
+
+
+@pytest.mark.parametrize("sym,side,strike", SIDES)
+def test_falling_premium_waits(sym, side, strike):
+    """Dec 03 shape: 224 → 175 over 5 min (−22 %) — arm and wait for the lift."""
+    k = f"{sym}:{side.value}:{strike:g}"
+    t = _hist(k, [224, 220, 210, 200, 192, 185, 180, 178, 176, 175, 176, 175, 175, 174, 175, 175])
+    b, r, m = lce.lift_confirm_blocked(_Cand(sym, side, strike, 175.0), settings=_s(cut=10), now=t)
+    assert b and r == "lift_confirm_armed" and m["offRecentHighPct"] < -10
+
+
+@pytest.mark.parametrize("sym,side,strike", SIDES)
+def test_rising_or_flat_premium_enters_now(sym, side, strike):
+    k = f"{sym}:{side.value}:{strike:g}"
+    t = _hist(k, [150, 152, 155, 158, 160, 163, 165, 168, 170, 172, 174, 175])
+    b, r, m = lce.lift_confirm_blocked(_Cand(sym, side, strike, 175.0), settings=_s(cut=10), now=t)
+    assert not b and r == "lift_confirm_not_falling"
+    assert lce.lift_confirm_summary() == []
+
+
+@pytest.mark.parametrize("sym,side,strike", SIDES)
+def test_short_history_enters_now(sym, side, strike):
+    k = f"{sym}:{side.value}:{strike:g}"
+    t = _hist(k, [224, 175])  # 20 s of history only (e.g. just after a restart)
+    b, r, _ = lce.lift_confirm_blocked(_Cand(sym, side, strike, 175.0), settings=_s(cut=10), now=t)
+    assert not b and r == "lift_confirm_not_falling"
+
+
+def test_observer_records_heatmap_history_for_both_sides():
+    row = SimpleNamespace(strike=83500.0, callLtp=120.0, putLtp=175.0)
+    snaps = {"SENSEX": SimpleNamespace(heatmap=[row])}
+    lce.observe_lift_confirm(snaps, settings=_s(cut=10), now=100.0)
+    assert list(lce._hist["SENSEX:CALL:83500"]) == [(100.0, 120.0)]
+    assert list(lce._hist["SENSEX:PUT:83500"]) == [(100.0, 175.0)]
+    lce.observe_lift_confirm(snaps, settings=_s(cut=10), now=500.0)
+    assert len(lce._hist["SENSEX:PUT:83500"]) == 1  # pruned past the window
+
+
+def test_falling_defaults():
+    from app.config import Settings
+
+    st = Settings()
+    assert st.lift_confirm_entry_falling_off_high_pct == 10.0
+    assert st.lift_confirm_entry_falling_lookback_seconds == 300.0
