@@ -3477,6 +3477,16 @@ async def _open_from_candidate(
         _record_deferred_candidate_fallback(candidate, ot_reason)
         return False, ot_reason
 
+    # Lift-confirm (last gate before the order): never buy a still-falling premium —
+    # arm, track the low, buy only after the premium lifts off it (CE/PE symmetric).
+    from app.engines.lift_confirm_entry import lift_confirm_blocked
+
+    lc_blocked, lc_reason, lc_meta = lift_confirm_blocked(candidate, settings=settings)
+    if lc_meta:
+        ctx_extra["liftConfirm"] = lc_meta
+    if lc_blocked:
+        return False, lc_reason
+
     if is_live or use_parity:
         if not client:
             return False, "broker client required for live / paper-live-parity"
@@ -3748,6 +3758,9 @@ def reset_session_calibration() -> None:
     from app.engines.chop_live_guards import reset_chop_live_adoption_cache
 
     reset_chop_live_adoption_cache()
+    from app.engines.lift_confirm_entry import reset_lift_confirm
+
+    reset_lift_confirm()
 
 
 def reset_session(*, preserve_open_trades: bool = True) -> None:
@@ -4856,6 +4869,12 @@ async def _process_locked(
     state.paperTrading = settings.paper_trading
 
     skipped.extend(await _process_open_trades(state, snapshots, client))
+    try:
+        from app.engines.lift_confirm_entry import observe_lift_confirm
+
+        observe_lift_confirm(snapshots, settings=settings)
+    except Exception as exc:
+        logger.warning("lift-confirm observe failed: %s", exc)
 
     market_live = effective_market_phase_for_session() == "LIVE_MARKET"
     profit_gate = update_daily_profit_gate(state, snapshots)
@@ -5119,6 +5138,13 @@ async def _process_locked(
             excluded_keys: set[str] = set()
             allocation_rows: list[dict[str, Any]] = []
             found_candidate = False
+
+            if not force_open_setup_shadow:
+                lifted_open = await _retry_lift_confirmed_entries(
+                    state, client, news, snapshots, cycle_id, skipped,
+                )
+                if lifted_open and best_only:
+                    attempt_limit = 0
 
             for _attempt in range(attempt_limit):
                 open_explosions = sum(
@@ -5684,6 +5710,61 @@ async def _process_locked(
     flush_post_exit_monitors_if_session_closed()
     state.postExitMonitors = post_exit_monitor_hud()
     return state
+
+
+async def _retry_lift_confirmed_entries(
+    state: AutoTraderState,
+    client: Optional[UpstoxClient],
+    news: Optional[list[dict]],
+    snapshots: dict[str, SymbolSnapshot],
+    cycle_id: str,
+    skipped: list[dict[str, Any]],
+) -> bool:
+    """Re-run armed lift-confirm candidates whose premium has lifted (all gates again)."""
+    from app.engines.lift_confirm_entry import due_lift_candidates
+
+    settings = get_settings()
+    for cand in due_lift_candidates(settings=settings):
+        if any(
+            t.strategyType == StrategyType.EXPLOSIVE for t in state.openPaperTrades
+        ) and bool(getattr(settings, "selector_best_only_enabled", True)):
+            return False
+        radar_key = f"{cand.symbol.upper()}:{cand.side.value}:{float(cand.strike):g}"
+        claim = _try_claim_entry(radar_key)
+        if claim is None:
+            continue
+        try:
+            opened, reason = await _open_from_candidate(
+                cand, state, client, news, snapshots, entry_cycle_id=cycle_id,
+            )
+        finally:
+            _release_entry_claim(radar_key, claim)
+        await _record_funnel_event_safe({
+            "event": "ENTERED_LIFT_CONFIRM" if opened else "LIFT_CONFIRM_RETRY_REJECTED",
+            "key": radar_key,
+            "symbol": cand.symbol.upper(),
+            "side": cand.side.value,
+            "strike": cand.strike,
+            "stage": "preorder",
+            "cycleId": cycle_id,
+            "reason": reason,
+            "premium": cand.premium,
+            "selectionMode": cand.mode,
+            "selectionScore": cand.score,
+        })
+        if opened:
+            return True
+        skipped.append({
+            "symbol": cand.symbol,
+            "side": cand.side.value,
+            "strike": cand.strike,
+            "reason": reason,
+            "mode": cand.mode,
+            "score": cand.score,
+            "tier": getattr(cand, "tier", None),
+            "liftConfirmRetry": True,
+        })
+    return False
 
 
 def _find_premium(snap: SymbolSnapshot, strike: float, side: Side) -> Optional[float]:

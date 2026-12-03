@@ -4684,6 +4684,15 @@ class Settings(BaseSettings):
     opening_drive_shadow_enabled: bool = True
     opening_drive_shadow_decision_hm: str = "09:25"
     opening_drive_shadow_min_drive_pct: float = 0.25
+    # Lift-confirm entry (app/engines/lift_confirm_entry.py) — LIVE + paper (same book).
+    # Once every other confirmation passes, do not buy a still-falling premium: arm the
+    # key, track its lowest print, and buy only after it lifts min_lift_pct off that low
+    # (all confirmations re-run at the lift). Dec 03 SENSEX 83500 PE entered mid-slide.
+    # Tape Nov 02–Dec 02: 6 % beat enter-now on 46 real trades and 1,519 picks, both halves.
+    lift_confirm_entry_enabled: bool = True
+    lift_confirm_entry_min_lift_pct: float = 6.0
+    lift_confirm_entry_max_wait_seconds: float = 1800.0
+    lift_confirm_entry_retry_min_interval_seconds: float = 20.0
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.

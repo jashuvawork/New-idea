@@ -1,0 +1,155 @@
+"""Lift-confirm entry — never buy a still-falling premium (CE + PE paired)."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any, Optional
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from app.engines import lift_confirm_entry as lce
+from app.models.schemas import Side
+
+
+@dataclass
+class _Cand:
+    symbol: str
+    side: Side
+    strike: float
+    premium: float
+    mode: str = "explosion"
+    score: float = 300.0
+    tier: Optional[str] = "ELITE"
+    snap: Any = None
+
+
+def _s(enabled=True, lift=6.0, wait=1800.0, gap=20.0):
+    return SimpleNamespace(
+        lift_confirm_entry_enabled=enabled,
+        lift_confirm_entry_min_lift_pct=lift,
+        lift_confirm_entry_max_wait_seconds=wait,
+        lift_confirm_entry_retry_min_interval_seconds=gap,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    lce.reset_lift_confirm()
+    yield
+    lce.reset_lift_confirm()
+
+
+SIDES = [("SENSEX", Side.PUT, 83500.0), ("NIFTY", Side.CALL, 25650.0)]
+
+
+@pytest.mark.parametrize("sym,side,strike", SIDES)
+def test_first_confirmation_arms_and_blocks(sym, side, strike):
+    blocked, reason, meta = lce.lift_confirm_blocked(_Cand(sym, side, strike, 175.0), settings=_s(), now=0)
+    assert blocked and reason == "lift_confirm_armed"
+    assert meta["needPremium"] == pytest.approx(185.5)
+
+
+@pytest.mark.parametrize("sym,side,strike", SIDES)
+def test_falling_premium_moves_low_then_lift_passes(sym, side, strike):
+    s = _s()
+    lce.lift_confirm_blocked(_Cand(sym, side, strike, 175.0), settings=s, now=0)
+    # keeps sliding: low follows it, still blocked
+    b, r, m = lce.lift_confirm_blocked(_Cand(sym, side, strike, 150.0), settings=s, now=60)
+    assert b and r == "lift_confirm_waiting" and m["low"] == 150.0
+    # +5 % off the new low — not enough
+    b, r, _ = lce.lift_confirm_blocked(_Cand(sym, side, strike, 157.5), settings=s, now=90)
+    assert b and r == "lift_confirm_waiting"
+    # +6 % off the low (below the original arm price) — buy
+    b, r, m = lce.lift_confirm_blocked(_Cand(sym, side, strike, 159.0), settings=s, now=120)
+    assert not b and r == "lift_confirm_ok" and m["liftConfirm"] == "lifted"
+    assert lce.lift_confirm_summary() == []
+
+
+@pytest.mark.parametrize("sym,side,strike", SIDES)
+def test_expired_arm_rearms(sym, side, strike):
+    s = _s(wait=1800)
+    lce.lift_confirm_blocked(_Cand(sym, side, strike, 100.0), settings=s, now=0)
+    b, r, _ = lce.lift_confirm_blocked(_Cand(sym, side, strike, 120.0), settings=s, now=1801)
+    assert b and r == "lift_confirm_armed"
+
+
+def test_disabled_and_non_explosion_pass_through():
+    c = _Cand("NIFTY", Side.CALL, 25650.0, 100.0)
+    assert lce.lift_confirm_blocked(c, settings=_s(enabled=False), now=0) == (False, "ok", {})
+    c2 = _Cand("NIFTY", Side.CALL, 25650.0, 100.0, mode="scalp")
+    assert lce.lift_confirm_blocked(c2, settings=_s(), now=0) == (False, "ok", {})
+
+
+def test_keys_are_independent_per_side():
+    s = _s()
+    lce.lift_confirm_blocked(_Cand("SENSEX", Side.PUT, 83500.0, 100.0), settings=s, now=0)
+    b, r, _ = lce.lift_confirm_blocked(_Cand("SENSEX", Side.CALL, 83500.0, 110.0), settings=s, now=1)
+    assert b and r == "lift_confirm_armed"
+
+
+@pytest.mark.parametrize("sym,side,strike", SIDES)
+def test_observer_tracks_low_and_due_after_lift(sym, side, strike):
+    s = _s(gap=20)
+    lce.lift_confirm_blocked(_Cand(sym, side, strike, 175.0), settings=s, now=0)
+    prices = iter([160.0, 150.0, 158.0, 160.0])
+    snaps = {sym: object()}
+    with patch("app.engines.snapshot_fast.resolve_trade_premium", side_effect=lambda *a, **k: next(prices)):
+        for t in (10, 20, 30):
+            lce.observe_lift_confirm(snaps, settings=s, now=t)
+            assert lce.due_lift_candidates(settings=s, now=t) == []
+        lce.observe_lift_confirm(snaps, settings=s, now=40)  # 160 ≥ 150 × 1.06
+    due = lce.due_lift_candidates(settings=s, now=40)
+    assert len(due) == 1 and due[0].premium == 160.0 and due[0].snap is snaps[sym]
+    # retry throttle
+    assert lce.due_lift_candidates(settings=s, now=45) == []
+    # the re-run passes the gate at the lifted price
+    b, r, _ = lce.lift_confirm_blocked(due[0], settings=s, now=41)
+    assert not b and r == "lift_confirm_ok"
+
+
+def test_settings_defaults():
+    from app.config import Settings
+
+    st = Settings()
+    assert st.lift_confirm_entry_enabled is True
+    assert st.lift_confirm_entry_min_lift_pct == 6.0
+    assert st.lift_confirm_entry_max_wait_seconds == 1800.0
+
+
+def test_retry_runs_full_entry_path_and_records_funnel():
+    from app.engines import auto_trader as at
+
+    s = _s(gap=0)
+    cand = _Cand("SENSEX", Side.PUT, 83500.0, 175.0)
+    lce.lift_confirm_blocked(cand, settings=s, now=time.time())
+    lce._pending["SENSEX:PUT:83500"].update(low=150.0, lastPremium=160.0)
+    state = SimpleNamespace(openPaperTrades=[])
+    opener = AsyncMock(return_value=(True, "opened"))
+    funnel = AsyncMock()
+    with patch.object(at, "get_settings", return_value=s), patch.object(
+        at, "_open_from_candidate", opener
+    ), patch.object(at, "_record_funnel_event_safe", funnel):
+        skipped: list = []
+        ok = asyncio.run(at._retry_lift_confirmed_entries(state, None, None, {}, "c1", skipped))
+    assert ok is True
+    assert opener.await_args.args[0].premium == 160.0
+    assert funnel.await_args.args[0]["event"] == "ENTERED_LIFT_CONFIRM"
+
+
+def test_retry_skipped_while_position_open():
+    from app.engines import auto_trader as at
+    from app.models.schemas import StrategyType
+
+    s = _s(gap=0)
+    s.selector_best_only_enabled = True
+    lce.lift_confirm_blocked(_Cand("NIFTY", Side.CALL, 25650.0, 100.0), settings=s, now=time.time())
+    lce._pending["NIFTY:CALL:25650"].update(low=90.0, lastPremium=100.0)
+    state = SimpleNamespace(openPaperTrades=[SimpleNamespace(strategyType=StrategyType.EXPLOSIVE)])
+    opener = AsyncMock(return_value=(True, "opened"))
+    with patch.object(at, "get_settings", return_value=s), patch.object(at, "_open_from_candidate", opener):
+        ok = asyncio.run(at._retry_lift_confirmed_entries(state, None, None, {}, "c1", []))
+    assert ok is False and opener.await_count == 0
