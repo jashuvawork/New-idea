@@ -275,7 +275,7 @@ def main() -> int:
     ap.add_argument("--last", type=int, default=0, help="with --api-base: newest N archived sessions")
     ap.add_argument("--min-rise", type=float, default=30.0)
     ap.add_argument("--index-min", type=float, default=0.15)
-    ap.add_argument("--split", default="2026-11-21", help="first day of the second half")
+    ap.add_argument("--split", default="", help="first day of the second half (default: midpoint)")
     ap.add_argument("--out-json", default="")
     ap.add_argument("--out-md", default="")
     args = ap.parse_args()
@@ -286,6 +286,8 @@ def main() -> int:
         with urllib.request.urlopen(f"{args.api_base.rstrip('/')}/api/ai/radar-archives?limit={args.last}", timeout=60) as r:
             days = sorted(a["date"] for a in json.load(r).get("archives") or [])
     days = days or sorted(p.stem[6:] for p in zdir.glob("radar-*.zip"))
+    if not args.split and days:
+        args.split = days[len(days) // 2]
     moments: list[dict] = []
     episodes: list[dict] = []
     for day in days:
@@ -301,7 +303,8 @@ def main() -> int:
 
     lines = [f"# Blocked moments audit — {days[0]} → {days[-1]} ({len(days)} sessions)", "",
              f"Moment = ATM±2 option ≥ +{args.min_rise:g}% off its 30-min low with the index ≥ "
-             f"{args.index_min:g}% the same way. Fixed test exit, ₹{CAPITAL:,.0f}/trade.", ""]
+             f"{args.index_min:g}% the same way. Fixed test exit, ₹{CAPITAL:,.0f}/trade. "
+             f"Halves split at {args.split}.", ""]
     stc = collections.Counter(m["status"] for m in moments)
     lines += ["## Moments", "", "| Status | Count |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in stc.most_common()]
