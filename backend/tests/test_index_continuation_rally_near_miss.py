@@ -278,3 +278,82 @@ def test_elite_chase_waive_pe_atm_chop_rally():
     assert index_continuation_rally_elite_chase_waive_active(
         ev, day_mode="MOMENTUM RALLY", settings=s, snap=snap,
     )
+
+# ---- direct-eval chase waiver (clean ELITE breakout, no near-miss stamp) — default OFF
+
+
+def _clean_ev(side: str, strike: float, premium: float) -> dict:
+    # No indexContinuationRallyNearMissWaive stamp (Dec 04 NIFTY 25800 CE class).
+    return {
+        "symbol": "SENSEX", "side": side, "tier": "ELITE",
+        "strike": strike, "premium": premium, "explosionScore": 100.0,
+    }
+
+
+def test_direct_eval_default_off():
+    assert Settings().index_continuation_rally_elite_chase_direct_eval_enabled is False
+
+
+@patch("app.engines.pe_slide_breakdown_timing.pe_slide_breakdown_ready", return_value=(True, "ok", {}))
+@patch("app.engines.ce_rally_lift_timing.ce_rally_lift_ready", return_value=(True, "ok", {}))
+def test_unstamped_never_waives_when_off(mock_lift, mock_slide):
+    s = Settings()
+    snap = _snap(spot=82_100.0, atm=82_100.0)
+    for side in ("CALL", "PUT"):
+        assert not index_continuation_rally_elite_chase_waive_active(
+            _clean_ev(side, 82_100.0, 200.0), day_mode="CHOP + RALLY", settings=s, snap=snap,
+        )
+    mock_lift.assert_not_called()
+    mock_slide.assert_not_called()
+
+
+@patch("app.engines.ce_rally_lift_timing.ce_rally_lift_ready", return_value=(True, "ok", {}))
+def test_direct_eval_on_waives_ce_rally_atm(mock_lift):
+    s = Settings(index_continuation_rally_elite_chase_direct_eval_enabled=True)
+    snap = _snap(spot=82_100.0, atm=82_100.0)
+    ev = _clean_ev("CALL", 82_100.0, 200.0)
+    assert index_continuation_rally_elite_chase_waive_active(
+        ev, day_mode="CHOP + RALLY", settings=s, snap=snap,
+    )
+    assert "indexContinuationRallyNearMissWaive" not in ev  # evaluated on a copy
+    mock_lift.assert_called_once()
+
+
+@patch("app.engines.pe_slide_breakdown_timing.pe_slide_breakdown_ready", return_value=(True, "ok", {}))
+def test_direct_eval_on_waives_pe_slide_atm(mock_slide):
+    s = Settings(index_continuation_rally_elite_chase_direct_eval_enabled=True)
+    snap = _snap(spot=82_000.0, atm=82_000.0)
+    assert index_continuation_rally_elite_chase_waive_active(
+        _clean_ev("PUT", 82_000.0, 180.0), day_mode="MOMENTUM RALLY", settings=s, snap=snap,
+    )
+    mock_slide.assert_called_once()
+
+
+@patch("app.engines.chart_structure_entry.index_continuation_chart_structure_ok", return_value=(False, {}))
+@patch("app.engines.pe_slide_breakdown_timing.pe_slide_breakdown_ready", return_value=(False, "no", {}))
+@patch("app.engines.ce_rally_lift_timing.ce_rally_lift_ready", return_value=(False, "no", {}))
+def test_direct_eval_on_requires_index_leg(mock_lift, mock_slide, _chart):
+    s = Settings(index_continuation_rally_elite_chase_direct_eval_enabled=True)
+    snap = _snap(spot=82_100.0, atm=82_100.0)
+    for side in ("CALL", "PUT"):
+        assert not index_continuation_rally_elite_chase_waive_active(
+            _clean_ev(side, 82_100.0, 200.0), day_mode="CHOP + RALLY", settings=s, snap=snap,
+        )
+
+
+@patch("app.engines.pe_slide_breakdown_timing.pe_slide_breakdown_ready", return_value=(True, "ok", {}))
+@patch("app.engines.ce_rally_lift_timing.ce_rally_lift_ready", return_value=(True, "ok", {}))
+def test_direct_eval_on_keeps_day_mode_and_atm_limits(mock_lift, mock_slide):
+    s = Settings(index_continuation_rally_elite_chase_direct_eval_enabled=True)
+    snap = _snap(spot=82_100.0, atm=82_100.0)
+    for side in ("CALL", "PUT"):
+        assert not index_continuation_rally_elite_chase_waive_active(
+            _clean_ev(side, 82_100.0, 200.0), day_mode="CHOP", settings=s, snap=snap,
+        )
+    # one strike ITM: index-continuation allows it, but the chase waiver stays ATM-only
+    assert not index_continuation_rally_elite_chase_waive_active(
+        _clean_ev("CALL", 82_000.0, 260.0), day_mode="CHOP + RALLY", settings=s, snap=snap,
+    )
+    assert not index_continuation_rally_elite_chase_waive_active(
+        _clean_ev("PUT", 82_200.0, 260.0), day_mode="CHOP + RALLY", settings=s, snap=snap,
+    )
