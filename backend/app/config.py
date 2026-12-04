@@ -4693,6 +4693,14 @@ class Settings(BaseSettings):
     opening_drive_shadow_enabled: bool = True
     opening_drive_shadow_decision_hm: str = "09:25"
     opening_drive_shadow_min_drive_pct: float = 0.25
+    # Open Setup V2 — SHADOW / REPLAY ONLY (app/engines/open_setup_v2.py). Opening classifier
+    # (drive / ORB / V / inverted-V / flat-then-vertical / whipsaw), affordability + risk
+    # filtered before ranking, revalidated with fallback to the next candidate, one exit
+    # authority (stop → structure → profit protect → time). Records simulated events to
+    # telemetry/{date}.shadow_open_setup_v2.jsonl; never orders, and independent of the
+    # open-book master switch (observation is not authorization). Live open stays off.
+    open_setup_v2_shadow_enabled: bool = True
+    open_setup_v2_shadow_strategy: str = "adaptive"
     # Lift-confirm entry (app/engines/lift_confirm_entry.py) — LIVE + paper (same book).
     # Once every other confirmation passes, do not buy a still-falling premium: arm the
     # key, track its lowest print, and buy only after it lifts min_lift_pct off that low

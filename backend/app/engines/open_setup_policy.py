@@ -183,6 +183,15 @@ def verify_open_setup_policy(settings: Any = None) -> tuple[bool, list[str]]:
     return (len(drift) == 0, drift)
 
 
+def _open_setup_v2_shadow_status(settings: Any) -> dict[str, Any]:
+    try:
+        from app.engines.open_setup_v2 import shadow_status
+
+        return shadow_status(settings)
+    except Exception:  # HUD must never fail on the research shadow
+        return {"enabled": False, "ordersEnabled": False}
+
+
 def open_setup_policy_status(settings: Any = None) -> dict[str, Any]:
     settings = settings or get_settings()
     ok, drift = verify_open_setup_policy(settings)
@@ -196,6 +205,7 @@ def open_setup_policy_status(settings: Any = None) -> dict[str, Any]:
         "drift": drift,
         "confirmedSession": confirmed or None,
         "openSetupShadow": open_setup_shadow_summary(settings),
+        "openSetupV2Shadow": _open_setup_v2_shadow_status(settings),
         "readyForLiveOpenBook": ok and bool(confirmed),
         "readyForLiveSessionBooks": ok and bool(confirmed),
         "execution": {
