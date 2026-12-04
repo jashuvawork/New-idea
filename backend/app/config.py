@@ -1346,6 +1346,10 @@ class Settings(BaseSettings):
     index_continuation_rally_allow_otm: bool = False
     index_continuation_rally_elite_chase_waive_enabled: bool = True
     index_continuation_rally_elite_chase_atm_only: bool = True
+    # Evaluate the index-continuation check directly when the near-miss stamp is missing
+    # (clean ELITE breakouts never get stamped). OFF: Nov 23–Dec 03 tape shows these
+    # chase-blocked legs lost −7.4 %/trade. Turn on by env to test live.
+    index_continuation_rally_elite_chase_direct_eval_enabled: bool = False
     index_continuation_chart_structure_waive_enabled: bool = True
     index_continuation_chart_structure_until_hour: int = 12
     index_continuation_chart_structure_until_minute: int = 0
