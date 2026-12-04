@@ -510,6 +510,19 @@ async def opening_drive_shadow(date: str):
     return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
 
 
+@router.get("/open-setup-v2-shadow/{date}")
+async def open_setup_v2_shadow(date: str):
+    """Shadow-only Open Setup V2 (opening classifier + unified exit): simulated events, no orders."""
+    from app.engines.open_setup_v2 import shadow_status, summarize
+    from app.services.radar_learning import read_open_setup_v2_shadow
+
+    try:
+        events = await asyncio.to_thread(read_open_setup_v2_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "shadowOnly": True, "status": shadow_status(), "summary": summarize(events), "events": events}
+
+
 @router.get("/local-base-audit/{date}")
 async def local_base_audit(date: str):
     """5-layer local-base proof scorecard for one session (detection → MFE capture)."""

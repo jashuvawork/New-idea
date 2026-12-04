@@ -618,6 +618,12 @@ if [ "${SKIP_ENV_MERGE:-0}" != "1" ] && [ -f deploy/env.production.template ]; t
     LIFT_CONFIRM_ENTRY_MIN_LIFT_PCT
     LIFT_CONFIRM_ENTRY_FALLING_OFF_HIGH_PCT
     INDEX_CONTINUATION_RALLY_ELITE_CHASE_DIRECT_EVAL_ENABLED
+    # Open book is off (open_setup_policy 2026-11-open-off): keep its sub-switches at the
+    # frozen values so /api/deployment/status reports aligned=true (inert while book is off).
+    OPEN_INDEX_LANE_ENABLED
+    OPEN_SESSION_EXPIRY_LANE_ENABLED
+    OPEN_SIDE_CONFIRMATION_ENABLED
+    POST_OPEN_SETUP_PREMIUM_FADE_FILL_ENABLED
     EXPLOSION_SHALLOW_OTM_ENTRY_ENABLED
     EXPLOSION_SHALLOW_OTM_HISTORY_STEPS
     OPEN_PREMIUM_SHALLOW_OTM_ALL_SESSIONS_ENABLED
