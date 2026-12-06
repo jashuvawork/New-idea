@@ -93,6 +93,11 @@ class Settings(BaseSettings):
     planned_stop_price_exit_symbols_csv: str = "*"  # "*" = all symbols, or e.g. "NIFTY,SENSEX"
     planned_stop_price_exit_breach_ratio: float = 1.0
     planned_stop_price_exit_min_hold_seconds: float = 10.0
+    # Exit loop health (Nov26 25850 CE: stop crossed 13:53, hand-closed 14:16). When no
+    # premium resolves from the 1s tick / heatmap, fall back to the contract's own tick
+    # up to this age so stops keep being checked; log + HUD when un-evaluated this long.
+    open_trade_exit_fallback_ltp_max_age_seconds: float = 15.0
+    open_trade_exit_eval_gap_alert_seconds: float = 30.0
     # No new equity-index entries at/after this IST clock (a fill needs time to work
     # before the session-close force-flat above).
     live_session_entry_cutoff_enabled: bool = True
