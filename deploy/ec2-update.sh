@@ -906,6 +906,15 @@ if [ "$ready" -ne 1 ]; then
   exit 1
 fi
 
+# Disk hygiene — every deploy builds a new image; without pruning, old layers fill
+# the root disk and the whole host (nginx + backend) stops answering. Only after
+# the new backend is healthy, and only unused artefacts: dangling images and build
+# cache older than 3 days. Running containers, volumes and trade data are untouched.
+echo "Disk before prune: $(df -h / | awk 'NR==2 {print $4" free of "$2" ("$5" used)"}')"
+docker image prune -f >/dev/null 2>&1 || true
+docker builder prune -f --filter "until=72h" >/dev/null 2>&1 || true
+echo "Disk after prune:  $(df -h / | awk 'NR==2 {print $4" free of "$2" ("$5" used)"}')"
+
 # Health watchdog — auto-restart hung backend (every minute during market risk)
 # PATH must include docker for cron (Aug6: cron with empty PATH never restarted).
 if [ -f "$REPO_DIR/deploy/health-watchdog.sh" ] && command -v crontab >/dev/null 2>&1; then
