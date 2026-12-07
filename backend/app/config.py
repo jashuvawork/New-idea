@@ -3373,9 +3373,6 @@ class Settings(BaseSettings):
     local_base_overrides_bearish_breadth: bool = True
     spot_chart_timeframe_minutes: int = 5
     spot_chart_1m_bars: int = 300  # 1m history for 5m resample + RSI/MACD warmup
-    # Calendar days of 1m history fetched before trimming to *_bars. Must cover a weekend
-    # plus holidays (Mon Dec 7: 2 days reached Saturday → MACD 0 / RSI 50 all morning).
-    upstox_historical_lookback_days: int = 6
     # Historical time-to-FTV advisory. V3 index candles train a time-of-day
     # breakout prior; live premium/orderflow must still confirm every entry.
     ftv_probability_enabled: bool = True
