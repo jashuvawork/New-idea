@@ -4707,6 +4707,16 @@ class Settings(BaseSettings):
     depth_recorder_enabled: bool = True
     depth_recorder_interval_seconds: float = 20.0
     depth_recorder_strikes_each_side: int = 2
+    # Strong-index lane — SHADOW ONLY (app/engines/strong_index_shadow.py). CALL when the
+    # index is in the top 20 % of its session range and ≥ +0.2 % on the day, after 11:30;
+    # PUT mirror (bottom 20 %, ≤ −0.2 %). ATM/1-ITM, option 5-min move < +10 %. Records quick
+    # (+20/−10/30m) and let-run exits → telemetry/{date}.shadow_strong_index.jsonl (daily
+    # ZIP). 24-day study: CALL +₹49.9k PF 3.14 (≈ flat Nov 23+), PUT −₹26k. No orders.
+    strong_index_shadow_enabled: bool = True
+    strong_index_shadow_entry_from_hm: str = "11:30"
+    strong_index_shadow_range_edge: float = 0.2
+    strong_index_shadow_min_day_move_pct: float = 0.2
+    strong_index_shadow_max_mom5_pct: float = 10.0
     # Open Setup V2 — SHADOW / REPLAY ONLY (app/engines/open_setup_v2.py). Opening classifier
     # (drive / ORB / V / inverted-V / flat-then-vertical / whipsaw), affordability + risk
     # filtered before ranking, revalidated with fallback to the next candidate, one exit

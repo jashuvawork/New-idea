@@ -139,6 +139,12 @@ def shadow_open_setup_v2_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_open_setup_v2.jsonl"
 
 
+def shadow_strong_index_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_strong_index.jsonl"
+
+
 def depth_tape_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -158,6 +164,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_exit_path(date),
         shadow_opening_drive_path(date),
         shadow_open_setup_v2_path(date),
+        shadow_strong_index_path(date),
         depth_tape_path(date),
     ]
 
@@ -683,6 +690,28 @@ def _observe_opening_drive_shadow(
         logger.debug("opening-drive shadow skipped: %s", exc)
 
 
+def _observe_strong_index_shadow(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+) -> None:
+    """Shadow-only strong-index lane (CE/PE mirrored): simulated signals/exits, never orders."""
+    try:
+        from app.engines.strong_index_shadow import observe_tape_batch
+
+        events = observe_tape_batch(current, contracts)
+        if events:
+            _append_jsonl_lines(
+                shadow_strong_index_path(date),
+                [
+                    json.dumps({"ts": current.isoformat(), **ev}, default=str, separators=(",", ":"))
+                    for ev in events
+                ],
+            )
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("strong-index shadow skipped: %s", exc)
+
+
 def _observe_open_setup_v2_shadow(
     current: datetime,
     date: str,
@@ -770,6 +799,7 @@ def record_market_observations(
     _observe_shadow_exit(current, date, contracts)
     _observe_opening_drive_shadow(current, date, contracts)
     _observe_open_setup_v2_shadow(current, date, contracts)
+    _observe_strong_index_shadow(current, date, contracts)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
             from app.services.depth_recorder import note_contracts
@@ -860,6 +890,11 @@ def read_opening_drive_shadow(date: str) -> list[dict[str, Any]]:
 def read_open_setup_v2_shadow(date: str) -> list[dict[str, Any]]:
     """Shadow Open Setup V2 events for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(shadow_open_setup_v2_path(date), date, "shadow_open_setup_v2.jsonl")
+
+
+def read_strong_index_shadow(date: str) -> list[dict[str, Any]]:
+    """Shadow strong-index events for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(shadow_strong_index_path(date), date, "shadow_strong_index.jsonl")
 
 
 def read_shadow_exit(date: str) -> list[dict[str, Any]]:
@@ -1938,6 +1973,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     open_v2_file = shadow_open_setup_v2_path(date)
     if open_v2_file.exists():
         artifacts["shadow_open_setup_v2.jsonl"] = _read_bytes_locked(open_v2_file)
+    strong_index_file = shadow_strong_index_path(date)
+    if strong_index_file.exists():
+        artifacts["shadow_strong_index.jsonl"] = _read_bytes_locked(strong_index_file)
     depth_file = depth_tape_path(date)
     if depth_file.exists():
         artifacts["depth_tape.jsonl"] = _read_bytes_locked(depth_file)
