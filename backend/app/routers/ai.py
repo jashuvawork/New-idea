@@ -510,6 +510,19 @@ async def opening_drive_shadow(date: str):
     return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
 
 
+@router.get("/strong-index-shadow/{date}")
+async def strong_index_shadow(date: str):
+    """Shadow-only strong-index lane (CE near day high / PE mirror, after 11:30): no orders."""
+    from app.engines.strong_index_shadow import summarize
+    from app.services.radar_learning import read_strong_index_shadow
+
+    try:
+        events = await asyncio.to_thread(read_strong_index_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
+
+
 @router.get("/open-setup-v2-shadow/{date}")
 async def open_setup_v2_shadow(date: str):
     """Shadow-only Open Setup V2 (opening classifier + unified exit): simulated events, no orders."""

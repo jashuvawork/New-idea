@@ -42,6 +42,18 @@ from app.models.schemas import (
 IST = ZoneInfo("Asia/Kolkata")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_session_archive():
+    """These replays start a fresh session (AutoTraderState()), so they must not read the
+    wall-clock day's trade archive. Other tests write closed trades into the shared
+    TRADE_STORE_DIR for "today"; once enough are there, pretrade_symbol_pf / last-N pause
+    blocked the Aug 17 launch and these tests failed only later in the day."""
+    with patch("app.services.trade_store.get_day_detail", return_value={"trades": []}), patch(
+        "app.services.trade_store.get_session_reset_at", return_value=None
+    ):
+        yield
+
+
 def _snapshot(
     side: Side,
     *,

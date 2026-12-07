@@ -3373,9 +3373,6 @@ class Settings(BaseSettings):
     local_base_overrides_bearish_breadth: bool = True
     spot_chart_timeframe_minutes: int = 5
     spot_chart_1m_bars: int = 300  # 1m history for 5m resample + RSI/MACD warmup
-    # Calendar days of 1m history fetched before trimming to *_bars. Must cover a weekend
-    # plus holidays (Mon Dec 7: 2 days reached Saturday → MACD 0 / RSI 50 all morning).
-    upstox_historical_lookback_days: int = 6
     # Historical time-to-FTV advisory. V3 index candles train a time-of-day
     # breakout prior; live premium/orderflow must still confirm every entry.
     ftv_probability_enabled: bool = True
@@ -4701,6 +4698,25 @@ class Settings(BaseSettings):
     opening_drive_shadow_enabled: bool = True
     opening_drive_shadow_decision_hm: str = "09:25"
     opening_drive_shadow_min_drive_pct: float = 0.25
+    # Order-book depth recorder — RESEARCH ONLY (app/services/depth_recorder.py). Samples
+    # Upstox full quotes (top-5 depth, total buy/sell qty, volume, OI) for ATM ± N strikes,
+    # CALL and PUT, every N seconds in live market → telemetry/{date}.depth_tape.jsonl
+    # (in the daily ZIP). 24-day tape study: no price-only rule separates the 1-in-5 lifts
+    # that run from the 4 that reverse; buy/sell pressure is the untested signal. One REST
+    # call per interval; never orders, never trader state.
+    depth_recorder_enabled: bool = True
+    depth_recorder_interval_seconds: float = 20.0
+    depth_recorder_strikes_each_side: int = 2
+    # Strong-index lane — SHADOW ONLY (app/engines/strong_index_shadow.py). CALL when the
+    # index is in the top 20 % of its session range and ≥ +0.2 % on the day, after 11:30;
+    # PUT mirror (bottom 20 %, ≤ −0.2 %). ATM/1-ITM, option 5-min move < +10 %. Records quick
+    # (+20/−10/30m) and let-run exits → telemetry/{date}.shadow_strong_index.jsonl (daily
+    # ZIP). 24-day study: CALL +₹49.9k PF 3.14 (≈ flat Nov 23+), PUT −₹26k. No orders.
+    strong_index_shadow_enabled: bool = True
+    strong_index_shadow_entry_from_hm: str = "11:30"
+    strong_index_shadow_range_edge: float = 0.2
+    strong_index_shadow_min_day_move_pct: float = 0.2
+    strong_index_shadow_max_mom5_pct: float = 10.0
     # Open Setup V2 — SHADOW / REPLAY ONLY (app/engines/open_setup_v2.py). Opening classifier
     # (drive / ORB / V / inverted-V / flat-then-vertical / whipsaw), affordability + risk
     # filtered before ranking, revalidated with fallback to the next candidate, one exit
