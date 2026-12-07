@@ -89,7 +89,7 @@ def _env(now: datetime = NOW, archive_rows: list | None = None):
 
 def _blocks(state, cand, *, chart_meta=None, order_time=False):
     return sia.session_intent_blocks_entry(
-        cand, state, {"NIFTY": SimpleNamespace(symbol="NIFTY")},
+        cand, state, {"NIFTY": SimpleNamespace(symbol="NIFTY", dataAvailable=False, optionExpiry=None)},
         settings=_settings(), chart_meta=chart_meta, order_time=order_time,
     )
 
@@ -205,7 +205,7 @@ def test_pretrade_does_not_defer_when_order_time_session_intent_off():
     s.order_time_entry_pass_session_intent = False
     with _env():
         res = sia.session_intent_blocks_entry(
-            _cand(pad=4.2), state, {"NIFTY": SimpleNamespace(symbol="NIFTY")},
+            _cand(pad=4.2), state, {"NIFTY": SimpleNamespace(symbol="NIFTY", dataAvailable=False, optionExpiry=None)},
             settings=s, chart_meta=None,
         )
     assert _post_win_blocked(res)
@@ -218,7 +218,7 @@ def test_waiver_disabled_restores_block():
     s.session_post_win_afternoon_near_base_waive_enabled = False
     with _env():
         res = sia.session_intent_blocks_entry(
-            _cand(pad=4.2), state, {"NIFTY": SimpleNamespace(symbol="NIFTY")},
+            _cand(pad=4.2), state, {"NIFTY": SimpleNamespace(symbol="NIFTY", dataAvailable=False, optionExpiry=None)},
             settings=s, chart_meta=_chart(9.0), order_time=True,
         )
     assert _post_win_blocked(res)
