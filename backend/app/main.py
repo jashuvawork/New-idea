@@ -354,6 +354,11 @@ async def lifespan(app: FastAPI):
                 logger.info("Finalized %d pending radar review archive(s)", len(recovered))
         except Exception as exc:
             logger.warning("Pending radar archive recovery error: %s", exc)
+    if bool(getattr(settings, "depth_recorder_enabled", False)):
+        from app.services.depth_recorder import depth_recorder_loop
+
+        app.state.depth_recorder_task = asyncio.create_task(depth_recorder_loop())
+        logger.info("Depth recorder (research only) every %ss", settings.depth_recorder_interval_seconds)
     if settings.background_market_monitor_enabled:
         _background_task = asyncio.create_task(_background_monitor())
         logger.info(
@@ -385,6 +390,9 @@ async def lifespan(app: FastAPI):
     stop_loop_watchdog()
     if _background_task:
         _background_task.cancel()
+    depth_task = getattr(app.state, "depth_recorder_task", None)
+    if depth_task:
+        depth_task.cancel()
     await stop_upstox_ws()
 
 

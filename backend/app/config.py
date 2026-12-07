@@ -4698,6 +4698,15 @@ class Settings(BaseSettings):
     opening_drive_shadow_enabled: bool = True
     opening_drive_shadow_decision_hm: str = "09:25"
     opening_drive_shadow_min_drive_pct: float = 0.25
+    # Order-book depth recorder — RESEARCH ONLY (app/services/depth_recorder.py). Samples
+    # Upstox full quotes (top-5 depth, total buy/sell qty, volume, OI) for ATM ± N strikes,
+    # CALL and PUT, every N seconds in live market → telemetry/{date}.depth_tape.jsonl
+    # (in the daily ZIP). 24-day tape study: no price-only rule separates the 1-in-5 lifts
+    # that run from the 4 that reverse; buy/sell pressure is the untested signal. One REST
+    # call per interval; never orders, never trader state.
+    depth_recorder_enabled: bool = True
+    depth_recorder_interval_seconds: float = 20.0
+    depth_recorder_strikes_each_side: int = 2
     # Open Setup V2 — SHADOW / REPLAY ONLY (app/engines/open_setup_v2.py). Opening classifier
     # (drive / ORB / V / inverted-V / flat-then-vertical / whipsaw), affordability + risk
     # filtered before ranking, revalidated with fallback to the next candidate, one exit
