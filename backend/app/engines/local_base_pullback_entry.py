@@ -228,6 +228,10 @@ def _elevated_pad_chase_cap_blocked(
     settings: Any,
     meta: dict[str, Any],
 ) -> tuple[bool, str]:
+    if not bool(
+        getattr(settings, "local_base_pullback_chase_cap_elevated_pad_block_enabled", True)
+    ):
+        return False, "ok"
     pad_thr = float(
         getattr(
             settings,

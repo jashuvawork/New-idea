@@ -122,7 +122,7 @@ def test_put_at_high_waived_when_slide_flip_ok(mock_ext):
 def test_blocks_call_mid_pad_at_session_high_nov27_pattern(mock_ext):
     """25750 CE: index near HOD + ~15% local pad — no rally flip waiver path."""
     mock_ext.return_value = {"hi": 26200.0, "lo": 25800.0, "last": 26156.0, "open": 25900.0}
-    settings = Settings()
+    settings = Settings(pre_entry_block_call_mid_pad_at_session_high=True)
     snap = SymbolSnapshot(
         symbol="NIFTY",
         timestamp=datetime.now(IST),

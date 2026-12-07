@@ -1054,6 +1054,8 @@ class Settings(BaseSettings):
     local_base_pullback_stale_trough_gap_pct: float = 15.0
     # Within-chase-cap: mid/elevated pad at session extreme needs premium pullback (Nov26 84400 class).
     local_base_pullback_chase_cap_require_pullback_above_pad_pct: float = 8.0
+    # #1032 elevated-pad chase-cap block (CE+PE).
+    local_base_pullback_chase_cap_elevated_pad_block_enabled: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     # Nov 3 23550 CE — near_base_v bypass at ₹180/session-top after open rip.
     premium_extended_session_chase_block_enabled: bool = True
     premium_extended_session_afternoon_only: bool = True
@@ -1146,7 +1148,7 @@ class Settings(BaseSettings):
     # first_lift stamp only waives trough chase when still near the session low.
     explosion_session_trough_first_lift_max_waive_lift_pct: float = 0.40
     # Nov 25 SENSEX 83600 PE: enter on rollover after session rip, not at trough/base.
-    explosion_session_rip_fall_entry_block_enabled: bool = True
+    explosion_session_rip_fall_entry_block_enabled: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     explosion_session_rip_fall_min_session_run_pct: float = 0.35
     explosion_session_rip_fall_min_fall_from_peak_pct: float = 0.08
     explosion_session_rip_fall_min_lift_from_trough_pct: float = 0.28
@@ -2404,8 +2406,8 @@ class Settings(BaseSettings):
     side_post_close_wait_base_fast_window_seconds: float = 1200.0
     side_post_close_wait_base_consolidation_span_seconds: float = 90.0
     side_post_close_wait_base_min_reacceleration_pct: float = 6.0
-    execution_order_preflight_block_falling_momentum: bool = True
-    execution_order_preflight_block_deep_near_low_falling: bool = True
+    execution_order_preflight_block_falling_momentum: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
+    execution_order_preflight_block_deep_near_low_falling: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     execution_order_preflight_deep_near_low_min_drawdown_pct: float = 25.0
     # Live wire: extended chase fades at order boundary (mom3<0 while mom5 still +).
     execution_order_preflight_live_extended_fade_enabled: bool = True
@@ -2997,25 +2999,27 @@ class Settings(BaseSettings):
     fast_bullish_local_base_soft_min_score: float = 45.0
     fast_bullish_local_base_soft_min_confidence: float = 60.0
     # Nov26 CE chase at HOD — no volume-only fast_bullish on extended pad; require pullback or trough ignition.
+    # #1033 elevated-pad / mid-pad-at-extreme fast_bullish block.
+    fast_bullish_local_base_elevated_pad_block_enabled: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     fast_bullish_local_base_elevated_pad_pct: float = 8.0
     fast_bullish_local_base_min_drawdown_from_high_pct: float = 3.0
     fast_bullish_local_base_require_predictor_above_pad_pct: float = 8.0
-    fast_bullish_local_base_block_mid_pad_at_session_extreme: bool = True
+    fast_bullish_local_base_block_mid_pad_at_session_extreme: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     # Nov26 SENSEX 84400: rank velocity + but live premium mom3 negative — call_rally fade waive filled into dip.
     fast_bullish_local_base_block_fading_exec_fill: bool = True
     fast_bullish_local_base_exec_min_premium_mom3_pct: float = 0.0
-    fast_bullish_block_post_spike_red_candle_exec: bool = True
+    fast_bullish_block_post_spike_red_candle_exec: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     fast_bullish_post_spike_min_big_red_bars: int = 1
-    fast_bullish_block_call_when_opposite_put_rips: bool = True
+    fast_bullish_block_call_when_opposite_put_rips: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     fast_bullish_opposite_put_min_ce_drawdown_pct: float = 10.0
     fast_bullish_opposite_put_min_velocity3s: float = 0.25
     fast_bullish_opposite_put_max_ce_mom3_pct: float = 2.5
     # PUT slide / PE rally — mirror Nov25–26 opposite-leg exec discipline (CE rips while PE dumps).
     put_slide_block_fading_exec_fill: bool = True
     put_slide_exec_min_premium_mom3_pct: float = 0.0
-    put_slide_block_post_spike_red_candle_exec: bool = True
+    put_slide_block_post_spike_red_candle_exec: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     put_slide_post_spike_min_big_red_bars: int = 1
-    put_slide_block_when_opposite_call_rips: bool = True
+    put_slide_block_when_opposite_call_rips: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     put_slide_opposite_call_min_put_drawdown_pct: float = 10.0
     put_slide_opposite_call_min_velocity3s: float = 0.25
     put_slide_opposite_call_max_put_mom3_pct: float = 2.5
@@ -3023,11 +3027,11 @@ class Settings(BaseSettings):
     # Final boundary before broker/paper entry — re-sync alert + live premium tape (no stale SELECT).
     execution_order_preflight_enabled: bool = True
     execution_order_preflight_refetch_chart: bool = True
-    execution_order_preflight_block_post_spike_chart: bool = True
-    execution_order_preflight_block_bearish_premium: bool = True
+    execution_order_preflight_block_post_spike_chart: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
+    execution_order_preflight_block_bearish_premium: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     execution_order_preflight_min_drawdown_pct: float = 8.0
     execution_order_preflight_min_live_score_recheck: bool = True
-    execution_order_preflight_force_post_spike_dump: bool = True
+    execution_order_preflight_force_post_spike_dump: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     # Final structural pass after preflight — fresh session intent + live index leg (not full pretrade).
     order_time_entry_pass_enabled: bool = True
     order_time_entry_pass_session_intent: bool = True
@@ -3047,12 +3051,12 @@ class Settings(BaseSettings):
     pre_entry_index_extreme_block_put_bullish_chart: bool = True
     pre_entry_index_extreme_block_call_bearish_chart: bool = True
     # Nov27 25750 CE: mid-pad CALL at session high — no rally-flip / armed-base waiver.
-    pre_entry_block_call_mid_pad_at_session_high: bool = True
-    pre_entry_block_put_mid_pad_at_session_low: bool = True
+    pre_entry_block_call_mid_pad_at_session_high: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
+    pre_entry_block_put_mid_pad_at_session_low: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     pre_entry_mid_pad_at_extreme_max_local_pad_pct: float = 8.0
-    local_base_pullback_block_mid_pad_at_session_extreme: bool = True
-    order_time_participation_veto_chase_at_session_high: bool = True
-    order_time_participation_veto_chase_at_session_low: bool = True
+    local_base_pullback_block_mid_pad_at_session_extreme: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
+    order_time_participation_veto_chase_at_session_high: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
+    order_time_participation_veto_chase_at_session_low: bool = False  # Dec 7 2026: disabled by owner (blocked CALL lifts post-Nov 23).
     # Slow-grind coil in the pad band — catch the flat base before volume/velocity spike.
     # Aug24 24200 PE: 18–23 LTP for ~45min, then sudden lift at 11:15.
     slow_grind_sudden_lift_enabled: bool = True

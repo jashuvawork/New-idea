@@ -154,7 +154,7 @@ def test_session_base_guard_summary_keys():
     s = session_base_guard_summary(settings_mock())
     assert s["newSessionBaseIdentifyEnabled"] is False
     assert s["newSessionBaseSessionTroughStampEnabled"] is False
-    assert s["explosionSessionRipFallBlockEnabled"] is True
+    assert s["explosionSessionRipFallBlockEnabled"] is False
     assert s["fakeExplosionTrapPostWinArmedBaseBypassEnabled"] is False
 
 

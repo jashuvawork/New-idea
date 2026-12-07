@@ -93,6 +93,7 @@ def test_allows_when_within_chase_cap_put():
 
 def test_blocks_armed_launch_on_session_rip_fall_leg():
     settings = _settings()
+    settings.explosion_session_rip_fall_entry_block_enabled = True
     settings.local_base_pullback_armed_launch_respect_rip_fall = True
     cand = _candidate(
         side=Side.PUT,
@@ -265,6 +266,8 @@ def test_chase_cap_blocked_mid_pad_at_session_high(mock_ext):
         "open": 25900.0,
     }
     settings = _settings()
+    settings.pre_entry_block_call_mid_pad_at_session_high = True
+    settings.local_base_pullback_block_mid_pad_at_session_extreme = True
     cand = _candidate(
         symbol="NIFTY",
         strike=25750.0,

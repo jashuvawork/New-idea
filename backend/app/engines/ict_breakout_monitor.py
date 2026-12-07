@@ -707,6 +707,8 @@ def _fast_bullish_loss_shaped_block(
 ) -> tuple[bool, str]:
     """Block Nov26-style fast_bullish: extended pad chase at session extreme, no pullback."""
     s = settings
+    if not bool(getattr(s, "fast_bullish_local_base_elevated_pad_block_enabled", True)):
+        return False, "ok"
     elevated_thr = float(
         getattr(s, "fast_bullish_local_base_elevated_pad_pct", 8.0) or 8.0
     )

@@ -8,6 +8,9 @@ from app.config import Settings
 from app.engines.execution_order_preflight import execution_order_preflight_blocked
 from app.models.schemas import PremiumChart, Side
 
+# Fade checks are off by default since Dec 7 2026; these tests pin the logic when re-enabled.
+_FADE_ON = dict(execution_order_preflight_block_post_spike_chart=True, execution_order_preflight_block_bearish_premium=True, execution_order_preflight_block_falling_momentum=True, execution_order_preflight_force_post_spike_dump=True, execution_order_preflight_block_deep_near_low_falling=True)
+
 
 def _candidate(**kw):
     base = dict(
@@ -37,7 +40,7 @@ def _candidate(**kw):
 
 
 def test_preflight_blocks_post_spike_dump_flag_on_chart():
-    settings = Settings()
+    settings = Settings(**_FADE_ON)
     cand = _candidate()
     prem = PremiumChart(
         lastPremium=122.0,
@@ -55,7 +58,7 @@ def test_preflight_blocks_post_spike_dump_flag_on_chart():
 
 
 def test_preflight_blocks_falling_momentum():
-    settings = Settings()
+    settings = Settings(**_FADE_ON)
     cand = _candidate()
     prem = PremiumChart(
         lastPremium=440.0,
@@ -79,12 +82,14 @@ def test_preflight_live_extended_blocks_neg_mom3_while_mom5_positive():
         auto_trading_enabled=True,
         paper_trading=True,
         execution_order_preflight_min_live_score_recheck=False,
+        **_FADE_ON,
     )
     live_settings = Settings(
         enable_live_trading=True,
         auto_trading_enabled=True,
         paper_trading=False,
         execution_order_preflight_min_live_score_recheck=False,
+        **_FADE_ON,
     )
     alert = {
         "symbol": "NIFTY",
@@ -124,6 +129,7 @@ def test_preflight_live_near_base_allows_shallow_fade_retest():
         auto_trading_enabled=True,
         paper_trading=False,
         execution_order_preflight_min_live_score_recheck=False,
+        **_FADE_ON,
     )
     alert = {
         "symbol": "SENSEX",
@@ -157,7 +163,7 @@ def test_preflight_live_near_base_allows_shallow_fade_retest():
 
 
 def test_preflight_blocks_bearish_premium_in_drawdown():
-    settings = Settings()
+    settings = Settings(**_FADE_ON)
     cand = _candidate()
     prem = PremiumChart(
         lastPremium=100.0,

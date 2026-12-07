@@ -11,7 +11,13 @@ from app.models.schemas import Breadth, ChartAnalysis, MarketPhase, Side, SpotCh
 
 
 def _settings() -> Settings:
-    return Settings()
+    # Elevated-pad / mid-pad-at-extreme blocks are off by default since Dec 7 2026.
+    return Settings(
+        fast_bullish_local_base_elevated_pad_block_enabled=True,
+        fast_bullish_local_base_block_mid_pad_at_session_extreme=True,
+        pre_entry_block_call_mid_pad_at_session_high=True,
+        pre_entry_block_put_mid_pad_at_session_low=True,
+    )
 
 
 def _snap_call_at_high() -> SymbolSnapshot:
