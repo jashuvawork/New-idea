@@ -806,7 +806,10 @@ class UpstoxClient:
 
         encoded_key = quote(instrument_key, safe="")
         to_date = datetime.now(IST).strftime("%Y-%m-%d")
-        from_date = (datetime.now(IST) - timedelta(days=2)).strftime("%Y-%m-%d")
+        # Calendar lookback must reach the previous *trading* session: 2 days on a
+        # Monday is Saturday → no history, so 5m RSI/MACD read 0/50 until ~12:10.
+        lookback = max(1, int(getattr(self.settings, "upstox_historical_lookback_days", 6) or 6))
+        from_date = (datetime.now(IST) - timedelta(days=lookback)).strftime("%Y-%m-%d")
         data = await self._get(
             f"/historical-candle/{encoded_key}/{interval}/{to_date}/{from_date}",
         )

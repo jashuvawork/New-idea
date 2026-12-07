@@ -18,6 +18,12 @@ services:
     depends_on:
       - redis
     restart: unless-stopped
+    # Cap container logs (default json-file is unbounded and can fill the root disk).
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     # Probe only — do NOT kill PID 1 here. Docker still runs the test during
     # start_period; a kill-on-fail healthcheck caused a restart storm (Jul20).
     # Hung-loop recovery: in-process event_loop_watchdog (os._exit → restart)

@@ -16,6 +16,7 @@ from app.engines.open_index_lane import open_index_lane_summary
 from app.engines.open_setup_guards import open_setup_guard_summary
 from app.engines.live_paper_parity import live_paper_parity_status
 from app.engines.open_setup_policy import open_setup_policy_status
+from app.engines.open_trade_exit_health import exit_health_summary
 from app.engines.new_session_base import session_base_guard_summary
 from app.engines.structural_guard_settings import structural_guard_summary
 from app.services import trade_store
@@ -31,6 +32,16 @@ from app.services.upstox_ws import ws_status
 from app.routers.market import latency_stats
 
 router = APIRouter(tags=["health"])
+
+
+def _open_trade_exit_health(settings) -> dict:
+    """Open trades whose exits have not been evaluated recently (read-only)."""
+    try:
+        from app.engines.auto_trader import get_state
+
+        return exit_health_summary(get_state().openPaperTrades, settings)
+    except Exception as exc:  # status must never fail on this block
+        return {"error": str(exc)[:200]}
 
 
 @router.get("/health")
@@ -118,6 +129,7 @@ async def deployment_status():
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
             "livePaperParity": live_paper_parity_status(settings),
+            "openTradeExitHealth": _open_trade_exit_health(settings),
             "aggressiveMinExplosionScore": settings.aggressive_min_explosion_score,
             "explosionConfirmedMinScore": settings.explosion_confirmed_min_score,
             "explosionTargetStandard": settings.explosion_target_standard,

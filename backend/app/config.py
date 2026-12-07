@@ -93,6 +93,11 @@ class Settings(BaseSettings):
     planned_stop_price_exit_symbols_csv: str = "*"  # "*" = all symbols, or e.g. "NIFTY,SENSEX"
     planned_stop_price_exit_breach_ratio: float = 1.0
     planned_stop_price_exit_min_hold_seconds: float = 10.0
+    # Exit loop health (Nov26 25850 CE: stop crossed 13:53, hand-closed 14:16). When no
+    # premium resolves from the 1s tick / heatmap, fall back to the contract's own tick
+    # up to this age so stops keep being checked; log + HUD when un-evaluated this long.
+    open_trade_exit_fallback_ltp_max_age_seconds: float = 15.0
+    open_trade_exit_eval_gap_alert_seconds: float = 30.0
     # No new equity-index entries at/after this IST clock (a fill needs time to work
     # before the session-close force-flat above).
     live_session_entry_cutoff_enabled: bool = True
@@ -3368,6 +3373,9 @@ class Settings(BaseSettings):
     local_base_overrides_bearish_breadth: bool = True
     spot_chart_timeframe_minutes: int = 5
     spot_chart_1m_bars: int = 300  # 1m history for 5m resample + RSI/MACD warmup
+    # Calendar days of 1m history fetched before trimming to *_bars. Must cover a weekend
+    # plus holidays (Mon Dec 7: 2 days reached Saturday → MACD 0 / RSI 50 all morning).
+    upstox_historical_lookback_days: int = 6
     # Historical time-to-FTV advisory. V3 index candles train a time-of-day
     # breakout prior; live premium/orderflow must still confirm every entry.
     ftv_probability_enabled: bool = True

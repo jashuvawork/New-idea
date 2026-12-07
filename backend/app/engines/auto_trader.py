@@ -114,7 +114,13 @@ from app.engines.worst_day_itm_fade import (
     get_worst_day_itm_fade_profile,
 )
 from app.engines.session_timing import entries_allowed_now, entry_window_label, explosion_entries_allowed_now
+from app.engines.open_trade_exit_health import (
+    clear_exit_eval_gap,
+    note_exit_eval_gap,
+    note_exit_order_pending,
+)
 from app.engines.snapshot_fast import resolve_trade_premium
+from app.services.tick_store import get_ltp
 from app.services import trade_store
 from app.services.order_executor import (
     find_existing_exit_order,
@@ -3835,6 +3841,7 @@ async def _process_open_trades(
         lot_mult = lot_multiplier(trade.symbol)
         snap = snapshots.get(trade.symbol)
         if not snap or not snap.dataAvailable:
+            note_exit_eval_gap(trade, "no_snapshot", settings)
             continue
 
         broker_ctx = dict(trade.entryContext or {})
@@ -3858,7 +3865,17 @@ async def _process_open_trades(
         raw_ltp = resolve_trade_premium(
             snap, trade.strike, trade.side, broker_ctx.get("instrumentKey"),
         )
+        if raw_ltp is None and broker_ctx.get("instrumentKey"):
+            # Contract left the heatmap window and its 1s tick is older than 1s:
+            # a slightly older real tick still lets the planned stop fire.
+            raw_ltp = get_ltp(
+                str(broker_ctx["instrumentKey"]),
+                max_age_seconds=float(
+                    getattr(settings, "open_trade_exit_fallback_ltp_max_age_seconds", 15.0)
+                ),
+            )
         if raw_ltp is None:
+            note_exit_eval_gap(trade, "no_premium", settings)
             continue
 
         current = _mark_open_trade_ltp(
@@ -3868,9 +3885,11 @@ async def _process_open_trades(
             instrument_key=broker_ctx.get("instrumentKey"),
         )
         if current is None:
+            note_exit_eval_gap(trade, "mark_rejected", settings)
             continue
 
         trade.currentPremium = current
+        clear_exit_eval_gap(trade)
         broker_ctx = dict(trade.entryContext or {})
         eval_premium = exit_premium_for_trade(trade, current)
         if should_simulate_slippage(trade):
@@ -3930,6 +3949,8 @@ async def _process_open_trades(
                 broker_ctx["brokerExitFillPremium"] = eval_premium
                 trade.entryContext = broker_ctx
             else:
+                note_exit_order_pending(broker_ctx, trade, settings)
+                trade.entryContext = broker_ctx
                 continue
         from app.engines.session_close_guard import live_session_close_force_exit
 
