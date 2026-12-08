@@ -31,9 +31,13 @@ _OPTION_SYMBOL_RE = re.compile(
     rf"^(?P<symbol>{_SYM_ALT})\s*(?P<strike>\d+(?:\.\d+)?)\s*(?P<side>CE|PE)$",
     re.IGNORECASE,
 )
-# Upstox compact: NIFTY2690124050PE → NIFTY + 5-digit expiry token + 5-digit strike.
+# Upstox compact: NIFTY2690124050PE → NIFTY + expiry token + strike.
+# Weekly expiry token is YY + month code + DD, where Oct/Nov/Dec use O/N/D
+# (Dec 08: SENSEX26D1084700CE was unparseable, so the leg was never adopted).
+# Monthly expiry token is YY + MON (NIFTY26DEC26000CE).
 _OPTION_UPSTOX_COMPACT_RE = re.compile(
-    rf"^(?P<symbol>{_SYM_ALT})(?P<expiry>\d{{5}})(?P<strike>\d{{5}})(?P<side>CE|PE)$",
+    rf"^(?P<symbol>{_SYM_ALT})(?P<expiry>\d{{2}}(?:[1-9OND]\d{{2}}|[A-Z]{{3}}))"
+    rf"(?P<strike>\d{{4,6}})(?P<side>CE|PE)$",
     re.IGNORECASE,
 )
 # Legacy compact without expiry token (heatmap-style keys only).
@@ -627,7 +631,17 @@ async def adopt_untracked_broker_legs(
             )
             continue
         symbol, strike, side = parsed
-        avg = float(row.get("average_price") or row.get("averagePrice") or 0)
+        from app.services.order_executor import (
+            broker_buy_average_from_orders,
+            broker_position_average_price,
+        )
+
+        avg = broker_position_average_price(row)
+        if avg <= 0:
+            try:
+                avg = await broker_buy_average_from_orders(client, instrument_key)
+            except Exception:
+                avg = 0.0
         if avg <= 0:
             logger.warning(
                 "Skip broker adoption — zero average price for %s (%s)",
@@ -659,6 +673,8 @@ async def adopt_untracked_broker_legs(
                 "instrumentKey": instrument_key,
                 "executionMode": "LIVE",
                 "brokerAdopted": True,
+                # Broker-reported buy price: a real fill, so exits are not skipped as phantom.
+                "brokerEntryFillPremium": round(avg, 2),
                 "brokerQuantity": qty,
                 "lotSize": lot_size,
                 "chopLiveGuard": chop_flag,
