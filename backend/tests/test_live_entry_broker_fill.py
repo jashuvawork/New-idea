@@ -1,4 +1,4 @@
-"""#1006 broker-fill integrity (kept in the Nov 23 rollback); index-leg block is not included."""
+"""Live entry fill handling after removing #1006 (Dec 08): track every placed order the broker holds."""
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -28,8 +28,10 @@ def _trade(side: Side, **ctx) -> PaperTrade:
 
 
 @pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
-def test_live_row_without_broker_fill_is_phantom(side):
-    assert is_phantom_session_trade(_trade(side)) is True
+def test_live_row_without_broker_fill_is_not_phantom(side):
+    """#1006 removed (Dec 08): a live trade whose fill price is not recorded yet is real —
+    it must keep its stops and profit exits, not be dropped as a phantom."""
+    assert is_phantom_session_trade(_trade(side)) is False
 
 
 @pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
@@ -37,8 +39,20 @@ def test_live_row_with_broker_fill_is_real(side):
     assert is_phantom_session_trade(_trade(side, brokerEntryFillPremium=201.5)) is False
 
 
-def test_broker_fill_required_by_default():
-    assert Settings().live_entry_require_broker_fill_enabled is True
+def test_1006_fill_gate_removed():
+    assert not hasattr(Settings(), "live_entry_require_broker_fill_enabled")
+
+
+@pytest.mark.parametrize("outcome,opens,reason", [
+    ("filled", True, "filled"),
+    ("unknown", True, "fill_pending"),          # still open at the broker → track it (Nov 23)
+    ("rejected", False, "live_entry_broker_rejected"),       # broker said no → no trade
+    ("unfilled", False, "live_entry_broker_unfilled_cancelled"),  # cancelled, nothing held
+])
+def test_entry_settle_decision(outcome, opens, reason):
+    from app.services.order_executor import entry_settle_decision
+
+    assert entry_settle_decision(outcome) == (opens, reason)
 
 
 def test_post_nov23_entry_blocks_not_in_book():

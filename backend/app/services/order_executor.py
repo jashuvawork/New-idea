@@ -76,6 +76,23 @@ def _settled(outcome: str, fill: dict[str, Any], **extra: Any) -> dict[str, Any]
     }
 
 
+def entry_settle_decision(outcome: str) -> tuple[bool, str]:
+    """Open the strategy trade or not, from a settle_entry_fill outcome.
+
+    Nov 23 behaviour (before #1006): a placed order is always tracked; the open-trade
+    loop fills in the broker price once the order completes. The only cases with no
+    trade are the ones where the broker holds nothing: rejected, or cancelled unfilled.
+    """
+    if outcome == "filled":
+        return True, "filled"
+    if outcome == "rejected":
+        return False, "live_entry_broker_rejected"
+    if outcome == "unfilled":
+        return False, "live_entry_broker_unfilled_cancelled"
+    # unknown: still open at the broker after the cancel — it may fill, so track it.
+    return True, "fill_pending"
+
+
 async def settle_entry_fill(
     client: UpstoxClient,
     order_id: str,

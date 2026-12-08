@@ -123,7 +123,6 @@ def test_wait_is_bounded():
     ("live_entry_fill_wait_seconds", 4.0),
     ("live_entry_fill_poll_seconds", 0.5),
     ("live_entry_cancel_unfilled_enabled", True),
-    ("live_entry_require_broker_fill_enabled", True),
 ])
 def test_defaults(field, value):
     assert getattr(Settings(), field) == value

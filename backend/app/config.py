@@ -121,8 +121,6 @@ class Settings(BaseSettings):
     chop_second_tier_stop_breach_ratio: float = 0.85
     chop_second_tier_min_hold_before_loss_seconds: int = 120
     live_broker_reconciliation_enabled: bool = True
-    # Live open only after broker average price is known (no ghost strategy rows). #1006
-    live_entry_require_broker_fill_enabled: bool = True
     # Dec 08: a MARKET buy read as "fill incomplete" on the first order-book check
     # filled a moment later and sat untracked (no stop, no 15:15 close). Keep checking
     # for live_entry_fill_wait_seconds; if still unfilled, cancel at the broker and
