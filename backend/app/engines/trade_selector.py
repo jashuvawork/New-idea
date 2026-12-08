@@ -416,15 +416,6 @@ def _explosion_candidates(
             pad_lane_waive = symmetric_structural_near_miss_waive(
                 alert if isinstance(alert, dict) else None,
             )
-        if not pad_lane_waive:
-            from app.engines.new_session_base import new_session_base_near_miss_waive
-
-            pad_lane_waive = new_session_base_near_miss_waive(
-                alert if isinstance(alert, dict) else None,
-                settings=settings,
-            )
-            if pad_lane_waive and isinstance(alert, dict):
-                alert["newSessionBaseNearMissWaive"] = True
         side_u = str(alert.get("side") or "").upper()
         if not pad_lane_waive and side_u == "CALL":
             from app.engines.pe_win_ce_mirror import pe_win_ce_mirror_near_miss_waive
@@ -1153,7 +1144,6 @@ def _explosion_candidates(
             event, ict=ict, top_must_take=must_take,
             squeeze_early_base=squeeze_early_base_active(event, snap),
             bullish_local_base=bool(bullish_base.get("active")),
-            alert=alert if isinstance(alert, dict) else None,
         )
         if window_blocked and not first_lift_ready:
             _log_candidate_skip("entry_window_blocked")
@@ -1225,26 +1215,6 @@ def _explosion_candidates(
         if pp_blocked:
             _log_candidate_skip(_pp_reason or "post_peak_chase")
             continue
-        from app.engines.explosion_entry_guards import explosion_session_rip_fall_entry_blocked
-
-        mom5 = None
-        if isinstance(alert, dict):
-            try:
-                mom5 = float(
-                    alert.get("premiumMomentum5Pct")
-                    or alert.get("momentum5Pct")
-                    or 0
-                )
-            except (TypeError, ValueError):
-                mom5 = None
-        rip_fall, rf_reason, _ = explosion_session_rip_fall_entry_blocked(
-            event,
-            snap=snap,
-            momentum5_pct=mom5,
-        )
-        if rip_fall:
-            _log_candidate_skip(rf_reason or "session_rip_fall")
-            continue
         from app.engines.rally_capture import infer_alert_causal_grade
 
         _alert_dict = alert if isinstance(alert, dict) else None
@@ -1278,28 +1248,22 @@ def _explosion_candidates(
         trap_block, _trap_reason, trap_meta = detect_fake_explosion_trap(
             cand_probe, snap, state=state, ict=ict,
         )
-        from app.engines.explosion_entry_guards import fake_trap_entry_rejected
-
-        if trap_block or trap_meta.get("action") == "block":
-            trap_action = str(trap_meta.get("action") or "")
-            if trap_action == "block":
-                building_ok = first_lift_ready
-            else:
-                building_ok = first_lift_ready or building_rip_bypasses_fake_trap(
-                    alert=alert if isinstance(alert, dict) else None,
-                    readiness_reason=first_lift_readiness_reason,
-                )
-            reject, _reject_reason = fake_trap_entry_rejected(
-                trap_meta,
-                settings=settings,
+        if (
+            (trap_block or trap_meta.get("action") == "block")
+            and not first_lift_ready
+            and not building_rip_bypasses_fake_trap(
+                alert=alert if isinstance(alert, dict) else None,
+                readiness_reason=first_lift_readiness_reason,
+            )
+            and not top_must_take_bypasses_fake_trap(
                 must_take=must_take,
+                alert=alert if isinstance(alert, dict) else None,
                 candidate=cand_probe,
                 snap=snap,
-                building_rip_ready=building_ok,
             )
-            if reject:
-                _log_candidate_skip(_reject_reason or _trap_reason or "fake_explosion_trap")
-                continue
+        ):
+            _log_candidate_skip(_trap_reason or "fake_explosion_trap")
+            continue
         # Displacement-only without flat base / FVG / real rip — skip (Jul20 noise).
         # Raised floor to early-window min (28%) so ~22% displacement spikes stay out.
         if (
@@ -2274,53 +2238,36 @@ def find_best_entry(
                     getattr(c.explosion_event, "velocity_3s", 0) or 0
                 ),
             )
-            if exhausted:
-                _record_selector_gate_rejection(c, "exhausted_ftv_requires_new_base_reacceleration")
-                continue
-            from app.engines.session_mode_feedback import side_post_close_wait_base_blocked
+            if not exhausted:
+                from app.engines.session_mode_feedback import (
+                    session_peak_late_reentry_blocked,
+                )
 
-            alert_d = c.alert if isinstance(getattr(c, "alert", None), dict) else {}
-            wait_base, wait_reason, _ = side_post_close_wait_base_blocked(
-                state,
-                symbol=c.symbol,
-                side=c.side,
-                strike=float(c.strike or 0),
-                premium=float(c.premium or 0),
-                velocity_3s=float(getattr(c.explosion_event, "velocity_3s", 0) or 0),
-                alert=alert_d,
-            )
-            if wait_base:
-                _record_selector_gate_rejection(c, wait_reason or "side_post_close_wait_for_base")
-                continue
-            from app.engines.session_mode_feedback import (
-                session_peak_late_reentry_blocked,
-            )
-
-            alert_d = c.alert if isinstance(getattr(c, "alert", None), dict) else {}
-            late_peak, late_reason = session_peak_late_reentry_blocked(
-                symbol=c.symbol,
-                side=c.side,
-                strike=float(c.strike or 0),
-                premium=float(c.premium or 0),
-                velocity_3s=float(
-                    getattr(c.explosion_event, "velocity_3s", 0) or 0
-                ),
-                alert=alert_d,
-                state=state,
-                snap=c.snap,
-            )
-            if late_peak:
-                late_block_reason = late_reason or "late_reentry_near_session_peak"
-                c.pretrade_meta = {
-                    **(c.pretrade_meta or {}),
-                    "lateReentryBlocked": True,
-                    "causalRanking": {
-                        "grade": "REJECT",
-                        "reasons": [late_block_reason],
-                    },
-                }
-                _record_selector_gate_rejection(c, late_block_reason)
-                continue
+                alert_d = c.alert if isinstance(getattr(c, "alert", None), dict) else {}
+                late_peak, late_reason = session_peak_late_reentry_blocked(
+                    symbol=c.symbol,
+                    side=c.side,
+                    strike=float(c.strike or 0),
+                    premium=float(c.premium or 0),
+                    velocity_3s=float(
+                        getattr(c.explosion_event, "velocity_3s", 0) or 0
+                    ),
+                    alert=alert_d,
+                    state=state,
+                    snap=c.snap,
+                )
+                if late_peak:
+                    late_block_reason = late_reason or "late_reentry_near_session_peak"
+                    c.pretrade_meta = {
+                        **(c.pretrade_meta or {}),
+                        "lateReentryBlocked": True,
+                        "causalRanking": {
+                            "grade": "REJECT",
+                            "reasons": [late_block_reason],
+                        },
+                    }
+                    _record_selector_gate_rejection(c, late_block_reason)
+                    continue
         from app.engines.trade_ranking import (
             ftv_authorization_policy,
             ftv_policy_settings,
@@ -2721,31 +2668,14 @@ def find_best_entry(
             from app.engines.capital_allocator import expiry_index_priority_suppressed
 
             if not expiry_index_priority_suppressed(settings):
-                from app.engines.bad_day_routing import (
-                    expiry_index_priority_suspended,
-                    expiry_proximity_ranks,
-                )
+                from app.engines.bad_day_routing import expiry_proximity_ranks
 
                 nearest, nxt = expiry_proximity_ranks(snapshots)
                 sym_u = c.symbol.upper()
                 if sym_u in nearest:
-                    pun, _pun_reasons = expiry_index_priority_suspended(
-                        sym_u, state, snapshots,
+                    bonus += float(
+                        getattr(settings, "expiry_day_sort_priority_bonus", 30.0) or 30.0
                     )
-                    if pun:
-                        bonus -= float(
-                            getattr(
-                                settings,
-                                "expiry_priority_suspend_sort_penalty",
-                                45.0,
-                            )
-                            or 45.0
-                        )
-                    else:
-                        bonus += float(
-                            getattr(settings, "expiry_day_sort_priority_bonus", 30.0)
-                            or 30.0
-                        )
                 elif sym_u in nxt:
                     bonus += float(
                         getattr(settings, "expiry_day_same_week_next_sort_bonus", 15.0) or 15.0
@@ -2962,10 +2892,6 @@ def diagnose_missed_entries(
                     readiness_reason=readiness_reason,
                 )
             if not pad_lane_waive:
-                from app.engines.new_session_base import new_session_base_near_miss_waive
-
-                pad_lane_waive = new_session_base_near_miss_waive(alert, settings=settings)
-            if not pad_lane_waive:
                 from app.engines.nifty_expiry_flip_capture import nifty_expiry_flip_near_miss_waive
 
                 pad_lane_waive = nifty_expiry_flip_near_miss_waive(
@@ -3179,8 +3105,6 @@ def diagnose_missed_entries(
             if snap.tradeQualityScore < 25 and score < settings.aggressive_min_explosion_score + 10:
                 blockers.append("symbol_tqs_low")
             if blockers:
-                from app.engines.new_session_base import session_base_observability_bundle
-
                 side_raw = str(alert.get("side") or "").upper()
                 strike_v = float(alert.get("strike") or 0)
                 notes.append({
@@ -3193,8 +3117,6 @@ def diagnose_missed_entries(
                     "premium": prem,
                     "score": score,
                     "tier": alert.get("tier"),
-                    "firstLiftReadinessReason": readiness_reason,
-                    "sessionBase": session_base_observability_bundle(alert=alert),
                 })
 
         for suggestion in snap.suggestedTrades or []:

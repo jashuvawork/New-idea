@@ -1207,36 +1207,12 @@ def mid_rip_false_early_pad(
     return 0 < pad <= max(early_hi, launch_hi) + 1e-6
 
 
-def _armed_base_participation_ok(
-    symbol: str,
-    side: Side | str,
-    *,
-    snap: Any = None,
-    state: Any = None,
-    settings: Any = None,
-) -> tuple[bool, dict[str, Any]]:
-    if snap is None:
-        return True, {}
-    from app.engines.new_session_base import index_participation_allows_base_side
-
-    allowed, reason, idx_meta = index_participation_allows_base_side(
-        symbol, side, snap, state, settings=settings, scope="ict",
-    )
-    if allowed:
-        return True, idx_meta
-    out = dict(idx_meta)
-    out["indexBaseFormationBlocked"] = reason
-    return False, out
-
-
 def armed_base_anchor(
     symbol: str,
     strike: float,
     side: Side | str,
     premium: float = 0.0,
     *,
-    snap: Any = None,
-    state: Any = None,
     settings: Any = None,
 ) -> dict[str, Any]:
     """Return/update the causal sticky launch base for one contract and session.
@@ -1357,40 +1333,6 @@ def armed_base_anchor(
         current = None
         mid_rip_rejected = True
 
-    if (
-        current is None
-        and candidate is None
-        and live > 0
-        and bool(getattr(settings, "new_session_base_identify_enabled", False))
-    ):
-        from app.engines.new_session_base import new_session_base_identify
-
-        stale_ref = float(current.premium if current else 0)
-        ok, kind, nb_meta = new_session_base_identify(
-            symbol,
-            float(strike),
-            side_v,
-            live,
-            velocity_3s=0.0,
-            stale_ict_base=stale_ref,
-            snap=snap,
-            state=state,
-            settings=settings,
-        )
-        if ok and kind == "post_rip_pullback":
-            eff = float(nb_meta.get("effectiveBasePremium") or 0)
-            if eff > 0:
-                candidate = ArmedBaseAnchor(
-                    premium=eff,
-                    armed_at=now,
-                    expires_at=now + timedelta(seconds=horizon),
-                    first_sample_at=now - timedelta(seconds=max(min_span, 30.0)),
-                    last_support_at=now - timedelta(seconds=exclude + 1.0),
-                    sample_count=max(min_samples, 6),
-                    span_seconds=max(min_span, 30.0),
-                    range_pct=0.0,
-                )
-
     # V-bottom session/day trough: arm while still near the low so elite/armed
     # launch can fire off ~125 instead of waiting for a tight poll coil (or a
     # later mid-rip pause).
@@ -1425,15 +1367,6 @@ def armed_base_anchor(
                 range_pct=0.0,
             )
 
-    participation_meta: dict[str, Any] = {}
-
-    if current is None and candidate is not None:
-        ok_part, part_meta = _armed_base_participation_ok(
-            symbol, side_v, snap=snap, state=state, settings=settings,
-        )
-        participation_meta.update(part_meta)
-        if not ok_part:
-            candidate = None
     if current is None and candidate is not None:
         # Prefer the deeper session trough over a higher poll coil while still
         # near the V-base (chart 125 vs a noisy 126–128 coil).
@@ -1512,22 +1445,9 @@ def armed_base_anchor(
             _armed_base_anchors[key] = current
 
     if current is None and not rows and not mid_rip_rejected:
-        out = {"armed": False}
-        if participation_meta:
-            out.update(participation_meta)
-        return out
-
-    if current is not None:
-        ok_part, part_meta = _armed_base_participation_ok(
-            symbol, side_v, snap=snap, state=state, settings=settings,
-        )
-        participation_meta.update(part_meta)
-        if not ok_part:
-            current = None
+        return {"armed": False}
 
     out = current.to_dict(premium) if current is not None else {"armed": False}
-    if participation_meta:
-        out.update(participation_meta)
     if sess_low > 0:
         out["sessionLow"] = round(sess_low, 2)
     if mid_rip_rejected:
@@ -2442,8 +2362,6 @@ def scan_chain_explosions(
     atm: float,
     *,
     expiry_day: bool = False,
-    snap: Any = None,
-    state: Any = None,
 ) -> list[ExplosionEvent]:
     """
     Scan full chain for premium explosions.
@@ -2863,7 +2781,6 @@ def scan_chain_explosions(
                             volume=float(effective_volume or 0),
                             tier=tier,
                             reason=" ".join(reason_parts_open),
-                            snap=snap,
                         )
                         keep_first_lift = ict_probe.first_lift
                         keep_armed_base = ict_probe.base_armed
@@ -2923,20 +2840,6 @@ def scan_chain_explosions(
                                 getattr(settings, "momentum_rally_armed_coil_max_premium", 45.0)
                                 or 45.0
                             )
-                            if str(symbol or "").upper() == "SENSEX":
-                                prem_hi = float(
-                                    getattr(
-                                        settings,
-                                        "momentum_rally_armed_coil_max_premium_sensex",
-                                        0.0,
-                                    )
-                                    or 0.0
-                                )
-                                if prem_hi <= 0:
-                                    prem_hi = float(
-                                        getattr(settings, "sensex_max_option_premium_inr", 650.0)
-                                        or prem_hi
-                                    )
                             min_samples = int(
                                 getattr(settings, "momentum_rally_armed_coil_min_samples", 4)
                                 or 4
@@ -3114,12 +3017,7 @@ def scan_snapshot_explosions(
             },
         })
     return scan_chain_explosions(
-        snap.symbol,
-        chain,
-        float(snap.spot),
-        atm,
-        expiry_day=expiry_day,
-        snap=snap,
+        snap.symbol, chain, float(snap.spot), atm, expiry_day=expiry_day,
     )
 
 
@@ -3568,28 +3466,4 @@ def event_to_dict(e: ExplosionEvent, snap: Optional[Any] = None) -> dict[str, An
     from app.engines.live_entry_score import stamp_alert_live_entry_scores
 
     alert_out = stamp_alert_live_entry_scores(alert_out)
-    if bool(getattr(_settings, "new_session_base_identify_enabled", False)):
-        from app.engines.new_session_base import stamp_new_session_base_fields
-
-        alert_out = stamp_new_session_base_fields(
-            alert_out,
-            symbol=e.symbol,
-            strike=float(e.strike),
-            side=e.side,
-            premium=float(e.premium),
-            velocity_3s=float(e.velocity_3s or 0),
-            snap=snap,
-            settings=_settings,
-        )
-    if alert_out.get("newSessionBase") and float(
-        alert_out.get("effectiveBasePremium") or 0
-    ) > 0:
-        # Chase gates use localBaseBasePremium / ictBaseRelativeMovePct off the true pad.
-        eff = float(alert_out["effectiveBasePremium"])
-        if eff > 0 and float(e.premium or 0) > eff:
-            alert_out["localBaseMovePct"] = round(
-                (float(e.premium) - eff) / eff * 100.0,
-                1,
-            )
-            alert_out["ictBaseRelativeMovePct"] = alert_out["localBaseMovePct"]
     return alert_out

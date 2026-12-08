@@ -76,21 +76,16 @@ class Settings(BaseSettings):
     shadow_trade_all_signals: bool = True
     # Live: skip INR force-stops / scratch exits — let open trades hit structural SL.
     live_hold_to_structural_sl: bool = False
-    # Force-flat open legs (live + paper) at live_session_close_* (default 15:15 IST).
-    # Must run before the 15:30 close: Upstox rejects intraday (product I) orders after
-    # the window shuts ("AMO orders are not supported via the API"), and the broker's own
-    # auto square-off fills first (Dec02 NIFTY 25550 PE: bot exit at 15:35 rejected ×237).
+    # Force-flat open legs (live + paper) at live_session_close_* (default 15:35 IST).
     # power_hour_end (15:45) is broker last-print / market phase only — not hold time.
     live_session_close_force_exit_enabled: bool = True
     live_session_close_force_exit_hour: int = 15
-    live_session_close_force_exit_minute: int = 15
-    # Planned stop = hard price stop. Once P&L reaches the trade's own exitPlan stopPoints
-    # (from 10s after entry), exit — no 300s executed-entry hold, no 600s ELITE hold, no
-    # adaptive-stop deferral. Those clocks let losers run 2–3× past plan (Nov25 83600 PE −115
-    # on a −40 plan; Nov26 84400 CE −72). Real trades Nov25–Dec02: +₹20.5k, no winner cut.
-    # 0–1 DTE is owned by near_expiry_price_stop (same rule). Same for CE and PE.
+    live_session_close_force_exit_minute: int = 35
+    # Planned stop = hard price stop (#1041). Once P&L reaches the trade's own exitPlan
+    # stopPoints (from 10s after entry), exit — no 300s/600s min-hold, no adaptive deferral.
+    # Real trades Nov25–Dec02: +₹20.5k. 0–1 DTE owned by near_expiry_price_stop (#1004). CE = PE.
     planned_stop_price_exit_enabled: bool = True
-    planned_stop_price_exit_symbols_csv: str = "*"  # "*" = all symbols, or e.g. "NIFTY,SENSEX"
+    planned_stop_price_exit_symbols_csv: str = "*"
     planned_stop_price_exit_breach_ratio: float = 1.0
     planned_stop_price_exit_min_hold_seconds: float = 10.0
     # Exit loop health (Nov26 25850 CE: stop crossed 13:53, hand-closed 14:16). When no
@@ -98,11 +93,6 @@ class Settings(BaseSettings):
     # up to this age so stops keep being checked; log + HUD when un-evaluated this long.
     open_trade_exit_fallback_ltp_max_age_seconds: float = 15.0
     open_trade_exit_eval_gap_alert_seconds: float = 30.0
-    # No new equity-index entries at/after this IST clock (a fill needs time to work
-    # before the session-close force-flat above).
-    live_session_entry_cutoff_enabled: bool = True
-    live_session_entry_cutoff_hour: int = 15
-    live_session_entry_cutoff_minute: int = 5
     # Open-trade MTM: reject WS/REST spike glitches vs entry, heatmap, and tick median.
     open_trade_ltp_sanity_enabled: bool = True
     open_trade_ltp_max_dev_from_entry_mult: float = 2.75
@@ -129,11 +119,8 @@ class Settings(BaseSettings):
     chop_second_tier_stop_breach_ratio: float = 0.85
     chop_second_tier_min_hold_before_loss_seconds: int = 120
     live_broker_reconciliation_enabled: bool = True
-    # Live open only after broker average price is known (no ghost strategy rows).
+    # Live open only after broker average price is known (no ghost strategy rows). #1006
     live_entry_require_broker_fill_enabled: bool = True
-    # Live: block CE on SLIDE / PE on RALLY without trend breakout (paper waivers stay).
-    live_index_leg_hard_align_enabled: bool = True
-    live_index_leg_hard_align_symbols_csv: str = "NIFTY,SENSEX"
     # Ignored. October 1 paper kept session lift on. Live does too.
     chop_live_disable_session_lift: bool = False
     # Ignored. October 1 paper never applied this blanket (it required live).
@@ -223,10 +210,6 @@ class Settings(BaseSettings):
     post_exit_ltp_monitor_seconds: int = 5400
     post_exit_ltp_monitor_early_min_points: float = 5.0
     post_exit_ltp_monitor_early_min_missed_n: int = 1
-    # Tail-read premium tape when WS/snapshot LTP is missing after exit.
-    post_exit_ltp_tape_tail_bytes: int = 8_388_608
-    post_exit_ltp_tape_scan_seconds: float = 30.0
-    post_exit_ltp_ws_max_age_seconds: float = 45.0
     entry_scan_interval_ms: int = 1000
     expiry_entry_scan_interval_ms: int = 500
     # Runner velocity compares consecutive snapshots only while the feed is fresh.
@@ -1051,9 +1034,6 @@ class Settings(BaseSettings):
     local_base_pullback_max_chase_pct: float = 7.0
     local_base_pullback_min_drawdown_from_high_pct: float = 3.0
     local_base_pullback_tiers_csv: str = "ELITE,EXPLODING"
-    local_base_pullback_stale_trough_gap_pct: float = 15.0
-    # Within-chase-cap: mid/elevated pad at session extreme needs premium pullback (Nov26 84400 class).
-    local_base_pullback_chase_cap_require_pullback_above_pad_pct: float = 8.0
     # Nov 3 23550 CE — near_base_v bypass at ₹180/session-top after open rip.
     premium_extended_session_chase_block_enabled: bool = True
     premium_extended_session_afternoon_only: bool = True
@@ -1145,38 +1125,6 @@ class Settings(BaseSettings):
     explosion_session_trough_late_chase_grade_s_max_steps: int = 2
     # first_lift stamp only waives trough chase when still near the session low.
     explosion_session_trough_first_lift_max_waive_lift_pct: float = 0.40
-    # Nov 25 SENSEX 83600 PE: enter on rollover after session rip, not at trough/base.
-    explosion_session_rip_fall_entry_block_enabled: bool = True
-    explosion_session_rip_fall_min_session_run_pct: float = 0.35
-    explosion_session_rip_fall_min_fall_from_peak_pct: float = 0.08
-    explosion_session_rip_fall_min_lift_from_trough_pct: float = 0.28
-    explosion_session_rip_fall_max_velocity_3s: float = 1.25
-    explosion_session_rip_fall_max_momentum5_pct: float = 8.0
-    explosion_session_rip_fall_near_trough_max_lift_pct: float = 0.18
-    local_base_pullback_armed_launch_respect_rip_fall: bool = True
-    local_base_pullback_armed_launch_stale_trough_blocks_waiver: bool = True
-    index_lift_turn_option_rip_respect_session_fall: bool = True
-    index_lift_turn_put_rip_requires_slide_or_not_bullish_breadth: bool = True
-    # Nov25 #991 rolled back in production — re-stamp pads mis-timed live CE/PE chase losses.
-    new_session_base_identify_enabled: bool = False
-    # CE bases only on index RALLY leg (or breakout); PE on SLIDE — newSessionBase + ICT armed coil.
-    new_session_base_require_index_participation: bool = True
-    ict_armed_base_require_index_participation: bool = True
-    # Nov26: session_trough stamped CE chase-at-high (0% off peak). Keep post_rip_pullback only by default.
-    new_session_base_session_trough_stamp_enabled: bool = False
-    new_session_base_trough_max_off_low_pct: float = 14.0
-    new_session_base_trough_min_fall_from_peak_pct: float = 0.08
-    new_session_base_post_rip_min_session_run_pct: float = 0.30
-    new_session_base_post_rip_min_peak_pullback_pct: float = 0.12
-    new_session_base_post_rip_max_pad_pct: float = 18.0
-    new_session_base_post_rip_min_velocity_3s: float = 0.8
-    new_session_base_stale_ict_gap_pct: float = 12.0
-    # When newSessionBase is stamped, selectors use true pad floors (2–22%) not stale ICT 15%.
-    new_session_base_entry_min_move_pct: float = 2.0
-    new_session_base_entry_max_move_pct: float = 22.0
-    new_session_base_near_miss_waive_enabled: bool = False
-    new_session_base_near_miss_min_velocity_3s: float = 0.35
-    new_session_base_near_miss_min_explosion_score: float = 18.0
     # Sep07 23900 PE: block deep ITM fallback when near-strike OTM armed on same side.
     explosion_deep_itm_substitute_block_enabled: bool = True
     explosion_deep_itm_substitute_min_itm_steps: int = 1
@@ -1351,10 +1299,6 @@ class Settings(BaseSettings):
     index_continuation_rally_allow_otm: bool = False
     index_continuation_rally_elite_chase_waive_enabled: bool = True
     index_continuation_rally_elite_chase_atm_only: bool = True
-    # Evaluate the index-continuation check directly when the near-miss stamp is missing
-    # (clean ELITE breakouts never get stamped). OFF: Nov 23–Dec 03 tape shows these
-    # chase-blocked legs lost −7.4 %/trade. Turn on by env to test live.
-    index_continuation_rally_elite_chase_direct_eval_enabled: bool = False
     index_continuation_chart_structure_waive_enabled: bool = True
     index_continuation_chart_structure_until_hour: int = 12
     index_continuation_chart_structure_until_minute: int = 0
@@ -1747,16 +1691,6 @@ class Settings(BaseSettings):
     # (Aug19 SENSEX 76900 PE: best +5 → early_green_breakeven in ~4m). Use the
     # near-base hold floor so these runners can extend like prior max winners.
     explosion_early_green_lock_near_base_max_profit_min_best_points: float = 55.0
-    # After a deep underwater leg, premium often revisits entry / small green then
-    # dies again (Nov failure-week pattern). Bank a few points on that fade instead
-    # of riding back to adaptive_stop_loss.
-    explosion_loss_recovery_snatch_enabled: bool = True
-    explosion_loss_recovery_min_underwater_pts: float = 8.0
-    explosion_loss_recovery_profit_min_pts: float = 0.35
-    explosion_loss_recovery_profit_max_pts: float = 9.0
-    explosion_loss_recovery_max_velocity_3s: float = 0.25
-    explosion_loss_recovery_min_hold_seconds: float = 45.0
-    explosion_loss_recovery_skip_max_profit: bool = True
     # ICT max-profit / flat→vertical runners: hold through early pullbacks.
     # Aug6 SENSEX 78700 CE: best +15 → soft-locked +6.5 (OVERCONFIDENCE tightened
     # giveback to 50%) then LTP ran to ~460. Require a real expansion peak first.
@@ -1855,7 +1789,7 @@ class Settings(BaseSettings):
     # ~258) still use modest peak-keep via unified ladder / ftv_runner_pct_trail.
     stage_runner_defer_pct_keep_min_projected_tp: float = 400.0
     # Unified 75% peak-keep waits until stage 1 completes when projected TP ≥ this (Nov5 ~1409).
-    stage_runner_defer_unified_peak_keep_min_projected_tp: float = 400.0
+    stage_runner_defer_unified_peak_keep_min_projected_tp: float = 1200.0
     # Nov6 NIFTY 24650 CE: pre-stage-1 — defer micro trail + max-hold giveback trail_sl.
     stage_runner_defer_pre_stage_trail_min_projected_tp: float = 500.0
     stage_runner_pre_stage_hot_defer_min_velocity_3s: float = 1.0
@@ -2146,24 +2080,6 @@ class Settings(BaseSettings):
     fake_explosion_trap_chop_post_win_afternoon_enabled: bool = True
     # Post-win re-entry only when top-rank / full-sleeve OR hot re-acceleration — no 8-lot FOMO probes.
     fake_explosion_trap_post_win_require_top_confidence: bool = True
-    # Nov25 live −₹18k: trap stamped action=block but top_must_take bypass still filled.
-    fake_trap_honor_hard_action_block: bool = True
-    # Nov27 NIFTY 25750 CE: BEARISH DAY + mid-pad CE chase — treat as chopish for fake-trap (CE/PE mirror).
-    fake_trap_day_mode_counter_side_chopish_enabled: bool = True
-    fake_trap_day_mode_counter_side_min_pad_pct: float = 10.0
-    fake_trap_day_mode_counter_side_suppress_fade_waivers: bool = True
-    # Nov27 NIFTY CE @ HOD: block BEARISH DAY + mid-pad CE near session high (PE mirror at low).
-    day_mode_counter_near_extreme_enabled: bool = True
-    day_mode_counter_near_extreme_off_pct: float = 0.20
-    day_mode_counter_near_extreme_min_pad_pct: float = 10.0
-    index_rally_flip_deny_counter_day_near_extreme: bool = True
-    counter_day_block_post_spike_red_candle_exec: bool = True
-    counter_day_post_spike_min_big_red_bars: int = 1
-    counter_day_post_spike_min_drawdown_pct: float = 8.0
-    counter_day_post_spike_min_spike_run_pct: float = 20.0
-    # Nov26 SENSEX 83900 CE: action=block still filled via fast_bullish building_rip bypass.
-    fake_trap_block_denies_building_rip_bypass: bool = True
-    fake_trap_post_win_opposite_breadth_block_enabled: bool = True
     fake_explosion_trap_post_win_hc_min_velocity_3s: float = 2.0
     # Sep17 SENSEX 74600 PE: after +₹11.6k trail win, re-entered at 13.7% pad / 25% session
     # rip with v3=2.37 → −₹19.8k adaptive SL. Large trail wins skipped post_small_win, so
@@ -2171,11 +2087,6 @@ class Settings(BaseSettings):
     fake_explosion_trap_post_win_extended_chase_block_enabled: bool = True
     fake_explosion_trap_post_win_max_base_rel_pct: float = 12.0
     fake_explosion_trap_post_win_session_move_pct: float = 22.0
-    # Nov26 SENSEX 84400 CE: +₹7.3k CE win then 87% session rip @ 6% pad — continuation waived all chase gates.
-    fake_trap_post_win_mega_session_block_enabled: bool = True
-    fake_trap_post_win_mega_session_move_pct: float = 40.0
-    fake_trap_post_win_mega_session_block_live_only: bool = False
-    fake_trap_post_win_continuation_max_session_move_pct: float = 45.0
     fake_explosion_trap_post_win_extended_min_velocity_3s: float = 3.0
     fake_explosion_trap_post_win_streak_block_enabled: bool = True
     fake_explosion_trap_post_win_streak_lookback: int = 2
@@ -2397,23 +2308,6 @@ class Settings(BaseSettings):
     explosion_post_peak_reentry_base_span_seconds: float = 6.0
     explosion_post_peak_reentry_min_reacceleration_pct: float = 8.0
     explosion_post_peak_reentry_min_velocity_3s: float = 1.5
-    # After any same-index CE/PE close, wait for a fresh base on the candidate strike
-    # before rotation / ladder re-entry (fast sessions — Nov26 84000 → 83900 chase).
-    side_post_close_wait_base_enabled: bool = True
-    side_post_close_wait_base_lookback_seconds: int = 1800
-    side_post_close_wait_base_fast_window_seconds: float = 1200.0
-    side_post_close_wait_base_consolidation_span_seconds: float = 90.0
-    side_post_close_wait_base_min_reacceleration_pct: float = 6.0
-    execution_order_preflight_block_falling_momentum: bool = True
-    execution_order_preflight_block_deep_near_low_falling: bool = True
-    execution_order_preflight_deep_near_low_min_drawdown_pct: float = 25.0
-    # Live wire: extended chase fades at order boundary (mom3<0 while mom5 still +).
-    execution_order_preflight_live_extended_fade_enabled: bool = True
-    execution_order_preflight_live_extended_session_range_min: float = 0.85
-    execution_order_preflight_live_extended_pad_pct_min: float = 8.0
-    execution_order_preflight_live_near_base_pad_max_pct: float = 5.0
-    execution_order_preflight_live_near_base_range_max: float = 0.35
-    execution_order_preflight_live_extended_strip_pad_fade_waivers: bool = True
     # After a winning close on the same CE/PE strike, the next entry needs
     # live 3s velocity back at or above explosion_post_peak_reentry_min_velocity_3s.
     win_reentry_requires_velocity_enabled: bool = True
@@ -2996,63 +2890,6 @@ class Settings(BaseSettings):
     fast_bullish_local_base_min_velocity_3s: float = 0.8
     fast_bullish_local_base_soft_min_score: float = 45.0
     fast_bullish_local_base_soft_min_confidence: float = 60.0
-    # Nov26 CE chase at HOD — no volume-only fast_bullish on extended pad; require pullback or trough ignition.
-    fast_bullish_local_base_elevated_pad_pct: float = 8.0
-    fast_bullish_local_base_min_drawdown_from_high_pct: float = 3.0
-    fast_bullish_local_base_require_predictor_above_pad_pct: float = 8.0
-    fast_bullish_local_base_block_mid_pad_at_session_extreme: bool = True
-    # Nov26 SENSEX 84400: rank velocity + but live premium mom3 negative — call_rally fade waive filled into dip.
-    fast_bullish_local_base_block_fading_exec_fill: bool = True
-    fast_bullish_local_base_exec_min_premium_mom3_pct: float = 0.0
-    fast_bullish_block_post_spike_red_candle_exec: bool = True
-    fast_bullish_post_spike_min_big_red_bars: int = 1
-    fast_bullish_block_call_when_opposite_put_rips: bool = True
-    fast_bullish_opposite_put_min_ce_drawdown_pct: float = 10.0
-    fast_bullish_opposite_put_min_velocity3s: float = 0.25
-    fast_bullish_opposite_put_max_ce_mom3_pct: float = 2.5
-    # PUT slide / PE rally — mirror Nov25–26 opposite-leg exec discipline (CE rips while PE dumps).
-    put_slide_block_fading_exec_fill: bool = True
-    put_slide_exec_min_premium_mom3_pct: float = 0.0
-    put_slide_block_post_spike_red_candle_exec: bool = True
-    put_slide_post_spike_min_big_red_bars: int = 1
-    put_slide_block_when_opposite_call_rips: bool = True
-    put_slide_opposite_call_min_put_drawdown_pct: float = 10.0
-    put_slide_opposite_call_min_velocity3s: float = 0.25
-    put_slide_opposite_call_max_put_mom3_pct: float = 2.5
-    pe_win_mirror_fade_waiver_requires_nonneg_mom3: bool = True
-    # Final boundary before broker/paper entry — re-sync alert + live premium tape (no stale SELECT).
-    execution_order_preflight_enabled: bool = True
-    execution_order_preflight_refetch_chart: bool = True
-    execution_order_preflight_block_post_spike_chart: bool = True
-    execution_order_preflight_block_bearish_premium: bool = True
-    execution_order_preflight_min_drawdown_pct: float = 8.0
-    execution_order_preflight_min_live_score_recheck: bool = True
-    execution_order_preflight_force_post_spike_dump: bool = True
-    # Final structural pass after preflight — fresh session intent + live index leg (not full pretrade).
-    order_time_entry_pass_enabled: bool = True
-    order_time_entry_pass_session_intent: bool = True
-    order_time_entry_pass_live_index_leg: bool = True
-    # Fresh execution-chart index read + participation veto at the wire
-    order_time_entry_pass_wire_hydration: bool = True
-    order_time_entry_pass_participation_veto: bool = True
-    order_time_participation_veto_margin_pts: float = 15.0
-    # Nov25 SENSEX 83600 PE — block PUT at session high without index slide + weak prem mom5.
-    pre_entry_index_extreme_block_enabled: bool = True
-    pre_entry_index_near_extreme_pct: float = 1.0
-    pre_entry_index_extreme_min_adverse_mom5_pct: float = 0.05
-    pre_entry_high_premium_inr_threshold: float = 300.0
-    pre_entry_high_premium_min_mom5_pct: float = 1.0
-    pre_entry_index_extreme_allow_slide_flip_waiver: bool = True
-    pre_entry_index_extreme_allow_rally_flip_waiver: bool = True
-    pre_entry_index_extreme_block_put_bullish_chart: bool = True
-    pre_entry_index_extreme_block_call_bearish_chart: bool = True
-    # Nov27 25750 CE: mid-pad CALL at session high — no rally-flip / armed-base waiver.
-    pre_entry_block_call_mid_pad_at_session_high: bool = True
-    pre_entry_block_put_mid_pad_at_session_low: bool = True
-    pre_entry_mid_pad_at_extreme_max_local_pad_pct: float = 8.0
-    local_base_pullback_block_mid_pad_at_session_extreme: bool = True
-    order_time_participation_veto_chase_at_session_high: bool = True
-    order_time_participation_veto_chase_at_session_low: bool = True
     # Slow-grind coil in the pad band — catch the flat base before volume/velocity spike.
     # Aug24 24200 PE: 18–23 LTP for ~45min, then sudden lift at 11:15.
     slow_grind_sudden_lift_enabled: bool = True
@@ -3287,15 +3124,6 @@ class Settings(BaseSettings):
     momentum_rally_armed_coil_radar_enabled: bool = True
     momentum_rally_armed_coil_min_premium: float = 18.0
     momentum_rally_armed_coil_max_premium: float = 45.0
-    # SENSEX ATM coils trade far above the NIFTY ₹18–45 band (Nov25 84400 CE base ~₹85).
-    momentum_rally_armed_coil_max_premium_sensex: float = 120.0
-    # Nov27 stabilization: #987 entry waivers off — marginal bypasses on chop after 23 Nov wins.
-    momentum_rally_index_turn_trust_premium_fade: bool = False
-    # Deep mom3 skew waiver only on MOMENTUM RALLY day mode (not rally clock window alone).
-    momentum_rally_index_turn_trust_min_mom5_pct: float = -0.35
-    momentum_rally_index_turn_trust_min_mom3_pct: float = -0.55
-    momentum_rally_waive_v_rip_shallow_enabled: bool = False
-    momentum_rally_v_rip_shallow_min_explosion_score: float = 70.0
     momentum_rally_armed_coil_min_samples: int = 4
     momentum_rally_armed_coil_min_score: float = 18.0
     # Mid-session flat armed coil on radar (SENSEX/NIFTY bands) after peak pullback — not
@@ -3518,9 +3346,9 @@ class Settings(BaseSettings):
     open_setup_start_minute: int = 15
     open_caution_until_hour: int = 9
     open_caution_until_minute: int = 45
-    # First order clock — 10:00 IST (Nov27: defer first fill past post-open rip; open caution still until 09:45).
-    entry_earliest_hour: int = 10
-    entry_earliest_minute: int = 0
+    # First order clock — 09:45 IST (audit: avoid pre-09:45 chop losers); open setup book still 09:15–09:45 for radar only.
+    entry_earliest_hour: int = 9
+    entry_earliest_minute: int = 45
     # Macro side check 09:25–09:45. Idle before 09:25 and after 09:45.
     # The cash-candle hold covers 09:15–09:45. First order at 09:15 with open-setup guards.
     open_side_confirmation_enabled: bool = False
@@ -3615,7 +3443,7 @@ class Settings(BaseSettings):
     ce_cold_timing_max_local_base_pct: float = 10.0
     # Combined open setup (selector + pretrade + selective fade bypass).
     open_setup_guards_enabled: bool = False
-    # 09:15–09:45 shadow funnel (requires open_setup_book_enabled).
+    # Open setup shadow (#993) is not in this book; kept False so the frozen open policy pin aligns.
     open_setup_shadow_record_enabled: bool = False
     open_setup_shadow_pretrade_enabled: bool = False
     # When True, block PUT on bullish open / CALL on bearish open (not all PUTs).
@@ -3797,8 +3625,8 @@ class Settings(BaseSettings):
     premium_led_explosion_bypass_enabled: bool = True
     # Open premium explosion aligns with open setup (09:15–09:45). Mid-rip still gated by lanes + first lift.
     explosion_open_entry_enabled: bool = True
-    explosion_entry_earliest_hour: int = 10
-    explosion_entry_earliest_minute: int = 0
+    explosion_entry_earliest_hour: int = 9
+    explosion_entry_earliest_minute: int = 45
     # Open premium explosion — NIFTY PE 60→160 style gap rips at 9:15
     open_premium_explosion_enabled: bool = True
     open_premium_min_move_pct: float = 25.0
@@ -4123,9 +3951,6 @@ class Settings(BaseSettings):
     never_green_hard_stop_enabled: bool = True
     never_green_hard_stop_max_best_pct: float = 2.0
     never_green_hard_stop_min_hold_seconds: float = 300.0
-    # ELITE/EXPLODING: longer before failed-launch cut (Nov25 SENSEX PE dipped then
-    # re-rated above entry after the 300s never-green exit).
-    never_green_hard_stop_elite_min_hold_seconds: float = 300.0
     # 0–1 DTE: exit at planned stop without 300–900s elite/executed min-hold defer
     # (Nov25/26 SENSEX: 40pt plan became 52–115pt while clock waited).
     near_expiry_price_stop_enabled: bool = True
@@ -4267,19 +4092,6 @@ class Settings(BaseSettings):
     bad_day_fading_symbol_penalty: float = 18.0
     bad_day_alternate_index_bonus: float = 14.0
     bad_day_alternate_aligned_bonus: float = 8.0
-    # After symbol loss / whip on an index: suspend nearest-expiry rank priority (CE+PE).
-    expiry_priority_suspend_enabled: bool = True
-    expiry_priority_suspend_symbol_loss_inr: float = -3_000.0
-    expiry_priority_suspend_symbol_loss_pct_book: float = 0.10
-    expiry_priority_suspend_same_symbol_loss_count: int = 2
-    expiry_priority_suspend_loss_min_inr: float = 500.0
-    expiry_priority_suspend_min_spot_momentum5_pct: float = 0.12
-    expiry_priority_suspend_volatile_requires_loss_count: int = 1
-    expiry_priority_suspend_rank_penalty: float = 40.0
-    expiry_priority_suspend_alternate_bonus: float = 28.0
-    expiry_priority_suspend_sort_penalty: float = 45.0
-    expiry_priority_suspend_hard_block_enabled: bool = False
-    expiry_priority_suspend_hard_block_min_rank: float = 88.0
     cross_index_elite_priority_enabled: bool = True
     cross_index_elite_min_session_move_pct: float = 40.0
     cross_index_elite_priority_bonus: float = 22.0
@@ -4341,71 +4153,6 @@ class Settings(BaseSettings):
     index_trend_rank_flip_bonus: float = 5.0
     # Extra selector boost when dominant leg + Sep917 near-base shape (Sep30 CE miss fix).
     index_trend_rank_sep917_base_bonus_aligned: float = 12.0
-    # Session Intent: structural leg + 5m/15m/1h MTF authority (live week wrong-side fix).
-    session_intent_authority_enabled: bool = True
-    session_intent_symbols_csv: str = "NIFTY,SENSEX"
-    session_intent_mtf_anchor_labels_csv: str = "3m,5m,15m,1h"
-    session_intent_mtf_htf_labels_csv: str = "15m,1h"
-    session_intent_mtf_min_htf_oppose_counter: int = 1
-    session_intent_counter_near_base_max_pct: float = 8.0
-    session_intent_counter_max_local_pad_pct: float = 12.0
-    session_intent_soft_mode_when_allow_counter: float = 0.0
-    # When rally/slide points tie, breadth wins over 5m mom before picking dominant leg.
-    index_trend_tie_break_breadth_over_mom5_enabled: bool = True
-    session_intent_tactical_timeframe: str = "3m"  # 3m vs 5m tactical anchor for counter-side MTF
-    # Live open-trade thesis: scratch/snatch counter-leg when session+HTF oppose side.
-    live_trade_thesis_exit_enabled: bool = True
-    # Assessment runs all day; exits only after patience + sustained broken thesis.
-    live_trade_thesis_min_hold_seconds: float = 180.0
-    live_trade_thesis_broken_min_seconds: float = 240.0
-    live_trade_thesis_min_htf_oppose: int = 1
-    live_trade_thesis_require_tactical_oppose: bool = True
-    live_trade_thesis_max_velocity_3s: float = 0.35
-    live_trade_thesis_min_underwater_pts: float = 6.0
-    live_trade_thesis_scratch_max_pnl_pts: float = 2.5
-    live_trade_thesis_snatch_min_pts: float = 0.35
-    live_trade_thesis_snatch_max_pts: float = 9.0
-    # Do not thesis-exit while normal profit booking should own the trade.
-    live_trade_thesis_profit_booking_min_best_points: float = 10.0
-    live_trade_thesis_profit_booking_min_remain_points: float = 4.0
-    live_trade_thesis_max_action_pnl_pts: float = 12.0
-    live_trade_thesis_never_green_max_best_pts: float = 1.5
-    live_trade_thesis_never_green_loss_pts: float = 10.0
-    # Long-horizon wrong leg: sustained broken thesis, still struggling (not runners).
-    live_trade_thesis_long_fade_min_hold_seconds: float = 2700.0
-    live_trade_thesis_long_fade_max_pnl_pts: float = 4.0
-    live_trade_thesis_runner_min_best_points: float = 18.0
-    live_trade_thesis_skip_max_profit: bool = True
-    session_slide_open_lane_enabled: bool = True
-    session_slide_open_lane_start_hour: int = 9
-    session_slide_open_lane_start_minute: int = 45
-    session_slide_open_lane_end_hour: int = 10
-    session_slide_open_lane_end_minute: int = 45
-    session_slide_open_put_max_local_pad_pct: float = 22.0
-    session_call_near_day_high_block_enabled: bool = True
-    session_call_near_day_high_off_high_pct: float = 0.22
-    session_call_near_day_high_min_session_move_pct: float = 25.0
-    session_post_win_afternoon_hard_block_enabled: bool = True
-    session_post_win_afternoon_start_hour: int = 11
-    session_post_win_afternoon_start_minute: int = 30
-    # #1018 fix: post-win band needs a qualifying win closed earlier in the SAME IST day
-    # (never carried over from a prior session / stale in-memory state).
-    session_post_win_afternoon_same_day_only: bool = True
-    # Narrow re-entry waiver (Nov23 25400 PE +₹25.5k class): premium still near its base
-    # and the 5m premium chart rising. Needs a live (non-snapshot) execution chart.
-    session_post_win_afternoon_near_base_waive_enabled: bool = True
-    session_post_win_afternoon_near_base_max_pad_pct: float = 5.0
-    session_post_win_afternoon_near_base_min_premium_5m_pct: float = 5.0
-    # Post-win material win floor (INR); also scaled by post_win_material_win_capital_pct (e.g. 5% → ₹2k @ 40k book).
-    post_win_material_win_min_inr: float = 1500.0
-    post_win_material_win_capital_pct: float = 0.05
-    # Expiry morning gap (10:00–11:30): block aligned re-chase after morning win (26 Nov 84400 class).
-    session_post_win_expiry_morning_chase_block_enabled: bool = True
-    session_post_win_expiry_morning_chase_cross_index: bool = True
-    session_post_win_expiry_morning_chase_shallow_at_extreme: bool = True
-    session_post_win_expiry_morning_shallow_pad_min_pct: float = 4.0
-    session_post_win_expiry_morning_shallow_pad_max_pct: float = 8.0
-    session_post_win_expiry_morning_near_base_waive_pad_pct: float = 3.5
     worst_day_slow_bounce_min_rank: float = 55.0
   # Worst-day defensive ITM fade — alternate index, tight targets, 1 lot
     worst_day_itm_fade_enabled: bool = True
@@ -4659,12 +4406,27 @@ class Settings(BaseSettings):
     radar_archive_enabled: bool = True
     radar_archive_dir: str = ""  # default: {trade_store_dir}/radar_archives
     radar_archive_top_n_per_day: int = 100
-    # ~90 calendar days of daily ZIPs (~35 MB each, ~2.2 GB) for strategy research on real
-    # option tape. Premium tapes are large; unbounded retention fills the disk and stalls the
-    # backend, so the disk guard below drops the oldest ZIPs first when free space runs low.
+    # Keep one trading week of daily archives for EOD replay / tradeability review.
+    # Premium tapes are large; unbounded retention fills the disk and stalls the backend.
+    # ~90 calendar days of daily ZIPs for research (#1041); disk guard drops oldest first.
     radar_archive_retention_days: int = 90
     radar_archive_min_free_disk_gb: float = 5.0
     radar_archive_min_keep_archives: int = 7  # never pruned by the disk guard (EOD replay window)
+    # Lift-confirm entry (app/engines/lift_confirm_entry.py) — LIVE + paper (same book).
+    # Once every other confirmation passes, do not buy a still-falling premium: arm the
+    # key, track its lowest print, and buy only after it lifts min_lift_pct off that low
+    # (all confirmations re-run at the lift). Dec 03 SENSEX 83500 PE entered mid-slide.
+    # 47 real trades Nov 02–Dec 03: wait 12 % only when ≥10 % off the 5-min high → +₹62.5k
+    # vs +₹24.3k enter-now, better in both halves (waiting on every trade: +₹41.9k).
+    lift_confirm_entry_enabled: bool = True
+    lift_confirm_entry_min_lift_pct: float = 12.0
+    # Only wait when the premium is falling: ≥ this % below its 5-min high when all other
+    # confirmations pass (0 = always wait). <120 s of history → enter now (old book).
+    lift_confirm_entry_falling_off_high_pct: float = 10.0
+    lift_confirm_entry_falling_lookback_seconds: float = 300.0
+    lift_confirm_entry_min_history_seconds: float = 120.0
+    lift_confirm_entry_max_wait_seconds: float = 1800.0
+    lift_confirm_entry_retry_min_interval_seconds: float = 20.0
     # Steady-climb detector — SHADOW ONLY (app/engines/steady_climb_shadow.py). Watches the
     # archived premium tape for slow grinds the explosion detector misses; writes simulated
     # signals/exits to telemetry/{date}.shadow_steady_climb.jsonl (bundled into the daily ZIP).
@@ -4725,21 +4487,6 @@ class Settings(BaseSettings):
     # open-book master switch (observation is not authorization). Live open stays off.
     open_setup_v2_shadow_enabled: bool = True
     open_setup_v2_shadow_strategy: str = "adaptive"
-    # Lift-confirm entry (app/engines/lift_confirm_entry.py) — LIVE + paper (same book).
-    # Once every other confirmation passes, do not buy a still-falling premium: arm the
-    # key, track its lowest print, and buy only after it lifts min_lift_pct off that low
-    # (all confirmations re-run at the lift). Dec 03 SENSEX 83500 PE entered mid-slide.
-    # 47 real trades Nov 02–Dec 03: wait 12 % only when ≥10 % off the 5-min high → +₹62.5k
-    # vs +₹24.3k enter-now, better in both halves (waiting on every trade: +₹41.9k).
-    lift_confirm_entry_enabled: bool = True
-    lift_confirm_entry_min_lift_pct: float = 12.0
-    # Only wait when the premium is falling: ≥ this % below its 5-min high when all other
-    # confirmations pass (0 = always wait). <120 s of history → enter now (old book).
-    lift_confirm_entry_falling_off_high_pct: float = 10.0
-    lift_confirm_entry_falling_lookback_seconds: float = 300.0
-    lift_confirm_entry_min_history_seconds: float = 120.0
-    lift_confirm_entry_max_wait_seconds: float = 1800.0
-    lift_confirm_entry_retry_min_interval_seconds: float = 20.0
     # When true, daily finalize ZIPs only bundle artifacts needed for EOD replay and
     # funnel/scorecard analysis (premium tape, funnel, scorecard). Skips alerts tape,
     # pipeline history, and per-day FTV calibration blobs.

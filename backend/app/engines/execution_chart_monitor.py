@@ -138,7 +138,6 @@ async def fetch_live_trade_charts(
             if not prem_ltp:
                 prem_ltp = float(strike)
             premium_chart = analyze_premium_chart(opt_candles, prem_ltp)
-            premium_candles_1m = list(opt_candles or [])
 
             if settings.execution_mtf_enabled:
                 try:
@@ -153,9 +152,6 @@ async def fetch_live_trade_charts(
                 premium_mtf = {}
         except Exception as exc:
             logger.warning("Option chart fetch failed for %s: %s", instrument_key, exc)
-            premium_candles_1m = []
-    else:
-        premium_candles_1m = []
 
     return {
         "source": "upstox_live",
@@ -178,7 +174,6 @@ async def fetch_live_trade_charts(
         "_premiumMtfReads": premium_mtf_reads,
         "_indexCandles1m": index_candles,
         "_indexCandles5m": candles_5m,
-        "_premiumCandles1m": premium_candles_1m,
     }
 
 
@@ -641,54 +636,6 @@ async def monitor_trade_chart_before_execution(
         if nifty_expiry_flip_bypass:
             premium_fade_pad_lane = True
 
-    from app.engines.live_paper_parity import armed_trading_book_applies_entry_gates
-
-    if (
-        armed_trading_book_applies_entry_gates(settings)
-        and bool(
-            getattr(
-                settings,
-                "execution_order_preflight_live_extended_strip_pad_fade_waivers",
-                True,
-            )
-        )
-    ):
-        alert_map = alert if isinstance(alert, dict) else {}
-        pad = float(alert_map.get("localPadPct") or alert_map.get("padPct") or 0)
-        sr = float(alert_map.get("sessionRangePosition") or 0)
-        pad_max = float(
-            getattr(settings, "execution_order_preflight_live_near_base_pad_max_pct", 5.0)
-            or 5.0
-        )
-        range_max = float(
-            getattr(settings, "execution_order_preflight_live_near_base_range_max", 0.35)
-            or 0.35
-        )
-        pad_min = float(
-            getattr(settings, "execution_order_preflight_live_extended_pad_pct_min", 8.0)
-            or 8.0
-        )
-        sr_min = float(
-            getattr(
-                settings,
-                "execution_order_preflight_live_extended_session_range_min",
-                0.85,
-            )
-            or 0.85
-        )
-        near_base = pad <= pad_max + 1e-6 and sr <= range_max + 1e-6
-        extended = pad >= pad_min - 1e-6 or sr >= sr_min - 1e-6
-        if extended and not near_base:
-            premium_fade_pad_lane = bool(strict_first_lift_bypass or atm_armed_fade_bypass)
-            building_rip_fade_bypass = False
-            symmetric_fade_bypass = False
-            open_setup_fade_bypass = False
-            open_caution_fade_bypass = False
-            post_open_fade_bypass = False
-            if not strict_first_lift_bypass:
-                pe_win_mirror_bypass = False
-                nifty_expiry_flip_bypass = False
-
     try:
         meta = await fetch_live_trade_charts(
             client, symbol, side, strike, snap, instrument_key=instrument_key,
@@ -832,141 +779,6 @@ async def monitor_trade_chart_before_execution(
         explosion_event=explosion_event,
         settings=settings,
     )
-
-    from app.engines.explosion_entry_guards import effective_local_base_move_pct
-    from app.engines.day_mode_counter_trap import (
-        counter_day_exec_post_spike_red_candle_blocked,
-        counter_day_suppress_exec_fade_waivers,
-    )
-
-    alert_map_exec = alert if isinstance(alert, dict) else {}
-    exec_local_pad = float(
-        effective_local_base_move_pct(explosion_event, None)
-        or alert_map_exec.get("localBaseMovePct")
-        or alert_map_exec.get("ictBaseRelativeMovePct")
-        or 0
-    )
-    suppress_fade, suppress_meta = counter_day_suppress_exec_fade_waivers(
-        side,
-        snap,
-        state,
-        local_pad=exec_local_pad,
-        settings=settings,
-    )
-    if suppress_fade:
-        meta.update(suppress_meta)
-        premium_bypass = False
-        vertical_bypass = False
-        local_ichi_bypass = False
-        open_gap_mtf_bypass = False
-        strict_first_lift_bypass = False
-        first_lift_bypass = False
-        pad_lane_chart_bypass = False
-        index_turn_fade_bypass = False
-        open_setup_fade_bypass = False
-        open_caution_fade_bypass = False
-        post_open_fade_bypass = False
-        symmetric_fade_bypass = False
-        building_rip_fade_bypass = False
-        confirmed_ftv_bypass = False
-        premium_fade_pad_lane = False
-        structure_chart_bypass = bool(breadth_bypass or expiry_chart_bypass or index_trough_bypass)
-
-    from app.engines.winner_entry_guards import apply_falling_premium_exec_fill_guard
-
-    alert_map = alert if isinstance(alert, dict) else {}
-    pe_win_mirror_bypass, premium_fade_pad_lane, falling_meta = (
-        apply_falling_premium_exec_fill_guard(
-            settings,
-            side=side,
-            premium_chart=premium_chart,
-            alert=alert_map,
-            pe_win_mirror_bypass=pe_win_mirror_bypass,
-            premium_fade_pad_lane=premium_fade_pad_lane,
-        )
-    )
-    if falling_meta:
-        meta["fallingPremiumExecFillGuard"] = falling_meta
-
-    from app.engines.winner_entry_guards import (
-        fast_bullish_call_rally_exec_lane,
-        put_slide_rally_exec_lane,
-    )
-    from app.engines.premium_spike_dump_guard import (
-        fast_bullish_post_spike_red_candle_blocked,
-        opposite_call_rip_blocks_put_dump,
-        opposite_put_rip_blocks_call_dump,
-        put_slide_post_spike_red_candle_blocked,
-    )
-
-    prem_candles_1m = meta.pop("_premiumCandles1m", None) or []
-    prem_ltp = float(
-        getattr(premium_chart, "lastPremium", 0) or meta.get("strike") or 0
-    )
-    cd_block, cd_reason, cd_meta = counter_day_exec_post_spike_red_candle_blocked(
-        side,
-        snap,
-        prem_candles_1m,
-        prem_ltp,
-        state=state,
-        local_pad=exec_local_pad,
-        settings=settings,
-    )
-    if cd_block:
-        meta["counterDayPostSpikeTrap"] = cd_meta
-        meta["enabled"] = True
-        meta["passed"] = False
-        meta["blockReason"] = cd_reason
-        return False, cd_reason, meta
-
-    if side == Side.CALL and fast_bullish_call_rally_exec_lane(alert_map):
-        trap_blocked, trap_reason, trap_meta = fast_bullish_post_spike_red_candle_blocked(
-            prem_candles_1m,
-            prem_ltp,
-            settings=settings,
-        )
-        if trap_blocked:
-            meta["postSpikeRedCandleTrap"] = trap_meta
-            meta["enabled"] = True
-            meta["passed"] = False
-            meta["blockReason"] = trap_reason
-            return False, trap_reason, meta
-        opp_blocked, opp_reason, opp_meta = opposite_put_rip_blocks_call_dump(
-            symbol,
-            snap,
-            premium_chart,
-            settings=settings,
-        )
-        if opp_blocked:
-            meta["oppositePutRipBlock"] = opp_meta
-            meta["enabled"] = True
-            meta["passed"] = False
-            meta["blockReason"] = opp_reason
-            return False, opp_reason, meta
-    elif side == Side.PUT and put_slide_rally_exec_lane(alert_map):
-        trap_blocked, trap_reason, trap_meta = put_slide_post_spike_red_candle_blocked(
-            prem_candles_1m,
-            prem_ltp,
-            settings=settings,
-        )
-        if trap_blocked:
-            meta["postSpikeRedCandleTrap"] = trap_meta
-            meta["enabled"] = True
-            meta["passed"] = False
-            meta["blockReason"] = trap_reason
-            return False, trap_reason, meta
-        opp_blocked, opp_reason, opp_meta = opposite_call_rip_blocks_put_dump(
-            symbol,
-            snap,
-            premium_chart,
-            settings=settings,
-        )
-        if opp_blocked:
-            meta["oppositeCallRipBlock"] = opp_meta
-            meta["enabled"] = True
-            meta["passed"] = False
-            meta["blockReason"] = opp_reason
-            return False, opp_reason, meta
 
     passed, reason, mtf_meta = validate_execution_charts(
         side,

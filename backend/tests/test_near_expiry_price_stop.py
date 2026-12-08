@@ -82,11 +82,12 @@ def test_near_expiry_shortens_min_hold_ce_pe():
         assert _never_green_min_hold_seconds(trade, s) == 15.0
 
 
-def test_far_expiry_keeps_elite_never_green_min_hold():
+def test_far_expiry_keeps_default_never_green_min_hold():
     trade = _expiry_trade(Side.CALL, expiry="2026-11-30", session="2026-11-26")
     s = _settings()
     assert not near_expiry_price_stop_active(trade, settings=s)
-    assert _never_green_min_hold_seconds(trade, s) == 900.0
+    # #988 (900s elite hold) is not in this book — 2+ DTE keeps the 300s default.
+    assert _never_green_min_hold_seconds(trade, s) == 300.0
 
 
 def test_defer_adaptive_stop_off_after_breach_on_0_dte():

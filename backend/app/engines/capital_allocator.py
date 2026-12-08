@@ -1103,27 +1103,6 @@ def _capital_base_for_stages() -> float:
     return settings.max_sizing_capital_inr or settings.fallback_capital_inr
 
 
-def resolve_post_win_material_win_inr(
-    capital_base: float | None = None,
-    settings: Any | None = None,
-) -> float:
-    """Minimum closed-trade PnL (INR) to treat session as post-win for chase guards."""
-    settings = settings or get_settings()
-    floor_inr = float(getattr(settings, "post_win_material_win_min_inr", 1500.0) or 1500.0)
-    pct = float(getattr(settings, "post_win_material_win_capital_pct", 0.05) or 0.0)
-    if pct > 0:
-        if capital_base is None:
-            capital_base = float(
-                getattr(settings, "max_sizing_capital_inr", 0)
-                or getattr(settings, "fallback_capital_inr", 0)
-                or 0
-            )
-        if capital_base > 0:
-            return max(floor_inr, round(capital_base * pct, 2))
-    legacy = float(getattr(settings, "chop_post_win_afternoon_min_win_inr", 2000.0) or 2000.0)
-    return max(floor_inr, legacy)
-
-
 def resolve_daily_loss_stop_inr(
     capital_base: float | None = None,
     settings: Any | None = None,

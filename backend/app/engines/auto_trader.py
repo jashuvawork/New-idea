@@ -263,14 +263,6 @@ def _closed_trade_from_store_row(
             raw["bestPnlPoints"] = float(ctx_best) if ctx_best is not None else float(raw["pnlPoints"])
         except (TypeError, ValueError):
             raw["bestPnlPoints"] = float(raw["pnlPoints"] or 0)
-    if raw.get("worstPnlPoints") is None:
-        ctx_worst = raw["entryContext"].get("worstPnlPoints")
-        try:
-            raw["worstPnlPoints"] = (
-                float(ctx_worst) if ctx_worst is not None else float(raw["pnlPoints"])
-            )
-        except (TypeError, ValueError):
-            raw["worstPnlPoints"] = float(raw["pnlPoints"] or 0)
     if raw.get("lots") in (None, ""):
         raw["lots"] = 1
     return PaperTrade.model_validate(raw)
@@ -563,12 +555,6 @@ def _record_observed_max_ltp(trade: PaperTrade, current_ltp: float) -> None:
     giveback = max(0.0, peak_after - current)
     ctx["givebackFromMaxLtpPoints"] = round(giveback, 2)
     ctx["givebackFromMaxLtpPct"] = round(giveback / peak_after * 100.0, 3) if peak_after > 0 else 0.0
-    if entry > 0:
-        pnl_pts = round(current - entry, 2)
-        prev_worst = float(ctx.get("worstPnlPoints") or getattr(trade, "worstPnlPoints", 0) or 0)
-        if pnl_pts < prev_worst:
-            trade.worstPnlPoints = pnl_pts
-            ctx["worstPnlPoints"] = pnl_pts
     trade.entryContext = ctx
 
 
@@ -780,7 +766,6 @@ async def _open_from_candidate(
     if candidate.mode == "explosion":
         from app.engines.session_mode_feedback import (
             exhausted_ftv_reentry_blocked,
-            side_post_close_wait_base_blocked,
             open_duplicate_leg_blocked,
             same_strike_post_win_premium_blowout_blocked,
             win_reentry_velocity_blocked,
@@ -935,18 +920,6 @@ async def _open_from_candidate(
             return False, "exhausted_ftv_requires_new_base_reacceleration"
 
         alert_d = candidate.alert if isinstance(getattr(candidate, "alert", None), dict) else {}
-        wait_base, wait_reason, _wait_meta = side_post_close_wait_base_blocked(
-            state,
-            symbol=symbol,
-            side=candidate.side,
-            strike=float(candidate.strike or 0),
-            premium=float(candidate.premium or 0),
-            velocity_3s=reentry_velocity,
-            alert=alert_d,
-        )
-        if wait_base:
-            return False, wait_reason or "side_post_close_wait_for_base"
-
         late_peak_blocked, late_peak_reason = session_peak_late_reentry_blocked(
             symbol=symbol,
             side=candidate.side,
@@ -1081,14 +1054,9 @@ async def _open_from_candidate(
     if snapshots and settings.controlled_trading_enabled:
         from app.engines.pretrade_validator import validate_candidate
 
-        vt_ok, vt_reason, vt_meta = validate_candidate(
-            candidate, state, snapshots=snapshots,
-        )
+        vt_ok, vt_reason, _ = validate_candidate(candidate, state, snapshots=snapshots)
         if not vt_ok:
             return False, vt_reason
-        if isinstance(vt_meta, dict) and vt_meta:
-            pre = getattr(candidate, "pretrade_meta", None) or {}
-            candidate.pretrade_meta = {**pre, **vt_meta}
 
     profile = snap.optimizedProfile or get_session_targets()
     if candidate.mode == "worst_day_itm_fade":
@@ -1119,25 +1087,14 @@ async def _open_from_candidate(
         )
 
         if trap_block or trap_meta.get("action") == "block":
-            from app.engines.elite_never_block import elite_must_take_bypass_allowed
-            from app.engines.explosion_entry_guards import fake_trap_entry_rejected
+            from app.engines.building_ftv_gates import building_rip_bypasses_fake_trap
 
-            must_take = elite_must_take_bypass_allowed(
-                event=candidate.explosion_event,
-                candidate=candidate,
-                alert=getattr(candidate, "alert", None),
-                snap=snap,
-            )
-            reject, reject_reason = fake_trap_entry_rejected(
-                trap_meta,
-                settings=settings,
-                must_take=must_take,
-                candidate=candidate,
-                snap=snap,
-                trap_reason=trap_reason,
-            )
-            if reject:
-                return False, reject_reason
+            if not building_rip_bypasses_fake_trap(candidate=candidate):
+                from app.engines.explosion_entry_guards import fake_explosion_trap_reject_reason
+
+                return False, fake_explosion_trap_reject_reason(
+                    trap_meta, trap_reason=trap_reason,
+                )
 
         from app.engines.chop_day_guards import (
             post_win_different_strike_explosion_blocked,
@@ -1302,15 +1259,6 @@ async def _open_from_candidate(
         peak_chase, peak_reason = post_peak_chase_blocked(candidate.explosion_event)
         if peak_chase:
             return False, peak_reason
-
-        from app.engines.explosion_entry_guards import explosion_session_rip_fall_entry_blocked
-
-        rip_fall, rip_fall_reason, _rip_fall_meta = explosion_session_rip_fall_entry_blocked(
-            candidate.explosion_event,
-            snap=snap,
-        )
-        if rip_fall:
-            return False, rip_fall_reason
 
         from app.engines.explosion_entry_guards import (
             deep_itm_near_strike_substitute_blocked,
@@ -2125,8 +2073,6 @@ async def _open_from_candidate(
 
     live_score_meta = refresh_candidate_live_entry_score(candidate, snap)
     trade_score = candidate_trade_score(candidate)
-    prem_chart_obj = None
-    chart_meta: dict[str, Any] = {"enabled": False}
 
     if not settings.execution_chart_gate_enabled or not client:
         from app.engines.live_entry_score import live_entry_score_blocks_entry
@@ -2214,26 +2160,26 @@ async def _open_from_candidate(
                 if live_trap.get("fakeExplosionTrap"):
                     trap_meta = {**trap_meta, **live_trap}
                 if trap_block or live_trap.get("action") == "block":
+                    from app.engines.building_ftv_gates import (
+                        building_rip_bypasses_fake_trap,
+                        top_must_take_bypasses_fake_trap,
+                    )
                     from app.engines.elite_never_block import elite_must_take_bypass_allowed
-                    from app.engines.explosion_entry_guards import fake_trap_entry_rejected
 
-                    merged_trap = {**trap_meta, **live_trap}
                     must_take = elite_must_take_bypass_allowed(
                         event=candidate.explosion_event,
                         candidate=candidate,
                         alert=getattr(candidate, "alert", None),
                         snap=snap,
                     )
-                    reject, reject_reason = fake_trap_entry_rejected(
-                        merged_trap,
-                        settings=settings,
+                    if not building_rip_bypasses_fake_trap(
+                        candidate=candidate
+                    ) and not top_must_take_bypasses_fake_trap(
                         must_take=must_take,
                         candidate=candidate,
                         snap=snap,
-                        trap_reason=trap_reason,
-                    )
-                    if reject:
-                        return False, reject_reason
+                    ):
+                        return False, trap_reason
                 if trap_meta.get("action") == "cut_size":
                     if index_confirmed_ftv:
                         trap_meta["indexConfirmedFtv"] = True
@@ -2843,14 +2789,6 @@ async def _open_from_candidate(
             "localBaseBaseRelPct": round(base_rel, 1),
             "localBaseBasePremium": round(base_premium, 2),
         })
-        from app.engines.new_session_base import session_base_observability_bundle
-
-        ctx_extra.update(
-            session_base_observability_bundle(
-                alert=alert if isinstance(alert, dict) else {},
-                pretrade_meta=getattr(candidate, "pretrade_meta", None),
-            )
-        )
         ctx_extra["vixRegime"] = vix_ctx
         from app.engines.advanced_indicators import build_entry_confluence
 
@@ -3408,81 +3346,6 @@ async def _open_from_candidate(
             ctx_extra["chopLiveGuard"] = True
             ctx_extra.update({k: v for k, v in chop_meta.items() if k != "chopLiveGuard"})
 
-    if (
-        bool(getattr(settings, "execution_order_preflight_refetch_chart", True))
-        and client
-        and settings.execution_chart_gate_enabled
-    ):
-        from app.engines.entry_context import alert_for_execution_chart
-        from app.engines.execution_chart_monitor import monitor_trade_chart_before_execution
-
-        chart_ok, chart_reason, chart_meta = await monitor_trade_chart_before_execution(
-            client,
-            symbol,
-            candidate.side,
-            candidate.strike,
-            snap,
-            trade_score=trade_score,
-            instrument_key=instrument_key,
-            mode=candidate.mode or "",
-            explosion_event=candidate.explosion_event,
-            alert=alert_for_execution_chart(candidate),
-            state=state,
-        )
-        if not chart_ok:
-            _stash_exec_chart_reject_telemetry(candidate, chart_meta, chart_reason)
-            _record_deferred_candidate_fallback(candidate, chart_reason)
-            return False, chart_reason
-        prem_chart_obj = None
-        if (chart_meta or {}).get("premiumChart"):
-            try:
-                from app.models.schemas import PremiumChart
-
-                prem_chart_obj = PremiumChart(**(chart_meta.get("premiumChart") or {}))
-            except Exception:
-                prem_chart_obj = None
-
-    from app.engines.execution_order_preflight import execution_order_preflight_blocked
-
-    pre_blocked, pre_reason, pre_meta = execution_order_preflight_blocked(
-        candidate,
-        snap,
-        premium_chart=prem_chart_obj,
-        premium_candles_1m=(chart_meta or {}).get("_premiumCandles1m"),
-        chart_meta=chart_meta if chart_meta else None,
-        state=state,
-        settings=settings,
-    )
-    ctx_extra["executionOrderPreflight"] = pre_meta
-    if pre_blocked:
-        _stash_gate_reject_meta(candidate, "executionOrderPreflight", pre_meta)
-        _stash_exec_chart_reject_telemetry(candidate, chart_meta, pre_reason)
-        _record_deferred_candidate_fallback(candidate, pre_reason)
-        return False, pre_reason
-
-    sym_u = str(getattr(candidate, "symbol", "") or "").upper()
-    snapshots_for_order_time = dict(snapshots or {})
-    if sym_u:
-        snapshots_for_order_time[sym_u] = snap
-
-    from app.engines.order_time_entry_pass import order_time_entry_blocked
-
-    ot_blocked, ot_reason, ot_meta = order_time_entry_blocked(
-        candidate,
-        state,
-        snapshots_for_order_time,
-        premium_chart=prem_chart_obj,
-        chart_meta=chart_meta if chart_meta else None,
-        is_live=is_live,
-        settings=settings,
-    )
-    ctx_extra["orderTimeEntryPass"] = ot_meta
-    if ot_blocked:
-        _stash_gate_reject_meta(candidate, "orderTimeEntryPass", ot_meta)
-        _stash_exec_chart_reject_telemetry(candidate, chart_meta, ot_reason)
-        _record_deferred_candidate_fallback(candidate, ot_reason)
-        return False, ot_reason
-
     # Lift-confirm (last gate before the order): never buy a still-falling premium —
     # arm, track the low, buy only after the premium lifts off it (CE/PE symmetric).
     from app.engines.lift_confirm_entry import lift_confirm_blocked
@@ -3552,12 +3415,6 @@ async def _open_from_candidate(
         except UpstoxError as e:
             logger.error("Entry failed for %s (%s): %s", symbol, _execution_mode(settings), e)
             return False, f"entry failed: {e}"
-
-    if is_live and bool(
-        getattr(settings, "live_entry_require_broker_fill_enabled", True)
-    ):
-        if not ctx_extra.get("brokerEntryFillPremium"):
-            return False, "live_entry_broker_fill_required"
 
     paper = PaperTrade(
         id=str(uuid.uuid4())[:8],
@@ -3899,13 +3756,10 @@ async def _process_open_trades(
             trade.pnlPoints = mtm_pts
             trade.pnlInr = mtm_inr
             trade.bestPnlPoints = max(trade.bestPnlPoints, mtm_pts)
-            worst = min(trade.worstPnlPoints, mtm_pts)
-            trade.worstPnlPoints = worst
         else:
             trade.pnlPoints = current - trade.entryPremium
             trade.pnlInr = trade.pnlPoints * trade.lots * lot_mult
             trade.bestPnlPoints = max(trade.bestPnlPoints, trade.pnlPoints)
-            trade.worstPnlPoints = min(trade.worstPnlPoints, trade.pnlPoints)
             eval_premium = current
 
         profile = snap.optimizedProfile or get_session_targets()
@@ -3992,8 +3846,6 @@ async def _process_open_trades(
                     tier,
                     lot_mult,
                     current_velocity_3s=live_vel,
-                    symbol_snapshot=snap,
-                    trader_state=state,
                 )
             else:
                 from app.engines.morning_premium_capture import afternoon_capture_exit_params
@@ -4008,8 +3860,6 @@ async def _process_open_trades(
                     lot_mult,
                     params=exit_params,
                     live_velocity_3s=live_vel,
-                    symbol_snapshot=snap,
-                    trader_state=state,
                 )
         elif not exit_reason and (trade.entryContext or {}).get("selectionMode") == "worst_day_itm_fade":
             exit_reason, pnl = evaluate_worst_day_itm_fade_exit(
@@ -4297,14 +4147,9 @@ async def process_exits_only(
     state.skipped = exit_skipped
     state.dailyReport = _calibration.build_report(state.closedPaperTrades)
     _risk_engine.update_daily_pnl(compute_session_pnl(state))
-    from app.engines.post_exit_ltp_monitor import (
-        flush_post_exit_monitors_if_session_closed,
-        post_exit_monitor_hud,
-        tick_post_exit_monitors,
-    )
+    from app.engines.post_exit_ltp_monitor import post_exit_monitor_hud, tick_post_exit_monitors
 
     tick_post_exit_monitors(snapshots)
-    flush_post_exit_monitors_if_session_closed()
     state.postExitMonitors = post_exit_monitor_hud()
     return state
 
@@ -4975,29 +4820,18 @@ async def _process_locked(
     # Try new entries — best setup only, max lots on 85% sizing capital
     entries_ok, entry_window_reason = entries_allowed_now()
     explosion_early_ok, _ = explosion_entries_allowed_now()
-    from app.engines.open_setup_shadow import open_setup_shadow_select_active
-
-    open_shadow_active, open_shadow_reason = open_setup_shadow_select_active()
-    force_open_setup_shadow = open_shadow_active and not entries_ok and not explosion_early_ok
-    if market_live and not entries_ok and not explosion_early_ok and not open_shadow_active:
+    if market_live and not entries_ok and not explosion_early_ok:
         skipped.append({
             "symbol": "SESSION",
             "reason": entry_window_reason,
             "message": f"Entries from {entry_window_label()} — skipping open auction minute",
-        })
-    elif force_open_setup_shadow:
-        skipped.append({
-            "symbol": "SESSION",
-            "reason": open_shadow_reason,
-            "message": "Open book 09:15–09:45 — shadow SELECT + funnel (no orders until entry earliest)",
-            "openSetupShadow": True,
         })
 
     if (
         settings.auto_trading_enabled
         and market_live
         and profit_gate.newEntriesAllowed
-        and (entries_ok or explosion_early_ok or open_shadow_active)
+        and (entries_ok or explosion_early_ok)
     ):
         standdown = False
         paused, pause_reason, pause_meta = resolve_session_entry_pause(snapshots)
@@ -5138,8 +4972,7 @@ async def _process_locked(
             and (power_ok or session_lift)
             and (policy != "PAUSED" or session_lift)
         )
-        run_candidate_loop = session_entries_ok or force_open_setup_shadow
-        if run_candidate_loop:
+        if session_entries_ok:
             allocation_enabled = bool(
                 getattr(settings, "ftv_ranked_allocation_enabled", True)
             )
@@ -5160,12 +4993,11 @@ async def _process_locked(
             allocation_rows: list[dict[str, Any]] = []
             found_candidate = False
 
-            if not force_open_setup_shadow:
-                lifted_open = await _retry_lift_confirmed_entries(
-                    state, client, news, snapshots, cycle_id, skipped,
-                )
-                if lifted_open and best_only:
-                    attempt_limit = 0
+            lifted_open = await _retry_lift_confirmed_entries(
+                state, client, news, snapshots, cycle_id, skipped,
+            )
+            if lifted_open and best_only:
+                attempt_limit = 0
 
             for _attempt in range(attempt_limit):
                 open_explosions = sum(
@@ -5244,24 +5076,6 @@ async def _process_locked(
                     snapshots=snapshots,
                 )
                 if not setup_ok:
-                    if force_open_setup_shadow:
-                        await _record_funnel_event_safe(
-                            {
-                                "event": "GATED",
-                                "key": radar_key,
-                                "symbol": best.symbol.upper(),
-                                "side": best.side.value,
-                                "strike": best.strike,
-                                "stage": "open_setup_shadow",
-                                "cycleId": cycle_id,
-                                "reason": setup_reason,
-                                "selectionMode": best.mode,
-                                "selectionScore": best.score,
-                                "tier": getattr(best, "tier", None),
-                                "openSetupShadow": True,
-                                "openSetupGuard": setup_meta,
-                            }
-                        )
                     skipped.append(
                         {
                             "symbol": best.symbol,
@@ -5281,24 +5095,6 @@ async def _process_locked(
                     best.symbol, best.side, snapshots.get(best.symbol), settings=settings,
                 )
                 if open_blocked:
-                    if force_open_setup_shadow:
-                        await _record_funnel_event_safe(
-                            {
-                                "event": "GATED",
-                                "key": radar_key,
-                                "symbol": best.symbol.upper(),
-                                "side": best.side.value,
-                                "strike": best.strike,
-                                "stage": "open_setup_shadow",
-                                "cycleId": cycle_id,
-                                "reason": open_reason,
-                                "selectionMode": best.mode,
-                                "selectionScore": best.score,
-                                "tier": getattr(best, "tier", None),
-                                "openSetupShadow": True,
-                                "openSideConfirmation": open_meta,
-                            }
-                        )
                     skipped.append(
                         {
                             "symbol": best.symbol,
@@ -5410,48 +5206,6 @@ async def _process_locked(
                 selected_ranking = (
                     (best.pretrade_meta or {}).get("causalRanking") or {}
                 )
-                if force_open_setup_shadow:
-                    from app.engines.open_setup_shadow import (
-                        assess_open_setup_shadow_preorder,
-                        build_open_setup_shadow_events,
-                    )
-                    from app.engines.session_mode_feedback import fresh_base_funnel_fields
-
-                    fresh_fb = fresh_base_funnel_fields(
-                        pretrade_meta=(best.pretrade_meta or {}),
-                        elite_assessment=(
-                            ((best.pretrade_meta or {}).get("topMomentGate") or {}).get(
-                                "eliteAssessment"
-                            )
-                            or {}
-                        ),
-                    )
-                    would_ok, would_reason, shadow_meta = assess_open_setup_shadow_preorder(
-                        best, state, snapshots=snapshots,
-                    )
-                    for evt in build_open_setup_shadow_events(
-                        best,
-                        cycle_id=cycle_id,
-                        radar_key=radar_key,
-                        would_ok=would_ok,
-                        would_reason=would_reason,
-                        shadow_meta=shadow_meta,
-                        selected_ranking=selected_ranking,
-                    ):
-                        evt.update(fresh_fb)
-                        await _record_funnel_event_safe(evt)
-                    if not would_ok:
-                        skipped.append({
-                            "symbol": best.symbol,
-                            "side": best.side.value,
-                            "strike": best.strike,
-                            "reason": would_reason,
-                            "mode": best.mode,
-                            "score": best.score,
-                            "tier": getattr(best, "tier", None),
-                            "openSetupShadow": True,
-                        })
-                    continue
                 entry_claim = _try_claim_entry(radar_key)
                 if entry_claim is None:
                     reason = "entry_preorder_claim_conflict"
@@ -5584,27 +5338,17 @@ async def _process_locked(
                             "selectionMode": best.mode,
                             "selectionScore": best.score,
                         }
-                        from app.engines.new_session_base import (
-                            session_base_observability_bundle,
-                        )
-
-                        _alert = (
-                            best.alert
-                            if isinstance(getattr(best, "alert", None), dict)
-                            else {}
-                        )
-                        reject_evt.update(
-                            session_base_observability_bundle(
-                                alert=_alert,
-                                pretrade_meta=best.pretrade_meta or {},
-                            )
-                        )
                         _pre = getattr(best, "pretrade_meta", None) or {}
                         _exec_reject = _pre.get("execChartReject") or {}
                         _log_ctx = bool(
                             getattr(get_settings(), "rejection_context_logging_enabled", True)
                         )
                         if _log_ctx:
+                            _alert = (
+                                best.alert
+                                if isinstance(getattr(best, "alert", None), dict)
+                                else {}
+                            )
                             reject_evt.update(reject_context_fields(_alert))
                             _gm = (best.pretrade_meta or {}).get("gateRejectMeta")
                             if _gm:
@@ -5721,14 +5465,9 @@ async def _process_locked(
         except Exception:
             pass
 
-    from app.engines.post_exit_ltp_monitor import (
-        flush_post_exit_monitors_if_session_closed,
-        post_exit_monitor_hud,
-        tick_post_exit_monitors,
-    )
+    from app.engines.post_exit_ltp_monitor import post_exit_monitor_hud, tick_post_exit_monitors
 
     tick_post_exit_monitors(snapshots)
-    flush_post_exit_monitors_if_session_closed()
     state.postExitMonitors = post_exit_monitor_hud()
     return state
 

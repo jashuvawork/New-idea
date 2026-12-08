@@ -7,77 +7,7 @@ from typing import Any, Optional
 from app.config import get_settings
 from app.engines.edge_engine import session_pf_feedback
 from app.engines.pretrade_validator import analyze_last_n_trades, collect_session_trades
-from app.models.schemas import AutoTraderState, Side, SymbolSnapshot
-
-
-def fast_bullish_call_rally_exec_lane(alert: dict | Any | None) -> bool:
-    """Lanes that waived exec fade on Nov25–26 SENSEX 84400 CE fade-at-fill losses."""
-    if not isinstance(alert, dict):
-        return False
-    reason = str(alert.get("ictBaseReadinessReason") or "")
-    moment = str(alert.get("momentType") or "")
-    return bool(
-        alert.get("fastBullishLocalBase")
-        or "fast_bullish" in reason
-        or moment in ("fast_bullish_local_base", "slow_grind_sudden_lift")
-        or str(alert.get("callAtBaseBestTradeReason") or "") == "call_rally_unlock"
-    )
-
-
-def put_slide_rally_exec_lane(alert: dict | Any | None) -> bool:
-    """PE rally / index-slide PUT lanes (mirror of fast_bullish call_rally on CE)."""
-    if not isinstance(alert, dict):
-        return False
-    reason = str(alert.get("ictBaseReadinessReason") or "")
-    moment = str(alert.get("momentType") or "")
-    base_reason = str(alert.get("callAtBaseBestTradeReason") or "")
-    return bool(
-        "put_slide" in reason
-        or "pe_slide" in reason
-        or base_reason in ("put_slide_unlock", "index_slide_side_flip")
-        or moment in ("put_slide_unlock", "pe_slide_breakdown", "index_slide_side_flip")
-        or alert.get("putSlideUnlock")
-        or alert.get("putSlideEntryUnlock")
-    )
-
-
-def apply_falling_premium_exec_fill_guard(
-    settings: Any,
-    *,
-    side: Side | str,
-    premium_chart: Any,
-    alert: dict | Any | None,
-    pe_win_mirror_bypass: bool,
-    premium_fade_pad_lane: bool,
-) -> tuple[bool, bool, dict[str, Any]]:
-    """Drop fade waivers when live premium 3s momentum is still negative."""
-    meta: dict[str, Any] = {}
-    side_u = side.value if isinstance(side, Side) else str(side or "").upper()
-    call_lane = side_u == "CALL" and fast_bullish_call_rally_exec_lane(alert)
-    put_lane = side_u == "PUT" and put_slide_rally_exec_lane(alert)
-    block_call = bool(getattr(settings, "fast_bullish_local_base_block_fading_exec_fill", True))
-    block_put = bool(getattr(settings, "put_slide_block_fading_exec_fill", True))
-    if not ((call_lane and block_call) or (put_lane and block_put)):
-        return pe_win_mirror_bypass, premium_fade_pad_lane, meta
-    pm3 = float(getattr(premium_chart, "momentum3Pct", 0) or 0) if premium_chart else 0.0
-    if call_lane:
-        floor = float(
-            getattr(settings, "fast_bullish_local_base_exec_min_premium_mom3_pct", 0.0) or 0.0
-        )
-    else:
-        floor = float(
-            getattr(settings, "put_slide_exec_min_premium_mom3_pct", 0.0) or 0.0
-        )
-    if pm3 >= floor - 1e-9:
-        return pe_win_mirror_bypass, premium_fade_pad_lane, meta
-    meta.update(
-        {
-            "fallingPremiumExecFillGuard": True,
-            "premiumMomentum3Pct": pm3,
-            "minPremiumMom3Pct": floor,
-        }
-    )
-    return False, False if pe_win_mirror_bypass else premium_fade_pad_lane, meta
+from app.models.schemas import AutoTraderState, SymbolSnapshot
 
 
 def premium_fading_blocks_entry(
@@ -151,16 +81,11 @@ def premium_fading_blocks_entry(
         and bool(getattr(settings, "pe_win_ce_mirror_waive_premium_fade", True))
         and tier in ("ELITE", "EXPLODING")
     ):
-        require_nonneg = bool(
-            getattr(settings, "pe_win_mirror_fade_waiver_requires_nonneg_mom3", True)
-        )
         shallow_floor = float(
             getattr(settings, "pe_win_ce_mirror_premium_fade_max_drawdown_pct", -1.0)
             or -1.0
         )
-        if require_nonneg and premium_momentum_3s < 0:
-            pass
-        elif premium_momentum_5s >= shallow_floor and premium_momentum_3s >= shallow_floor:
+        if premium_momentum_5s >= shallow_floor and premium_momentum_3s >= shallow_floor:
             return False, "pe_win_mirror_shallow_fade_ok"
 
     if (
@@ -223,44 +148,6 @@ def premium_fading_blocks_entry(
             return False, "index_turn_premium_rip_ok"
         if premium_momentum_3s >= shallow_mom3:
             return False, "index_turn_shallow_fade_ok"
-        # Nov25 SENSEX 84000 @ 10:19: index session rally turn armed but 1m premium
-        # mom3 printed ~-39% (tick/series skew) while the 5m leg was launching.
-        # Day mode MOMENTUM RALLY only — not in_momentum_rally_window() (that OR let
-        # afternoon chop bypass all fade floors). Require 5m not collapsing + mom3 floor.
-        if bool(
-            getattr(settings, "momentum_rally_index_turn_trust_premium_fade", True)
-        ):
-            from app.engines.chop_day_guards import resolve_chop_day_mode_from_state
-
-            dm = ""
-            try:
-                from app.engines.auto_trader import get_state
-
-                dm = resolve_chop_day_mode_from_state(get_state()).strip().upper()
-            except Exception:
-                dm = ""
-            if dm == "MOMENTUM RALLY":
-                mom5_floor = float(
-                    getattr(
-                        settings,
-                        "momentum_rally_index_turn_trust_min_mom5_pct",
-                        -0.35,
-                    )
-                    or -0.35
-                )
-                mom3_floor = float(
-                    getattr(
-                        settings,
-                        "momentum_rally_index_turn_trust_min_mom3_pct",
-                        -0.55,
-                    )
-                    or -0.55
-                )
-                if (
-                    premium_momentum_5s >= mom5_floor - 1e-9
-                    and premium_momentum_3s >= mom3_floor - 1e-9
-                ):
-                    return False, "momentum_rally_index_turn_fade_ok"
 
     min_mom = settings.execution_chart_min_premium_momentum_pct
     from app.engines.morning_exec_fade import premium_live_fade_blocks_now

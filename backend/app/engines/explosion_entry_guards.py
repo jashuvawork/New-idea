@@ -419,7 +419,6 @@ def explosion_entry_window_blocked(
     top_must_take: bool = False,
     squeeze_early_base: bool = False,
     bullish_local_base: bool = False,
-    alert: Optional[dict[str, Any]] = None,
 ) -> tuple[bool, str]:
     """Hard-block EXPLOSIVE entries outside the active early window.
 
@@ -501,15 +500,6 @@ def explosion_entry_window_blocked(
         )
         if bullish_floor > 0:
             lo = min(lo, bullish_floor)
-    if isinstance(alert, dict) and alert.get("newSessionBase"):
-        from app.engines.new_session_base import (
-            alert_pad_move_pct,
-            new_session_base_entry_floors,
-        )
-
-        floors = new_session_base_entry_floors(settings)
-        lo = min(lo, floors["minMovePct"])
-        hi = min(hi, floors["maxMovePct"])
     try:
         max_credible = float(
             getattr(settings, "session_move_max_credible_pct", 500.0)
@@ -525,12 +515,6 @@ def explosion_entry_window_blocked(
 
     # Primary: local pad / off-low — never day% when a pad exists.
     pad = effective_local_base_move_pct(explosion_event, ict)
-    if isinstance(alert, dict) and alert.get("newSessionBase"):
-        from app.engines.new_session_base import alert_pad_move_pct
-
-        ap = alert_pad_move_pct(alert)
-        if ap >= 0:
-            pad = ap
     if pad > 0:
         if pad < lo:
             return True, f"entry_window_local_low_{pad:.0f}%"
@@ -602,15 +586,6 @@ def immature_explosion_blocked(
         if getattr(settings, "explosion_chase_use_local_base", True)
         else 0.0
     )
-    if isinstance(alert, dict) and alert.get("newSessionBase"):
-        from app.engines.new_session_base import (
-            alert_pad_move_pct,
-            new_session_base_entry_floors,
-        )
-
-        ap = alert_pad_move_pct(alert)
-        if ap >= 0:
-            base_move = ap
     structured_pad = bool(ict is not None) and (
         bool(getattr(ict, "local_swing_base", False))
         or bool(getattr(ict, "flat_then_vertical", False))
@@ -705,13 +680,6 @@ def immature_explosion_blocked(
         if bullish_day_context_active(day_mode=_bd_day_mode, confidence_tier=_bd_conf_tier):
             bd = bullish_day_first_lift_floors(settings)
             local_floor = min(local_floor, bd["immatureLocalBaseMinMove"])
-        if isinstance(alert, dict) and alert.get("newSessionBase"):
-            from app.engines.new_session_base import new_session_base_entry_floors
-
-            local_floor = min(
-                local_floor,
-                new_session_base_entry_floors(settings)["minMovePct"],
-            )
         if base_move >= local_floor:
             return False, ""
         return True, f"immature_local_base_{base_move:.1f}%"
@@ -1099,112 +1067,6 @@ def post_peak_chase_blocked(
             if session_run >= min_run and current >= sp * (1.0 - near_top):
                 return True, "explosion_post_peak_chase_session"
     return False, ""
-
-
-def explosion_session_rip_fall_entry_blocked(
-    explosion_event: Any,
-    *,
-    settings: Any = None,
-    velocity_3s: float | None = None,
-    momentum5_pct: float | None = None,
-    snap: Any = None,
-) -> tuple[bool, str, dict[str, Any]]:
-    """Block entries on the fall leg after a large session rip — not at base/trough.
-
-    Nov 25 live: SENSEX 83600 PE ripped to ~₹550 then filled ~₹429 on rollover while
-    session trough sat ~₹170–200. Genuine base entries sit near the session low; this
-    only blocks elevated fall-leg fills when momentum is cooling.
-  Symmetric CE/PE."""
-    settings = settings or get_settings()
-    meta: dict[str, Any] = {}
-    if not bool(getattr(settings, "explosion_session_rip_fall_entry_block_enabled", True)):
-        return False, "", meta
-    if explosion_event is None:
-        return False, "", meta
-    sym = str(getattr(explosion_event, "symbol", "") or "")
-    side = getattr(explosion_event, "side", None)
-    strike = float(getattr(explosion_event, "strike", 0) or 0)
-    current = float(getattr(explosion_event, "premium", 0) or 0)
-    if not sym or side is None or strike <= 0 or current <= 0:
-        return False, "", meta
-
-    v3 = velocity_3s
-    if v3 is None:
-        v3 = float(getattr(explosion_event, "velocity_3s", 0) or 0)
-    mom5 = momentum5_pct
-    if mom5 is None:
-        pc = getattr(explosion_event, "premium_chart", None)
-        if pc is not None:
-            mom5 = float(getattr(pc, "momentum5Pct", 0) or 0)
-
-    try:
-        from app.engines.explosion_detector import (
-            get_session_low_premium,
-            get_session_peak_premium,
-        )
-
-        session_low = float(get_session_low_premium(sym, strike, side) or 0)
-        session_peak = float(get_session_peak_premium(sym, strike, side) or 0)
-    except Exception:
-        return False, "", meta
-    if session_low <= 0 or session_peak <= 0:
-        return False, "", meta
-
-    session_run = (session_peak - session_low) / session_low
-    min_run = float(
-        getattr(settings, "explosion_session_rip_fall_min_session_run_pct", 0.35) or 0.35
-    )
-    if session_run < min_run - 1e-6:
-        return False, "", meta
-
-    lift_from_trough = (current - session_low) / session_low
-    near_trough_cap = float(
-        getattr(settings, "explosion_session_rip_fall_near_trough_max_lift_pct", 0.18)
-        or 0.18
-    )
-    if lift_from_trough <= near_trough_cap + 1e-6:
-        meta["sessionRipFallExempt"] = "near_session_trough"
-        return False, "", meta
-
-    fall_from_peak = (session_peak - current) / session_peak
-    min_fall = float(
-        getattr(settings, "explosion_session_rip_fall_min_fall_from_peak_pct", 0.08) or 0.08
-    )
-    if fall_from_peak < min_fall - 1e-6:
-        return False, "", meta
-
-    min_lift = float(
-        getattr(settings, "explosion_session_rip_fall_min_lift_from_trough_pct", 0.28) or 0.28
-    )
-    if lift_from_trough < min_lift - 1e-6:
-        return False, "", meta
-
-    max_v3 = float(
-        getattr(settings, "explosion_session_rip_fall_max_velocity_3s", 1.25) or 1.25
-    )
-    max_mom5 = float(
-        getattr(settings, "explosion_session_rip_fall_max_momentum5_pct", 8.0) or 8.0
-    )
-    hot_rip = v3 >= max_v3
-    if mom5 is not None and mom5 >= max_mom5:
-        hot_rip = True
-    if hot_rip:
-        return False, "", meta
-
-    meta.update(
-        {
-            "sessionRipFallBlock": True,
-            "sessionRunPct": round(session_run * 100, 1),
-            "fallFromPeakPct": round(fall_from_peak * 100, 1),
-            "liftFromTroughPct": round(lift_from_trough * 100, 1),
-            "sessionPeakPremium": round(session_peak, 2),
-            "sessionLowPremium": round(session_low, 2),
-            "velocity3s": round(v3, 2),
-        }
-    )
-    if mom5 is not None:
-        meta["premiumMomentum5Pct"] = round(mom5, 2)
-    return True, "explosion_session_rip_fall_entry", meta
 
 
 def _session_trough_lift_confirmed(
@@ -1915,12 +1777,9 @@ def _post_session_win(state: Any) -> tuple[bool, dict[str, Any]]:
 
     last = recent[-1]
     pnl = float(getattr(last, "pnl_inr", 0) or 0)
-    last_side = getattr(last, "side", None)
-    last_side_val = str(getattr(last_side, "value", last_side) or "").upper()
     meta = {
         "lastPnlInr": round(pnl, 2),
         "lastExitReason": str(getattr(last, "exit_reason", "") or "").lower(),
-        "lastWinSide": last_side_val,
         "postSessionWin": True,
         "recentWinCount": len(wins),
     }
@@ -2001,12 +1860,6 @@ def fresh_near_local_base(
         meta["freshNearBaseReason"] = "early_radar_pad_ready"
         return True, meta
 
-    if resolved.get("newSessionBase"):
-        kind = str(resolved.get("newBaseKind") or "identified")
-        meta["freshNearBaseReason"] = f"new_session_base_{kind}"
-        meta["effectiveBasePremium"] = resolved.get("effectiveBasePremium")
-        return True, meta
-
     if local_pad <= fresh_max + 1e-6:
         meta["freshNearBaseReason"] = "near_base_pad"
         return True, meta
@@ -2049,63 +1902,10 @@ def armed_base_late_entry_blocked(
     return False, ""
 
 
-def _live_post_win_hard_block_active(settings: Any) -> bool:
-    """Mega-session / extended blocks: armed paper book + live when not live-only."""
-    live_only = getattr(settings, "fake_trap_post_win_mega_session_block_live_only", False)
-    if isinstance(live_only, bool) and not live_only:
-        from app.engines.live_paper_parity import armed_trading_book_applies_entry_gates
-
-        return armed_trading_book_applies_entry_gates(settings)
-    from app.engines.live_paper_parity import is_live_execution
-
-    return is_live_execution(settings)
-
-
-def post_win_mega_session_reentry_blocked(
-    session_move: float,
-    *,
-    settings: Any = None,
-) -> tuple[bool, dict[str, Any]]:
-    """After session win, block when the option session rip is already printed (Nov26 84400)."""
-    settings = settings or get_settings()
-    meta: dict[str, Any] = {}
-    if not bool(getattr(settings, "fake_trap_post_win_mega_session_block_enabled", True)):
-        return False, meta
-    if not _live_post_win_hard_block_active(settings):
-        return False, meta
-    cap_raw = getattr(settings, "fake_trap_post_win_mega_session_move_pct", 40.0)
-    try:
-        cap = float(cap_raw if cap_raw is not None else 40.0)
-    except (TypeError, ValueError):
-        cap = 40.0
-    if float(session_move or 0) + 1e-6 < cap:
-        return False, meta
-    meta.update({
-        "postWinMegaSessionBlock": True,
-        "sessionMovePct": round(float(session_move or 0), 2),
-        "megaSessionCapPct": round(cap, 2),
-    })
-    return True, meta
-
-
-def _post_win_side_continuation_waives_chase_gates(
-    session_move: float,
-    *,
-    settings: Any = None,
-) -> bool:
-    settings = settings or get_settings()
-    cap = float(
-        getattr(settings, "fake_trap_post_win_continuation_max_session_move_pct", 45.0)
-        or 45.0
-    )
-    return float(session_move or 0) + 1e-6 < cap
-
-
 def post_win_fresh_near_base_blocked(
     candidate: Any,
     *,
     local_pad: float,
-    session_move: float = 0.0,
     ict: Any = None,
     state: Any = None,
     alert: Optional[dict[str, Any]] = None,
@@ -2123,39 +1923,20 @@ def post_win_fresh_near_base_blocked(
     if not post_session_win:
         return False, "", meta
 
-    mega, mega_meta = post_win_mega_session_reentry_blocked(
-        session_move, settings=settings,
-    )
-    meta.update(mega_meta)
-    if mega:
-        meta.update({
-            "fakeExplosionTrap": True,
-            "action": "block",
-            "psychologyEscalate": "FOMO",
-        })
-        return True, "fake_explosion_trap_post_win_mega_session", meta
-
     snap = getattr(candidate, "snap", None)
     sym = str(getattr(candidate, "symbol", "") or "").upper()
     from app.engines.pe_win_ce_mirror import session_win_side_continuation_ok
 
-    if _post_win_side_continuation_waives_chase_gates(session_move, settings=settings):
-        cont_ok, cont_reason, cont_meta = session_win_side_continuation_ok(
-            getattr(candidate, "side", ""),
-            state,
-            snap,
-            sym,
-            strike=float(getattr(candidate, "strike", 0) or 0),
-            premium=float(getattr(candidate, "premium", 0) or 0),
-            velocity_3s=float(
-                getattr(getattr(candidate, "explosion_event", None), "velocity_3s", 0) or 0
-            ),
-            alert=alert if isinstance(alert, dict) else None,
-        )
-        if cont_ok:
-            meta["sessionWinSideContinuation"] = cont_reason
-            meta.update(cont_meta)
-            return False, "", meta
+    cont_ok, cont_reason, cont_meta = session_win_side_continuation_ok(
+        getattr(candidate, "side", ""),
+        state,
+        snap,
+        sym,
+    )
+    if cont_ok:
+        meta["sessionWinSideContinuation"] = cont_reason
+        meta.update(cont_meta)
+        return False, "", meta
 
     fresh, fresh_meta = fresh_near_local_base(
         local_pad=local_pad, ict=ict, alert=alert, settings=settings,
@@ -2196,18 +1977,6 @@ def _post_win_extended_chase_blocked(
     if not post_session_win:
         return False, "", meta
 
-    mega, mega_meta = post_win_mega_session_reentry_blocked(
-        session_move, settings=settings,
-    )
-    meta.update(mega_meta)
-    if mega:
-        meta.update({
-            "fakeExplosionTrap": True,
-            "action": "block",
-            "psychologyEscalate": "FOMO",
-        })
-        return True, "fake_explosion_trap_post_win_mega_session", meta
-
     from app.engines.paper_lab_base_rip import paper_lab_extended_chase_waive
 
     if paper_lab_extended_chase_waive(
@@ -2223,23 +1992,16 @@ def _post_win_extended_chase_blocked(
     sym = str(getattr(candidate, "symbol", "") or "").upper()
     from app.engines.pe_win_ce_mirror import session_win_side_continuation_ok
 
-    if _post_win_side_continuation_waives_chase_gates(session_move, settings=settings):
-        cont_ok, cont_reason, cont_meta = session_win_side_continuation_ok(
-            getattr(candidate, "side", ""),
-            state,
-            snap,
-            sym,
-            strike=float(getattr(candidate, "strike", 0) or 0),
-            premium=float(getattr(candidate, "premium", 0) or 0),
-            velocity_3s=float(v3 or 0),
-            alert=getattr(candidate, "alert", None)
-            if isinstance(getattr(candidate, "alert", None), dict)
-            else None,
-        )
-        if cont_ok:
-            meta["sessionWinSideContinuation"] = cont_reason
-            meta.update(cont_meta)
-            return False, "", meta
+    cont_ok, cont_reason, cont_meta = session_win_side_continuation_ok(
+        getattr(candidate, "side", ""),
+        state,
+        snap,
+        sym,
+    )
+    if cont_ok:
+        meta["sessionWinSideContinuation"] = cont_reason
+        meta.update(cont_meta)
+        return False, "", meta
 
     pad_floor = float(
         getattr(settings, "tier_promotion_pad_chase_min_base_rel_pct", 8.0) or 8.0
@@ -2548,7 +2310,6 @@ def detect_fake_explosion_trap(
 
     chop_regime = _regime_chopish(snap, settings=settings)
     midday = _midday_chop_active()
-    dm_chop = False
     if bool(getattr(settings, "chopish_midday_union_enabled", True)):
         chopish = chop_regime or midday
     else:
@@ -2569,18 +2330,6 @@ def detect_fake_explosion_trap(
             getattr(settings, "explosion_early_window_max_move_pct", 65.0) or 65.0
         )
     local_pad = float(effective_local_base_move_pct(event, ict) or 0.0)
-    from app.engines.day_mode_counter_trap import day_mode_counter_side_trap_chopish
-
-    dm_chop, dm_meta = day_mode_counter_side_trap_chopish(
-        candidate.side,
-        snap,
-        state,
-        local_pad=local_pad,
-        settings=settings,
-    )
-    if dm_chop:
-        chopish = True
-        meta.update(dm_meta)
     local_max = float(
         getattr(settings, "explosion_local_base_chase_max_move_pct", 65.0) or 65.0
     )
@@ -2613,8 +2362,6 @@ def detect_fake_explosion_trap(
     flags: list[str] = []
     if chop_regime:
         flags.append("chop_regime")
-    if dm_chop:
-        flags.append("day_mode_counter_side")
     if midday:
         flags.append("midday_chop")
     if elite_hot:
@@ -2761,44 +2508,6 @@ def detect_fake_explosion_trap(
             })
             return True, "fake_explosion_trap_post_win_cold_velocity", meta
 
-    if post_session_win and bool(
-        getattr(settings, "fake_trap_post_win_opposite_breadth_block_enabled", True)
-    ):
-        last_win_side = str(meta.get("lastWinSide") or "").upper()
-        side_raw = getattr(candidate, "side", None)
-        side_val = str(getattr(side_raw, "value", side_raw) or "").upper()
-        opposite_leg = bool(
-            last_win_side
-            and side_val
-            and last_win_side in ("CALL", "PUT")
-            and side_val in ("CALL", "PUT")
-            and last_win_side != side_val
-        )
-        bias = ""
-        breadth_aligned = False
-        if snap is not None:
-            br = getattr(snap, "breadth", None)
-            if isinstance(br, dict):
-                bias = str(br.get("bias") or "").upper()
-                breadth_aligned = bool(br.get("aligned"))
-            elif br is not None:
-                bias = str(getattr(br, "bias", "") or "").upper()
-                breadth_aligned = bool(getattr(br, "aligned", False))
-        misaligned = (side_val == "CALL" and bias == "BEARISH") or (
-            side_val == "PUT" and bias == "BULLISH"
-        )
-        if opposite_leg and misaligned and breadth_aligned and bias in ("BULLISH", "BEARISH"):
-            meta.update({
-                "fakeExplosionTrap": True,
-                "action": "block",
-                "psychologyEscalate": "FOMO",
-                "postWinOppositeBreadthBlock": True,
-                "breadthBias": bias,
-                "conflictFlags": flags + ["post_session_win", "opposite_breadth"],
-                "conflictCount": len(flags) + 2,
-            })
-            return True, "fake_explosion_trap_post_win_opposite_breadth", meta
-
     if post_win and not _post_win_top_confidence_allows(candidate, v3=v3, snap=snap):
         meta.update({
             "fakeExplosionTrap": True,
@@ -2812,7 +2521,6 @@ def detect_fake_explosion_trap(
     fresh_block, fresh_reason, fresh_meta = post_win_fresh_near_base_blocked(
         candidate,
         local_pad=local_pad,
-        session_move=move,
         ict=ict,
         state=state,
         alert=getattr(candidate, "alert", None)
@@ -3130,107 +2838,6 @@ def _trap_soft_cap_must_honor(trap_meta: dict[str, Any]) -> bool:
     return chopish and (elite_hot or int(trap_meta.get("conflictCount") or 0) >= 3)
 
 
-_HARD_TRAP_BLOCK_FLAGS = (
-    "postWinTopConfidenceBlock",
-    "postWinOppositeBreadthBlock",
-    "postWinChopAfternoon",
-    "postWinAfternoonLatchBlock",
-    "postWinAfternoonBlock",
-    "postWinVelocityBlock",
-)
-
-
-def fake_trap_bypass_disallowed(
-    trap_meta: Optional[dict[str, Any]],
-    *,
-    settings: Any = None,
-) -> bool:
-    """When True, building-rip / top-must-take must not clear action=block traps."""
-    settings = settings or get_settings()
-    if not bool(getattr(settings, "fake_trap_honor_hard_action_block", True)):
-        return False
-    meta = trap_meta or {}
-    if str(meta.get("action") or "") != "block":
-        return False
-    return any(meta.get(flag) for flag in _HARD_TRAP_BLOCK_FLAGS)
-
-
-def fake_trap_entry_rejected(
-    trap_meta: Optional[dict[str, Any]],
-    *,
-    settings: Any = None,
-    must_take: bool = False,
-    candidate: Any = None,
-    snap: Any = None,
-    trap_reason: str = "",
-    building_rip_ready: bool = False,
-) -> tuple[bool, str]:
-    """Return (reject, funnel_reason). Honors action=block without building-rip bypass."""
-    settings = settings or get_settings()
-    meta = trap_meta or {}
-    if fake_trap_bypass_disallowed(meta, settings=settings):
-        return True, fake_explosion_trap_reject_reason(
-            meta, trap_reason=trap_reason,
-        )
-
-    from app.engines.building_ftv_gates import (
-        building_rip_bypasses_fake_trap,
-        top_must_take_bypasses_fake_trap,
-    )
-
-    alert = getattr(candidate, "alert", None) if candidate is not None else None
-    if top_must_take_bypasses_fake_trap(
-        must_take=must_take,
-        alert=alert if isinstance(alert, dict) else None,
-        candidate=candidate,
-        snap=snap,
-    ):
-        return False, ""
-
-    action = str(meta.get("action") or "")
-    if (
-        action == "block"
-        and bool(getattr(settings, "fake_trap_block_denies_building_rip_bypass", True))
-    ):
-        if building_rip_ready:
-            return False, ""
-        from app.engines.building_ftv_gates import ARMED_BASE_GRADE_A_READY_REASONS
-
-        rr = ""
-        al = getattr(candidate, "alert", None) if candidate is not None else None
-        if candidate is not None:
-            pre = getattr(candidate, "pretrade_meta", None) or {}
-            if isinstance(pre, dict):
-                rr = str(
-                    pre.get("ictBaseReadinessReason")
-                    or pre.get("firstLiftReadinessReason")
-                    or ""
-                )
-        if isinstance(al, dict):
-            rr = rr or str(
-                al.get("ictBaseReadinessReason")
-                or al.get("firstLiftReadinessReason")
-                or ""
-            )
-        if rr in ARMED_BASE_GRADE_A_READY_REASONS:
-            return False, ""
-        if isinstance(al, dict) and bool(al.get("indexHelpersConfirm")):
-            if building_rip_bypasses_fake_trap(candidate=candidate):
-                return False, ""
-        return True, fake_explosion_trap_reject_reason(
-            meta, trap_reason=trap_reason,
-        )
-
-    if building_rip_ready or building_rip_bypasses_fake_trap(candidate=candidate):
-        return False, ""
-
-    if action == "block" or meta.get("fakeExplosionTrap"):
-        return True, fake_explosion_trap_reject_reason(
-            meta, trap_reason=trap_reason,
-        )
-    return False, ""
-
-
 def fake_explosion_trap_reject_reason(
     trap_meta: Optional[dict[str, Any]],
     *,
@@ -3250,8 +2857,6 @@ def fake_explosion_trap_reject_reason(
         ("postWinAfternoonBlock", "fake_explosion_trap_post_win_afternoon"),
         ("postWinVelocityBlock", "fake_explosion_trap_post_win_cold_velocity"),
         ("postWinTopConfidenceBlock", "fake_explosion_trap_post_win_not_top_confidence"),
-        ("postWinOppositeBreadthBlock", "fake_explosion_trap_post_win_opposite_breadth"),
-        ("postWinMegaSessionBlock", "fake_explosion_trap_post_win_mega_session"),
     ):
         if meta.get(flag):
             return code

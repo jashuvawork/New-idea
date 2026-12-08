@@ -7,19 +7,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.engines.explosion_detector import ExplosionEvent
-from app.config import Settings
 from app.engines.explosion_entry_guards import (
     cap_fake_explosion_trap_lots,
     detect_fake_explosion_trap,
     fake_explosion_trap_reject_reason,
-    fake_trap_bypass_disallowed,
-    fake_trap_entry_rejected,
     post_win_afternoon_explosion_latched,
     record_post_win_afternoon_trap_reject,
     reset_post_win_afternoon_trap_latch,
 )
-from app.engines.building_ftv_gates import top_must_take_bypasses_fake_trap
-from app.models.schemas import Breadth
 from app.engines.ict_breakout_monitor import ICTBreakoutSignal
 from app.engines.pretrade_validator import TradeRecord
 from app.models.schemas import MarketPhase, Regime, Side, SpotChart, SymbolSnapshot
@@ -912,93 +907,6 @@ def test_post_win_extended_chase_allows_hot_reacceleration(
 
 @patch("app.engines.explosion_entry_guards.get_settings")
 @patch("app.engines.moneyness.get_settings")
-def test_post_win_mega_session_blocks_nov26_sensex_84400_style(
-    mock_money_settings, mock_settings,
-):
-    """After CE win, 87% session rip with small pad must not re-enter on live."""
-    cfg = _settings()
-    cfg.enable_live_trading = True
-    cfg.auto_trading_enabled = True
-    cfg.fake_trap_post_win_mega_session_block_enabled = True
-    cfg.fake_trap_post_win_mega_session_move_pct = 40.0
-    mock_settings.return_value = cfg
-    mock_money_settings.return_value = cfg
-
-    snap = _snap(regime=Regime.TREND_EXPANSION, or_pos="ABOVE")
-    snap.symbol = "SENSEX"
-    event = _event(daily=87.0, v3=5.61, tier="ELITE", strike=84400.0)
-    event.symbol = "SENSEX"
-    cand = _candidate(event, snap)
-    cand.pretrade_meta = {"causalRanking": {"topRankEligible": True, "fullSleeveEligible": True}}
-
-    ict = _confirmed_ict(6.35)
-    ict.base_relative_move_pct = 6.35
-    ict.session_move_pct = 87.49
-
-    with patch(
-        "app.engines.pretrade_validator.collect_session_trades",
-        return_value=[
-            TradeRecord(
-                symbol="NIFTY",
-                side=Side.CALL,
-                pnl_inr=7308.6,
-                exit_reason="explosion_profit_ladder_peak_keep",
-                strike=25800.0,
-            ),
-        ],
-    ), patch("app.engines.explosion_entry_guards._midday_chop_active", return_value=False):
-        blocked, reason, meta = detect_fake_explosion_trap(
-            cand, snap, state=MagicMock(), ict=ict,
-        )
-
-    assert blocked is True
-    assert reason == "fake_explosion_trap_post_win_mega_session"
-    assert meta.get("postWinMegaSessionBlock") is True
-    assert meta.get("action") == "block"
-
-
-@patch("app.engines.explosion_entry_guards.get_settings")
-@patch("app.engines.moneyness.get_settings")
-def test_post_win_mega_session_inactive_when_paper_only(
-    mock_money_settings, mock_settings,
-):
-    cfg = _settings()
-    cfg.enable_live_trading = False
-    cfg.auto_trading_enabled = False
-    mock_settings.return_value = cfg
-    mock_money_settings.return_value = cfg
-
-    from app.engines.explosion_entry_guards import post_win_mega_session_reentry_blocked
-
-    hit, meta = post_win_mega_session_reentry_blocked(87.0, settings=cfg)
-    assert hit is False
-    assert not meta.get("postWinMegaSessionBlock")
-
-
-@patch("app.engines.explosion_entry_guards.get_settings")
-@patch("app.engines.moneyness.get_settings")
-def test_post_win_mega_session_blocks_on_armed_paper_book(
-    mock_money_settings, mock_settings,
-):
-    cfg = _settings()
-    cfg.enable_live_trading = False
-    cfg.auto_trading_enabled = True
-    cfg.paper_trading = True
-    cfg.fake_trap_post_win_mega_session_block_enabled = True
-    cfg.fake_trap_post_win_mega_session_move_pct = 40.0
-    cfg.fake_trap_post_win_mega_session_block_live_only = False
-    mock_settings.return_value = cfg
-    mock_money_settings.return_value = cfg
-
-    from app.engines.explosion_entry_guards import post_win_mega_session_reentry_blocked
-
-    hit, meta = post_win_mega_session_reentry_blocked(87.0, settings=cfg)
-    assert hit is True
-    assert meta.get("postWinMegaSessionBlock")
-
-
-@patch("app.engines.explosion_entry_guards.get_settings")
-@patch("app.engines.moneyness.get_settings")
 def test_post_win_extended_chase_allows_fresh_near_base_entry(
     mock_money_settings, mock_settings,
 ):
@@ -1051,119 +959,3 @@ def test_fake_trap_reject_reason_never_bare_block():
     assert fake_explosion_trap_reject_reason(
         {"action": "block", "postWinVelocityBlock": True, "fakeExplosionTrap": True},
     ) == "fake_explosion_trap_post_win_cold_velocity"
-
-
-def test_fake_trap_bypass_disallowed_on_post_win_hard_block():
-    meta = {
-        "action": "block",
-        "fakeExplosionTrap": True,
-        "postWinTopConfidenceBlock": True,
-    }
-    assert fake_trap_bypass_disallowed(meta, settings=Settings())
-    assert top_must_take_bypasses_fake_trap(must_take=True, alert={"tier": "ELITE"})
-    assert fake_explosion_trap_reject_reason(meta) == (
-        "fake_explosion_trap_post_win_not_top_confidence"
-    )
-
-
-def test_fake_trap_entry_rejected_on_action_block_despite_building_rip():
-    """Nov26 SENSEX 83900 CE pattern — block must win over fast_bullish building rip."""
-    meta = {
-        "fakeExplosionTrap": True,
-        "action": "block",
-        "conflictFlags": [
-            "midday_chop",
-            "elite_hot",
-            "post_small_win",
-            "post_session_win",
-        ],
-        "psychologyEscalate": "FOMO",
-    }
-    cand = MagicMock()
-    cand.alert = {
-        "ictBuildingRipReady": True,
-        "buildingLiftHelping": True,
-        "ictBaseReadinessReason": "fast_bullish",
-    }
-    reject, reason = fake_trap_entry_rejected(
-        meta, must_take=False, candidate=cand, settings=Settings(),
-    )
-    assert reject
-    assert reason == "fake_explosion_trap_block"
-
-
-def test_fake_trap_entry_allowed_on_cut_size_with_building_rip():
-    meta = {
-        "fakeExplosionTrap": True,
-        "action": "cut_size",
-        "lotCap": 8,
-    }
-    cand = MagicMock()
-    cand.alert = {
-        "ictBuildingRipReady": True,
-        "buildingLiftHelping": True,
-    }
-    reject, _ = fake_trap_entry_rejected(meta, candidate=cand, settings=Settings())
-    assert not reject
-
-
-def test_fake_trap_action_block_allows_must_take_only():
-    meta = {"fakeExplosionTrap": True, "action": "block"}
-    reject, _ = fake_trap_entry_rejected(
-        meta,
-        must_take=True,
-        candidate=MagicMock(alert={"tier": "ELITE"}),
-        settings=Settings(),
-    )
-    assert not reject
-
-
-def test_fake_trap_action_block_allows_grade_a_armed_base():
-    meta = {"fakeExplosionTrap": True, "action": "block"}
-    cand = MagicMock()
-    cand.alert = {"ictBaseReadinessReason": "armed_base_option_led_ready"}
-    cand.pretrade_meta = {}
-    reject, _ = fake_trap_entry_rejected(meta, candidate=cand, settings=Settings())
-    assert not reject
-
-
-@patch("app.engines.explosion_entry_guards.get_settings")
-@patch("app.engines.moneyness.get_settings")
-@patch("app.engines.explosion_entry_guards.collect_session_trades", create=True)
-def test_post_win_opposite_breadth_blocks_put_when_bullish(
-    mock_collect, mock_money_settings, mock_settings,
-):
-    """Nov25 SENSEX PE after CE win with BULLISH breadth — no live fill."""
-    cfg = _settings(
-        fake_trap_post_win_opposite_breadth_block_enabled=True,
-    )
-    mock_settings.return_value = cfg
-    mock_money_settings.return_value = cfg
-
-    snap = _snap(regime=Regime.TREND_EXPANSION, or_pos="ABOVE")
-    snap.symbol = "SENSEX"
-    snap.breadth = Breadth(score=75.0, bias="BULLISH", aligned=True, source="blended")
-    put_event = _event(daily=35.0, v3=2.5, tier="ELITE", strike=83600.0)
-    put_event.side = Side.PUT
-    put_event.symbol = "SENSEX"
-    cand = _candidate(put_event, snap, score=367.0)
-
-    with patch(
-        "app.engines.pretrade_validator.collect_session_trades",
-        return_value=[
-            TradeRecord(
-                symbol="SENSEX",
-                side="CALL",
-                pnl_inr=2712.0,
-                exit_reason="explosion_tp_rung_floor",
-                strike=84400.0,
-            )
-        ],
-    ), patch("app.engines.explosion_entry_guards._midday_chop_active", return_value=False):
-        blocked, reason, meta = detect_fake_explosion_trap(
-            cand, snap, state=MagicMock(), ict=_confirmed_ict(35.0),
-        )
-
-    assert blocked is True
-    assert reason == "fake_explosion_trap_post_win_opposite_breadth"
-    assert meta.get("postWinOppositeBreadthBlock") is True

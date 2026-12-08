@@ -1014,7 +1014,6 @@ def check_explosion_entry(
         event, ict=ict_live, top_must_take=must_take,
         squeeze_early_base=squeeze_early_base_active(event, snap),
         bullish_local_base=bool(bullish_base.get("active")),
-        alert=alert if isinstance(alert, dict) else None,
     )
     if window_blocked and not first_lift_ready and not early_pad:
         return False, window_reason
@@ -2089,75 +2088,6 @@ def peak_capture_profit_lock_reason(
     return "explosion_peak_capture"
 
 
-def _observed_worst_pnl(trade: PaperTrade, *, pnl_pts: float) -> float:
-    ctx = trade.entryContext or {}
-    try:
-        worst = float(
-            getattr(trade, "worstPnlPoints", 0)
-            or ctx.get("worstPnlPoints")
-            or 0
-        )
-    except (TypeError, ValueError):
-        worst = 0.0
-    return min(worst, float(pnl_pts))
-
-
-def loss_recovery_entry_snatch_reason(
-    trade: PaperTrade,
-    *,
-    pnl_pts: float,
-    hold_seconds: float,
-    max_profit: bool = False,
-    live_velocity_3s: float = 0.0,
-) -> Optional[str]:
-    """Book a few points when a losing trade revisits entry green then fades again.
-
-    Weak CE / PE slides often bounce to breakeven / +2–8pt while index charts stay
-    bullish; near-base hold and bullish deferrals then block normal peak-fade locks.
-    """
-    settings = get_settings()
-    if not bool(getattr(settings, "explosion_loss_recovery_snatch_enabled", True)):
-        return None
-    if max_profit and bool(
-        getattr(settings, "explosion_loss_recovery_skip_max_profit", True)
-    ):
-        return None
-    min_hold = float(
-        getattr(settings, "explosion_loss_recovery_min_hold_seconds", 45.0) or 45.0
-    )
-    if hold_seconds < min_hold:
-        return None
-
-    underwater_min = float(
-        getattr(settings, "explosion_loss_recovery_min_underwater_pts", 8.0) or 8.0
-    )
-    worst = _observed_worst_pnl(trade, pnl_pts=pnl_pts)
-    if worst > -underwater_min:
-        return None
-
-    profit_lo = float(
-        getattr(settings, "explosion_loss_recovery_profit_min_pts", 0.35) or 0.35
-    )
-    profit_hi = float(
-        getattr(settings, "explosion_loss_recovery_profit_max_pts", 9.0) or 9.0
-    )
-    if pnl_pts < profit_lo or pnl_pts > profit_hi:
-        return None
-
-    max_v3 = float(
-        getattr(settings, "explosion_loss_recovery_max_velocity_3s", 0.25) or 0.25
-    )
-    if live_velocity_3s > max_v3:
-        return None
-
-    if not _premium_rolling_over(
-        trade, settings=settings, live_velocity_3s=live_velocity_3s,
-    ):
-        return None
-
-    return "explosion_loss_recovery_snatch"
-
-
 def peak_fade_profit_lock_reason(
     trade: PaperTrade,
     *,
@@ -2474,18 +2404,10 @@ def peak_velocity_reversal_keep_reason(
 
 
 def _never_green_min_hold_seconds(trade: PaperTrade, settings: Any) -> float:
-    """Minimum hold before never-green hard stop — longer on ELITE/EXPLODING."""
+    """Minimum hold before never-green hard stop (0–1 DTE: near-expiry price stop hold)."""
     if near_expiry_price_stop_active(trade, settings=settings):
         return _near_expiry_price_stop_min_hold(trade, settings=settings)
-    base = _cfg_float(settings, "never_green_hard_stop_min_hold_seconds", 300.0)
-    ctx = getattr(trade, "entryContext", None) or {}
-    tier = str(ctx.get("explosionTier") or "").upper()
-    if tier in ("ELITE", "EXPLODING"):
-        elite = _cfg_float(
-            settings, "never_green_hard_stop_elite_min_hold_seconds", 600.0
-        )
-        return max(base, elite)
-    return base
+    return _cfg_float(settings, "never_green_hard_stop_min_hold_seconds", 300.0)
 
 
 def _planned_stop_points(trade: PaperTrade) -> float:
@@ -2536,6 +2458,7 @@ def planned_stop_price_exit_reason(
     return None
 
 
+
 def never_green_hard_stop_reason(
     trade: PaperTrade,
     *,
@@ -2549,8 +2472,8 @@ def never_green_hard_stop_reason(
 
     The elite min-hold (600s) defers ``adaptive_stop_loss``. This stop is not
     deferred and is the same for CALL and PUT. It waits
-    ``never_green_hard_stop_min_hold_seconds`` (300; ELITE up to 900) so a dip
-    that then goes green is left alone.
+    ``never_green_hard_stop_min_hold_seconds`` (300) so a dip that then goes
+    green is left alone.
     """
     settings = settings or get_settings()
     if getattr(settings, "never_green_hard_stop_enabled", False) is not True:
@@ -2564,8 +2487,7 @@ def never_green_hard_stop_reason(
     stop_points = float(stop_points or 0)
     if stop_points <= 0:
         return None
-    min_hold = _never_green_min_hold_seconds(trade, settings)
-    if hold_seconds < min_hold:
+    if hold_seconds < _never_green_min_hold_seconds(trade, settings):
         return None
     green_max = max(
         0.5,
@@ -2994,8 +2916,6 @@ def evaluate_explosion_exit(
     params: Optional[ExplosionExitParams] = None,
     *,
     live_velocity_3s: float = 0.0,
-    symbol_snapshot: Any = None,
-    trader_state: Any = None,
 ) -> tuple[Optional[str], float]:
     """
     Explosion exits: hard SL when losing, trailing SL + TP while winning.
@@ -3060,21 +2980,6 @@ def evaluate_explosion_exit(
         chop_exit = _apply_elite_respected_early_exit(trade, chop_exit, settings=settings)
         if chop_exit:
             return chop_exit, pnl_inr
-
-        from app.engines.live_trade_thesis_monitor import live_wrong_side_thesis_exit_reason
-
-        thesis_exit = live_wrong_side_thesis_exit_reason(
-            trade,
-            symbol_snapshot,
-            trader_state,
-            pnl_pts=pnl_pts,
-            best=best,
-            hold_seconds=hold,
-            live_velocity_3s=v3,
-            settings=settings,
-        )
-        if thesis_exit:
-            return thesis_exit, pnl_inr
 
     # Failed launch: wait ≥1m, then scratch if premium is falling and not bullish.
     if not hold_to_sl and _failed_launch_exit_allowed(settings):
@@ -3228,16 +3133,6 @@ def evaluate_explosion_exit(
     )
     if reversal_keep:
         return reversal_keep, pnl_inr
-
-    recovery_snatch = loss_recovery_entry_snatch_reason(
-        trade,
-        pnl_pts=pnl_pts,
-        hold_seconds=hold,
-        max_profit=max_profit,
-        live_velocity_3s=v3,
-    )
-    if recovery_snatch:
-        return recovery_snatch, pnl_inr
 
     # Peak→fade toward losses: book remaining green / BE before hard SL.
     # Runs before trail-arm gates so unarmed trails cannot give winners back.

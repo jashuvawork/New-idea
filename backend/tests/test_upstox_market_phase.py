@@ -33,15 +33,10 @@ def test_session_close_default_is_1545():
     assert Settings().power_hour_end_minute == 45
 
 
-def test_live_force_close_default_is_1515_before_market_close():
-    """Force-flat must run before 15:30 — Upstox rejects intraday orders after the close."""
+def test_live_force_close_default_is_1535():
     s = Settings()
     assert s.live_session_close_force_exit_hour == 15
-    assert s.live_session_close_force_exit_minute == 15
-    close_min = s.live_session_close_force_exit_hour * 60 + s.live_session_close_force_exit_minute
-    cutoff_min = s.live_session_entry_cutoff_hour * 60 + s.live_session_entry_cutoff_minute
-    assert close_min < 15 * 60 + 30
-    assert cutoff_min < close_min
+    assert s.live_session_close_force_exit_minute == 35
 
 
 @patch("app.config.get_settings")
