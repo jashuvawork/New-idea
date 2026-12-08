@@ -123,6 +123,13 @@ class Settings(BaseSettings):
     live_broker_reconciliation_enabled: bool = True
     # Live open only after broker average price is known (no ghost strategy rows). #1006
     live_entry_require_broker_fill_enabled: bool = True
+    # Dec 08: a MARKET buy read as "fill incomplete" on the first order-book check
+    # filled a moment later and sat untracked (no stop, no 15:15 close). Keep checking
+    # for live_entry_fill_wait_seconds; if still unfilled, cancel at the broker and
+    # adopt whatever filled (full or partial) so the trade is always managed.
+    live_entry_fill_wait_seconds: float = 4.0
+    live_entry_fill_poll_seconds: float = 0.5
+    live_entry_cancel_unfilled_enabled: bool = True
     # Ignored. October 1 paper kept session lift on. Live does too.
     chop_live_disable_session_lift: bool = False
     # Ignored. October 1 paper never applied this blanket (it required live).
