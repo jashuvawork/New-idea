@@ -43,6 +43,8 @@ def _s(enabled=True, lift=12.0, wait=1800.0, gap=20.0, cut=0.0):
 @pytest.fixture(autouse=True)
 def _clean():
     lce.reset_lift_confirm()
+    # First _roll_day() in a worker clears history — roll before tests seed it.
+    lce._roll_day()
     yield
     lce.reset_lift_confirm()
 

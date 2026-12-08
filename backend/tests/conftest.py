@@ -139,6 +139,23 @@ def _freeze_market_clock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_wall_clock_entry_cutoff(request, monkeypatch):
+    """The 15:05 IST last-order clock reads the real time of day.
+
+    Without this, every test that opens a trade fails whenever the suite runs after
+    15:05 IST (Dec 08: five order-path tests). The cutoff's own tests opt out and
+    drive the clock explicitly.
+    """
+    if "entry_cutoff" in request.module.__name__:
+        yield
+        return
+    monkeypatch.setattr(
+        "app.engines.session_timing.after_entry_cutoff", lambda symbol=None: False
+    )
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_module_globals_between_tests():
     _reset_all_engine_globals()
     yield
