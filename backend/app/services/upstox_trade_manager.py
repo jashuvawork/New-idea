@@ -13,6 +13,7 @@ from app.engines.capital_allocator import (
     get_capital_snapshot,
     get_lot_sizes_meta,
 )
+from app.services.order_executor import broker_position_average_price
 from app.services.upstox import UpstoxClient
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -48,7 +49,7 @@ def _position(row: dict[str, Any]) -> dict[str, Any]:
         "overnightQuantity": int(_number(row, "overnight_quantity")),
         "buyQuantity": int(_number(row, "buy_quantity")),
         "sellQuantity": int(_number(row, "sell_quantity")),
-        "averagePrice": round(_number(row, "average_price"), 2),
+        "averagePrice": round(broker_position_average_price(row), 2),
         "lastPrice": round(_number(row, "last_price", "ltp"), 2),
         "realizedPnlInr": round(realized, 2),
         "unrealizedPnlInr": round(unrealized, 2),
