@@ -93,6 +93,21 @@ def entry_settle_decision(outcome: str) -> tuple[bool, str]:
     return True, "fill_pending"
 
 
+def pending_entry_resolution(fill: dict[str, Any]) -> str:
+    """What the broker holds for an entry order tracked before its fill was confirmed.
+
+    filled       — complete, or cancelled/rejected after a partial fill: sell only filledQuantity
+    never_filled — cancelled/rejected with nothing bought: nothing to sell, drop the trade
+    wait         — still open, or status unreadable: exits stay blocked (a sell now could
+                   sell an option we do not hold, or more than was bought)
+    """
+    if live_order_fill_complete(fill):
+        return "filled"
+    if live_order_fill_rejected(fill):
+        return "filled" if _fill_has_quantity(fill) else "never_filled"
+    return "wait"
+
+
 async def settle_entry_fill(
     client: UpstoxClient,
     order_id: str,

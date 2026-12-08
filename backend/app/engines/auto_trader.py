@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import threading
+import time as _time
 import uuid
 from datetime import datetime
 from typing import Any, Optional
@@ -129,6 +130,7 @@ from app.services.order_executor import (
     live_order_fill_rejected,
     place_entry_order,
     entry_settle_decision,
+    pending_entry_resolution,
     place_exit_order,
     settle_entry_fill,
 )
@@ -3713,6 +3715,89 @@ def get_risk_engine() -> RiskEngine:
     return _risk_engine
 
 
+async def _resolve_pending_live_entry(
+    state: AutoTraderState,
+    trade: PaperTrade,
+    broker_ctx: dict[str, Any],
+    client: UpstoxClient,
+    settings: Any,
+) -> bool:
+    """Live entry whose fill is not recorded yet: True once exits may run on it.
+
+    A buy still unconfirmed after the settle's cancel is tracked (#1058), but no sell
+    may go out until the broker says how much was bought:
+      filled       → record the price and the quantity actually bought (partial fills
+                     shrink brokerQuantity / lots, so the exit never oversells)
+      never_filled → cancelled/rejected with nothing bought: drop the trade, no sell
+      wait         → still open or unreadable: block exits, retry the cancel
+    """
+    order_id = str(broker_ctx["brokerOrderId"])
+    try:
+        entry_fill = await live_order_fill(client, order_id)
+    except UpstoxError as e:
+        logger.warning("Entry fill check failed for %s order %s: %s", trade.id, order_id, e)
+        entry_fill = {}
+    resolution = pending_entry_resolution(entry_fill)
+
+    if resolution == "filled":
+        bought = round(float(entry_fill["averagePrice"]), 2)
+        filled_qty = int(float(entry_fill.get("filledQuantity") or 0))
+        trade.entryPremium = bought
+        broker_ctx["brokerEntryFillPremium"] = bought
+        broker_ctx.pop("brokerEntryFillPending", None)
+        if filled_qty > 0:
+            ordered_qty = int(broker_ctx.get("brokerQuantity") or 0)
+            if ordered_qty and filled_qty < ordered_qty:
+                lot_size = int(broker_ctx.get("lotSize") or lot_multiplier(trade.symbol)) or 1
+                trade.lots = max(1, filled_qty // lot_size)
+                broker_ctx["brokerPartialFill"] = True
+                logger.error(
+                    "LIVE ENTRY %s order %s partially filled %d of %d — exit sells %d",
+                    trade.id, order_id, filled_qty, ordered_qty, filled_qty,
+                )
+            broker_ctx["brokerQuantity"] = filled_qty
+        slip = dict(broker_ctx.get("slippage") or {})
+        slip["fillPremium"] = bought
+        broker_ctx["slippage"] = slip
+        trade.entryContext = broker_ctx
+        trade_store.record_trade_mark(trade)
+        return True
+
+    if resolution == "never_filled":
+        logger.error(
+            "LIVE ENTRY %s order %s %s with nothing bought — dropping the trade, no sell",
+            trade.id, order_id, entry_fill.get("status"),
+        )
+        broker_ctx.pop("brokerEntryFillPending", None)
+        broker_ctx["brokerEntryNeverFilled"] = True
+        broker_ctx["brokerEntryFinalStatus"] = entry_fill.get("status")
+        trade.entryContext = broker_ctx
+        trade.status = "CLOSED"
+        trade.exitReason = "live_entry_never_filled"
+        trade.pnlInr = 0.0
+        trade.pnlPoints = 0.0
+        trade.currentPremium = trade.entryPremium
+        trade.closedAt = datetime.now(IST)
+        trade.sessionDate = trade.closedAt.strftime("%Y-%m-%d")
+        state.openPaperTrades = [t for t in state.openPaperTrades if t.id != trade.id]
+        await asyncio.to_thread(trade_store.record_trade_closed, trade, broker_ctx)
+        return False
+
+    # wait: still open at the broker (or unreadable). No sell until it resolves.
+    note_exit_eval_gap(trade, "entry_fill_unconfirmed", settings)
+    now = _time.time()
+    retry_s = float(getattr(settings, "live_entry_pending_cancel_retry_seconds", 15.0) or 0.0)
+    last = float(broker_ctx.get("brokerEntryCancelRetryAt") or 0.0)
+    if retry_s > 0 and now - last >= retry_s and str(entry_fill.get("status") or ""):
+        broker_ctx["brokerEntryCancelRetryAt"] = now
+        trade.entryContext = broker_ctx
+        try:
+            await client.cancel_order(order_id)
+        except UpstoxError as e:
+            logger.warning("Re-cancel of pending entry %s failed: %s", order_id, e)
+    return False
+
+
 async def _process_open_trades(
     state: AutoTraderState,
     snapshots: dict[str, SymbolSnapshot],
@@ -3744,16 +3829,10 @@ async def _process_open_trades(
             and not broker_ctx.get("brokerEntryFillPremium")
             and not broker_ctx.get("brokerSimulated")
         ):
-            entry_fill = await live_order_fill(client, str(broker_ctx["brokerOrderId"]))
-            if live_order_fill_complete(entry_fill):
-                bought = round(float(entry_fill["averagePrice"]), 2)
-                trade.entryPremium = bought
-                broker_ctx["brokerEntryFillPremium"] = bought
-                broker_ctx.pop("brokerEntryFillPending", None)
-                slip = dict(broker_ctx.get("slippage") or {})
-                slip["fillPremium"] = bought
-                broker_ctx["slippage"] = slip
-                trade.entryContext = broker_ctx
+            proceed = await _resolve_pending_live_entry(state, trade, broker_ctx, client, settings)
+            if not proceed:
+                continue
+            broker_ctx = dict(trade.entryContext or {})
         raw_ltp = resolve_trade_premium(
             snap, trade.strike, trade.side, broker_ctx.get("instrumentKey"),
         )
