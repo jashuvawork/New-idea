@@ -128,6 +128,9 @@ class Settings(BaseSettings):
     live_entry_fill_wait_seconds: float = 4.0
     live_entry_fill_poll_seconds: float = 0.5
     live_entry_cancel_unfilled_enabled: bool = True
+    # Entry tracked before its fill was confirmed: exits stay blocked until the broker
+    # reports the bought quantity; the cancel is re-sent this often meanwhile.
+    live_entry_pending_cancel_retry_seconds: float = 15.0
     # Ignored. October 1 paper kept session lift on. Live does too.
     chop_live_disable_session_lift: bool = False
     # Ignored. October 1 paper never applied this blanket (it required live).
