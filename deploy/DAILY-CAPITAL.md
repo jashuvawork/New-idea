@@ -2,6 +2,15 @@
 
 Each session, set how much capital the bot may size from (paper book / live parity book — not broker equity unless `USE_UPSTOX_CAPITAL_FOR_SIZING=true`).
 
+## GitHub button (no SSH)
+
+GitHub → **Actions** → **Set daily capital on EC2** → **Run workflow** → type the amount (e.g. `16000`) → **Run**.
+
+- Runs `deploy/set-daily-capital.sh` on the server: book file, `FALLBACK_CAPITAL_INR` / `MAX_SIZING_CAPITAL_INR`, and the running bot.
+- Outside market hours it also restarts the backend so the saved setting reloads (clears **Capital alignment required**). During 09:00–15:35 IST on weekdays it skips the restart and only updates the running bot.
+- The last step prints the saved and running book and fails if they don't match the amount.
+- Places no orders and changes no other setting.
+
 ## Production (EC2) — recommended
 
 1. **Write today's amount** (one number, INR):

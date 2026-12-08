@@ -1,0 +1,152 @@
+name: Set daily capital on EC2
+
+# Button for the daily sizing book (deploy/DAILY-CAPITAL.md) — no SSH needed.
+# Actions → "Set daily capital on EC2" → Run workflow → type the amount in INR.
+# Runs deploy/set-daily-capital.sh on the server: writes the book file, saves
+# FALLBACK_CAPITAL_INR / MAX_SIZING_CAPITAL_INR, and updates the running bot.
+# Places no orders and changes no other setting.
+
+on:
+  workflow_dispatch:
+    inputs:
+      capital_inr:
+        description: Today's capital in INR (whole number, e.g. 16000)
+        required: true
+        type: string
+      restart_backend:
+        description: Restart the backend so the saved setting reloads (skipped automatically 09:00–15:35 IST on weekdays)
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: set-daily-capital-ec2
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  EC2_INSTANCE_ID: i-0f3f9e5e67815c21b
+
+jobs:
+  set-capital:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check the amount and timing
+        id: check
+        env:
+          CAPITAL_INR: ${{ inputs.capital_inr }}
+          RESTART: ${{ inputs.restart_backend }}
+        run: |
+          set -euo pipefail
+          AMOUNT="$(printf '%s' "$CAPITAL_INR" | tr -d ' ,₹')"
+          if ! [[ "$AMOUNT" =~ ^[0-9]+$ ]]; then
+            echo "::error::Capital must be a whole number in INR, e.g. 16000 (got: $CAPITAL_INR)"
+            exit 1
+          fi
+          if [ "$AMOUNT" -lt 1000 ] || [ "$AMOUNT" -gt 1000000 ]; then
+            echo "::error::Capital must be between 1,000 and 10,00,000 INR (got: $AMOUNT)"
+            exit 1
+          fi
+          RESTART_FLAG=0
+          if [ "$RESTART" = "true" ]; then
+            DOW=$(TZ=Asia/Kolkata date +%u)
+            HM=$(TZ=Asia/Kolkata date +%H%M)
+            if [ "$DOW" -le 5 ] && [ "$HM" -ge 0900 ] && [ "$HM" -le 1535 ]; then
+              echo "::warning::Market hours (09:00–15:35 IST): no restart. The running bot uses the new amount now; the saved setting reloads at the next restart or deploy."
+            else
+              RESTART_FLAG=1
+            fi
+          fi
+          echo "amount=$AMOUNT" >> "$GITHUB_OUTPUT"
+          echo "restart=$RESTART_FLAG" >> "$GITHUB_OUTPUT"
+          echo "Capital ₹$AMOUNT · restart=$RESTART_FLAG"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Run set-daily-capital.sh via SSM
+        id: ssm
+        env:
+          AMOUNT: ${{ steps.check.outputs.amount }}
+          RESTART_FLAG: ${{ steps.check.outputs.restart }}
+        run: |
+          set -euo pipefail
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "${{ env.EC2_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Set daily capital ${AMOUNT} INR" \
+            --parameters "commands=[
+              \"set -euo pipefail\",
+              \"cd /opt/nexusquant/New-idea\",
+              \"RESTART_BACKEND=${RESTART_FLAG} bash deploy/set-daily-capital.sh ${AMOUNT}\",
+              \"curl -sf --max-time 10 http://127.0.0.1:8000/api/auto-trader/capital | python3 -m json.tool\"
+            ]" \
+            --query Command.CommandId \
+            --output text)
+          echo "command_id=$CMD_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM command: $CMD_ID"
+
+      - name: Wait for the server
+        run: |
+          set -euo pipefail
+          CMD_ID="${{ steps.ssm.outputs.command_id }}"
+          for i in $(seq 1 30); do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$CMD_ID" \
+              --instance-id "${{ env.EC2_INSTANCE_ID }}" \
+              --query Status \
+              --output text 2>/dev/null || echo Pending)
+            echo "Attempt $i: $STATUS"
+            if [ "$STATUS" = "Success" ]; then
+              aws ssm get-command-invocation \
+                --command-id "$CMD_ID" \
+                --instance-id "${{ env.EC2_INSTANCE_ID }}" \
+                --query StandardOutputContent \
+                --output text | tail -60
+              exit 0
+            fi
+            if [ "$STATUS" = "Failed" ] || [ "$STATUS" = "Cancelled" ] || [ "$STATUS" = "TimedOut" ]; then
+              aws ssm get-command-invocation \
+                --command-id "$CMD_ID" \
+                --instance-id "${{ env.EC2_INSTANCE_ID }}" \
+                --output json
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "::error::Timed out waiting for the server"
+          exit 1
+
+      - name: Verify capital
+        env:
+          AMOUNT: ${{ steps.check.outputs.amount }}
+          RESTARTED: ${{ steps.check.outputs.restart }}
+        run: |
+          set -euo pipefail
+          sleep 3
+          BODY=$(curl -sf --max-time 30 https://www.jashuvatrade.xyz/api/auto-trader/capital)
+          echo "$BODY" | python3 -m json.tool | head -40
+          echo "$BODY" | python3 -c "
+          import json, os, sys
+          d = json.load(sys.stdin)
+          want = float(os.environ['AMOUNT'])
+          env_book = float(d['env'].get('maxSizingCapitalInr') or d['env'].get('fallbackCapitalInr') or 0)
+          rt = d['runtime']
+          run_book = float(rt.get('availableMarginInr') or rt.get('totalEquityInr') or 0)
+          print(f'saved book {env_book:,.0f} · running book {run_book:,.0f} · aligned {d[\"aligned\"]}')
+          if abs(run_book - want) > 1:
+              print('::error::Running capital does not match the requested amount')
+              sys.exit(1)
+          if os.environ.get('RESTARTED') == '1':
+              if abs(env_book - want) > 1 or not d['aligned']:
+                  print('::error::Saved capital not aligned after restart')
+                  sys.exit(1)
+              print(f'OK: daily capital is {want:,.0f} INR (saved and running, aligned)')
+          else:
+              print(f'OK: running capital is {want:,.0f} INR; saved setting reloads at the next restart or deploy')
+          "
