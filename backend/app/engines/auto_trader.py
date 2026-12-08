@@ -128,6 +128,7 @@ from app.services.order_executor import (
     live_order_fill_complete,
     live_order_fill_rejected,
     place_entry_order,
+    entry_settle_decision,
     place_exit_order,
     settle_entry_fill,
 )
@@ -3395,10 +3396,10 @@ async def _open_from_candidate(
                     ),
                 )
                 ctx_extra["brokerEntrySettle"] = settled
-                require_broker_fill = bool(
-                    getattr(settings, "live_entry_require_broker_fill_enabled", True)
-                )
                 outcome = settled["outcome"]
+                open_trade, decision = entry_settle_decision(outcome)
+                if not open_trade:
+                    return False, decision
                 if outcome == "filled":
                     fill_premium = round(float(settled["averagePrice"]), 2)
                     filled_qty = int(settled["filledQuantity"] or 0)
@@ -3413,15 +3414,15 @@ async def _open_from_candidate(
                     slip_meta["fillPremium"] = fill_premium
                     ctx_extra["slippage"] = slip_meta
                     ctx_extra["brokerEntryFillPremium"] = fill_premium
-                    state.liveOrdersPlaced += 1
-                elif outcome == "rejected" and require_broker_fill:
-                    return False, "live_entry_broker_rejected"
-                elif outcome == "unknown" and require_broker_fill:
-                    return False, "live_entry_broker_fill_unknown"
-                elif require_broker_fill:
-                    return False, "live_entry_broker_fill_incomplete"
                 else:
-                    state.liveOrdersPlaced += 1
+                    # Order still open at the broker: track it at the signal price (Nov 23);
+                    # the open-trade loop records the broker fill once it completes.
+                    ctx_extra["brokerEntryFillPending"] = True
+                    logger.error(
+                        "LIVE ENTRY %s %s %s order %s fill not confirmed — tracking it",
+                        symbol, candidate.side.value, candidate.strike, order.get("order_id"),
+                    )
+                state.liveOrdersPlaced += 1
             else:
                 order = await simulate_entry_order(
                     client,
@@ -3748,6 +3749,7 @@ async def _process_open_trades(
                 bought = round(float(entry_fill["averagePrice"]), 2)
                 trade.entryPremium = bought
                 broker_ctx["brokerEntryFillPremium"] = bought
+                broker_ctx.pop("brokerEntryFillPending", None)
                 slip = dict(broker_ctx.get("slippage") or {})
                 slip["fillPremium"] = bought
                 broker_ctx["slippage"] = slip
