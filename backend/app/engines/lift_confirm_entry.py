@@ -101,6 +101,70 @@ def _params(settings: Any) -> tuple[bool, float, float, float]:
     )
 
 
+def _index_day_move_with_side(candidate: Any) -> Optional[float]:
+    """Index move since today's open, signed for the trade (CALL: up = +, PUT: down = +)."""
+    snap = getattr(candidate, "snap", None)
+    sym = str(getattr(candidate, "symbol", "") or "").upper()
+    if snap is None or not sym:
+        return None
+    try:
+        from app.engines.index_tick_helpers import resolve_index_session
+
+        ext = resolve_index_session(sym, snap)
+    except Exception:
+        return None
+    op = float(ext.get("open") or 0)
+    last = float(ext.get("last") or 0)
+    if op <= 0 or last <= 0:
+        return None
+    move = (last / op - 1.0) * 100.0
+    side = str(getattr(candidate.side, "value", candidate.side) or "").upper()
+    return move if side == "CALL" else -move
+
+
+def falling_weak_index_blocked(
+    candidate: Any, off_high_pct: Optional[float], *, settings: Any,
+) -> tuple[bool, dict[str, Any]]:
+    """Falling premium + index not moving with the trade → no entry (CE/PE symmetric).
+
+    Nov 25–26 losers: SENSEX 83600 PE (−₹18.4k), 84400 CE (−₹15.9k), 83900 CE (−₹5.2k) and
+    Nov 12 SENSEX PE (−₹9.1k) were all bought 10–20 % below the 5-min premium high while the
+    index had moved < 0.35 % in the trade's direction. The falling-premium winners (Nov 05
+    SENSEX CE +₹23k/+₹29k, Nov 06 NIFTY CE +₹36.5k, Nov 23 NIFTY PE +₹25.5k) came with the
+    index already 0.8–2.0 % in their direction — those stay on the lift-confirm path.
+    Tape grid (Nov 02–Dec 07): the blocked group averaged −0.4 % … −3.9 %/trade in 3 of 4
+    side-halves; Nov 02–20 CALL +0.8 % vs +2.8 % for untouched entries.
+    """
+    meta: dict[str, Any] = {}
+    if not bool(getattr(settings, "falling_weak_index_block_enabled", False)):
+        return False, meta
+    if off_high_pct is None:
+        return False, meta
+    raw = str(getattr(settings, "falling_weak_index_symbols_csv", "NIFTY,SENSEX") or "")
+    symbols = {s.strip().upper() for s in raw.split(",") if s.strip()}
+    sym = str(getattr(candidate, "symbol", "") or "").upper()
+    if "*" not in symbols and sym not in symbols:
+        return False, meta
+    min_off = float(getattr(settings, "falling_weak_index_min_off_high_pct", 10.0) or 10.0)
+    if off_high_pct > -min_off:
+        return False, meta
+    day = _index_day_move_with_side(candidate)
+    need = float(getattr(settings, "falling_weak_index_min_index_day_move_pct", 0.5) or 0.0)
+    meta.update(
+        fallingWeakIndex=True,
+        offRecentHighPct=round(off_high_pct, 2),
+        indexDayMoveWithSidePct=None if day is None else round(day, 3),
+        minIndexDayMovePct=need,
+    )
+    if day is None:
+        meta["fallingWeakIndex"] = "no_index_data"
+        return False, meta  # fail open: no index read → lift-confirm decides
+    if day < need:
+        return True, meta
+    meta["fallingWeakIndex"] = "index_strong_keep"
+    return False, meta
+
+
 def _expire(max_wait: float, now: float) -> None:
     for k in [k for k, p in _pending.items() if now - p["armedTs"] > max_wait]:
         del _pending[k]
@@ -140,6 +204,9 @@ def lift_confirm_blocked(
                     "historySeconds": round(span, 1), "fallingCutPct": cut,
                 }
         off_pct = off
+        weak, weak_meta = falling_weak_index_blocked(candidate, off, settings=settings)
+        if weak:
+            return True, "falling_premium_weak_index", {"liftConfirm": "falling_weak_index", **weak_meta}
         _pending[k] = {
             "key": k, "candidate": candidate, "armedTs": t, "armedPremium": prem,
             "low": prem, "lastPremium": prem, "lastRetryTs": 0.0,
