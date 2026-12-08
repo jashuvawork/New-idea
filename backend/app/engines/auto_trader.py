@@ -3354,7 +3354,14 @@ async def _open_from_candidate(
 
     # Lift-confirm (last gate before the order): never buy a still-falling premium —
     # arm, track the low, buy only after the premium lifts off it (CE/PE symmetric).
-    from app.engines.lift_confirm_entry import lift_confirm_blocked
+    from app.engines.lift_confirm_entry import expiry_counter_trend_blocked, lift_confirm_blocked
+
+    # Expiry day, index trend against the side: breakout or EMA21 reclaim only (CE/PE).
+    ect_blocked, ect_reason, ect_meta = expiry_counter_trend_blocked(candidate, settings=settings)
+    if ect_meta:
+        ctx_extra["expiryCounterTrend"] = ect_meta
+    if ect_blocked:
+        return False, ect_reason
 
     lc_blocked, lc_reason, lc_meta = lift_confirm_blocked(candidate, settings=settings)
     if lc_meta:

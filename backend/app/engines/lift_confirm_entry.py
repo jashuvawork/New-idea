@@ -165,6 +165,91 @@ def falling_weak_index_blocked(
     return False, meta
 
 
+def _index_trend_against(side: str, chart: Any) -> Optional[bool]:
+    """5m index trend against the trade: EMA9/EMA21 and MACD histogram both opposite.
+
+    CALL: ema9 < ema21 and macdHistogram < 0.  PUT: ema9 > ema21 and macdHistogram > 0.
+    None when the chart has no EMA read (fail open).
+    """
+    e9 = float(getattr(chart, "ema9", 0) or 0)
+    e21 = float(getattr(chart, "ema21", 0) or 0)
+    if e9 <= 0 or e21 <= 0:
+        return None
+    hist = float(getattr(chart, "macdHistogram", 0) or 0)
+    if side == "CALL":
+        return e9 < e21 and hist < 0
+    return e9 > e21 and hist > 0
+
+
+def expiry_counter_trend_blocked(
+    candidate: Any,
+    *,
+    settings: Any,
+    now: Optional[float] = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Expiry day + index trend against the trade → enter only on a breakout or confirmation.
+
+    Dec 08 NIFTY 25800 CE (0 DTE, −₹2,168): bought a 3 % bounce at 14:41 while NIFTY's 5m
+    trend was down (EMA9 25,966 < EMA21 25,999, MACD hist −6.9) and spot 25,976 was still
+    below EMA21; the premium was 4 % under its 5-min high and slid into the stop.
+
+    When the trend is against the side, the entry needs ONE of:
+      confirmation — index reclaims EMA21 in the trade's direction
+                     (CALL: spot ≥ EMA21, PUT: spot ≤ EMA21);
+      breakout     — premium at a new 5-min high (within tolerance of the window high,
+                     with enough history to know the high).
+    Otherwise skip. CE / PE mirror. With-trend and neutral entries are untouched; of 19
+    expiry-day trades Nov 02 – Dec 08 only this one was counter-trend.
+    """
+    meta: dict[str, Any] = {}
+    if not bool(getattr(settings, "expiry_counter_trend_breakout_enabled", False)):
+        return False, "ok", meta
+    snap = getattr(candidate, "snap", None)
+    if snap is None:
+        return False, "ok", meta
+    try:
+        from app.engines.expiry_day_guards import is_symbol_expiry_day
+
+        if not is_symbol_expiry_day(snap):
+            return False, "ok", meta
+    except Exception:
+        return False, "ok", meta
+    chart = getattr(snap, "spotChart", None)
+    side = str(getattr(candidate.side, "value", candidate.side) or "").upper()
+    against = _index_trend_against(side, chart) if chart is not None else None
+    if not against:
+        return False, "ok", meta
+
+    e21 = float(getattr(chart, "ema21", 0) or 0)
+    spot = float(getattr(chart, "spot", 0) or 0) or float(getattr(snap, "spot", 0) or 0)
+    confirmed = spot > 0 and (spot >= e21 if side == "CALL" else spot <= e21)
+
+    prem = float(getattr(candidate, "premium", 0) or 0)
+    lookback = float(getattr(settings, "expiry_counter_trend_breakout_lookback_seconds", 300.0) or 300.0)
+    min_hist = float(getattr(settings, "expiry_counter_trend_breakout_min_history_seconds", 240.0) or 0.0)
+    tol = float(getattr(settings, "expiry_counter_trend_breakout_tolerance_pct", 0.5) or 0.0)
+    _roll_day()
+    t = time.time() if now is None else now
+    off, span = premium_off_recent_high(_key(candidate), prem, t, lookback) if prem > 0 else (None, 0.0)
+    breakout = off is not None and span >= min_hist and off >= -tol
+
+    meta.update(
+        expiryCounterTrend=True,
+        indexEma9=round(float(getattr(chart, "ema9", 0) or 0), 2),
+        indexEma21=round(e21, 2),
+        indexMacdHistogram=round(float(getattr(chart, "macdHistogram", 0) or 0), 3),
+        indexSpot=round(spot, 2),
+        indexReclaimedEma21=confirmed,
+        offRecentHighPct=None if off is None else round(off, 2),
+        historySeconds=round(span, 1),
+        premiumBreakout=breakout,
+    )
+    if confirmed or breakout:
+        meta["expiryCounterTrend"] = "confirmed" if confirmed else "breakout"
+        return False, "ok", meta
+    return True, "expiry_counter_trend_no_breakout", meta
+
+
 def _expire(max_wait: float, now: float) -> None:
     for k in [k for k, p in _pending.items() if now - p["armedTs"] > max_wait]:
         del _pending[k]

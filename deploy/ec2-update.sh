@@ -625,6 +625,7 @@ if [ "${SKIP_ENV_MERGE:-0}" != "1" ] && [ -f deploy/env.production.template ]; t
     LIFT_CONFIRM_ENTRY_FALLING_OFF_HIGH_PCT
     FALLING_WEAK_INDEX_BLOCK_ENABLED
     FALLING_WEAK_INDEX_MIN_INDEX_DAY_MOVE_PCT
+    EXPIRY_COUNTER_TREND_BREAKOUT_ENABLED
     INDEX_CONTINUATION_RALLY_ELITE_CHASE_DIRECT_EVAL_ENABLED
     # Open book is off (open_setup_policy 2026-11-open-off): keep its sub-switches at the
     # frozen values so /api/deployment/status reports aligned=true (inert while book is off).

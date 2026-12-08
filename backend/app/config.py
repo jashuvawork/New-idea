@@ -4451,6 +4451,13 @@ class Settings(BaseSettings):
     falling_weak_index_symbols_csv: str = "NIFTY,SENSEX"
     falling_weak_index_min_off_high_pct: float = 10.0
     falling_weak_index_min_index_day_move_pct: float = 0.5
+    # Expiry day + 5m index trend against the trade (EMA9/21 and MACD both opposite):
+    # enter only when the index reclaims EMA21 in the trade's direction or the premium
+    # is at a new 5-min high. CE/PE mirror. Dec 08 NIFTY 25800 CE bounce-in-downtrend.
+    expiry_counter_trend_breakout_enabled: bool = True
+    expiry_counter_trend_breakout_lookback_seconds: float = 300.0
+    expiry_counter_trend_breakout_min_history_seconds: float = 240.0
+    expiry_counter_trend_breakout_tolerance_pct: float = 0.5
     # Steady-climb detector — SHADOW ONLY (app/engines/steady_climb_shadow.py). Watches the
     # archived premium tape for slow grinds the explosion detector misses; writes simulated
     # signals/exits to telemetry/{date}.shadow_steady_climb.jsonl (bundled into the daily ZIP).
