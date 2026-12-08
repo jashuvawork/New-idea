@@ -1,4 +1,4 @@
-"""Session close force-flat at 15:35 IST for live and paper."""
+"""Session close force-flat (default 15:15 IST; these cases pin 15:35 explicitly) for live and paper."""
 
 import asyncio
 from datetime import datetime

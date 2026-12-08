@@ -116,6 +116,17 @@ async def deployment_status():
             "scalpStopPoints": settings.scalp_stop_points,
             "explosionInitialStopPoints": settings.explosion_initial_stop_points,
             "entryEarliestIst": f"{settings.entry_earliest_hour:02d}:{settings.entry_earliest_minute:02d}",
+            "entryLatestIst": (
+                f"{settings.entry_latest_hour:02d}:{settings.entry_latest_minute:02d}"
+                if settings.entry_latest_enabled
+                else None
+            ),
+            "sessionCloseForceExitIst": (
+                f"{settings.live_session_close_force_exit_hour:02d}:"
+                f"{settings.live_session_close_force_exit_minute:02d}"
+                if settings.live_session_close_force_exit_enabled
+                else None
+            ),
             "openSetupStartIst": (
                 f"{int(getattr(settings, 'open_setup_start_hour', settings.entry_earliest_hour)):02d}:"
                 f"{int(getattr(settings, 'open_setup_start_minute', settings.entry_earliest_minute)):02d}"

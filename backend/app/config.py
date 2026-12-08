@@ -76,11 +76,13 @@ class Settings(BaseSettings):
     shadow_trade_all_signals: bool = True
     # Live: skip INR force-stops / scratch exits — let open trades hit structural SL.
     live_hold_to_structural_sl: bool = False
-    # Force-flat open legs (live + paper) at live_session_close_* (default 15:35 IST).
+    # Force-flat open legs (live + paper) at live_session_close_* (default 15:15 IST),
+    # ahead of the broker's intraday square-off (Nov 20: a 15:23 live fill was only
+    # reconciled flat the next trading day).
     # power_hour_end (15:45) is broker last-print / market phase only — not hold time.
     live_session_close_force_exit_enabled: bool = True
     live_session_close_force_exit_hour: int = 15
-    live_session_close_force_exit_minute: int = 35
+    live_session_close_force_exit_minute: int = 15
     # Planned stop = hard price stop (#1041). Once P&L reaches the trade's own exitPlan
     # stopPoints (from 10s after entry), exit — no 300s/600s min-hold, no adaptive deferral.
     # Real trades Nov25–Dec02: +₹20.5k. 0–1 DTE owned by near_expiry_price_stop (#1004). CE = PE.
@@ -3349,6 +3351,12 @@ class Settings(BaseSettings):
     # First order clock — 09:45 IST (audit: avoid pre-09:45 chop losers); open setup book still 09:15–09:45 for radar only.
     entry_earliest_hour: int = 9
     entry_earliest_minute: int = 45
+    # Last order clock — no new auto-trader entries (CE or PE) at/after 15:05 IST on the
+    # NSE/BSE index session, so every leg has time to work before the 15:15 force-flat.
+    # Commodity evening sessions are not affected.
+    entry_latest_enabled: bool = True
+    entry_latest_hour: int = 15
+    entry_latest_minute: int = 5
     # Macro side check 09:25–09:45. Idle before 09:25 and after 09:45.
     # The cash-candle hold covers 09:15–09:45. First order at 09:15 with open-setup guards.
     open_side_confirmation_enabled: bool = False
