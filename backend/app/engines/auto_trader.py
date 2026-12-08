@@ -749,6 +749,11 @@ async def _open_from_candidate(
     sym_ok, sym_reason = entry_symbol_allowed(symbol, settings=settings, snapshots=snapshots)
     if not sym_ok:
         return False, sym_reason
+    from app.engines.session_timing import after_entry_cutoff, entry_latest_label
+
+    # Hard last-order clock (selector, lift-confirm retries and every other auto path).
+    if after_entry_cutoff(symbol):
+        return False, f"after_entry_cutoff_{entry_latest_label()}_IST"
     snap = candidate.snap
     policy_decision = None
     policy_ranking = None

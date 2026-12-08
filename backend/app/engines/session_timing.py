@@ -19,6 +19,32 @@ def entry_earliest_minutes() -> int:
     return settings.entry_earliest_hour * 60 + settings.entry_earliest_minute
 
 
+def entry_latest_minutes() -> int | None:
+    """IST minute-of-day after which no new index entries are opened (None = no cutoff)."""
+    settings = get_settings()
+    if not bool(getattr(settings, "entry_latest_enabled", True)):
+        return None
+    return int(settings.entry_latest_hour) * 60 + int(settings.entry_latest_minute)
+
+
+def entry_latest_label() -> str:
+    settings = get_settings()
+    return f"{int(settings.entry_latest_hour):02d}:{int(settings.entry_latest_minute):02d}"
+
+
+def after_entry_cutoff(symbol: str | None = None) -> bool:
+    """True at/after the last order clock for the NSE/BSE index session (CE and PE alike)."""
+    if symbol:
+        from app.services.instrument_registry import is_commodity
+
+        if is_commodity(str(symbol).strip().upper()):
+            return False
+    latest = entry_latest_minutes()
+    if latest is None:
+        return False
+    return _minutes_now() >= latest
+
+
 def open_caution_until_minutes() -> int:
     settings = get_settings()
     return settings.open_caution_until_hour * 60 + settings.open_caution_until_minute
@@ -83,6 +109,8 @@ def entries_allowed_now() -> tuple[bool, str]:
             settings = get_settings()
             label = f"{settings.entry_earliest_hour:02d}:{settings.entry_earliest_minute:02d}"
             return False, f"before_entry_window_{label}_IST"
+        if after_entry_cutoff():
+            return False, f"after_entry_cutoff_{entry_latest_label()}_IST"
         return True, "ok"
 
     if commodity_paper_evening_active():

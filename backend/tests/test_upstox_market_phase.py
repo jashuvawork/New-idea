@@ -33,10 +33,10 @@ def test_session_close_default_is_1545():
     assert Settings().power_hour_end_minute == 45
 
 
-def test_live_force_close_default_is_1535():
+def test_live_force_close_default_is_1515():
     s = Settings()
     assert s.live_session_close_force_exit_hour == 15
-    assert s.live_session_close_force_exit_minute == 35
+    assert s.live_session_close_force_exit_minute == 15
 
 
 @patch("app.config.get_settings")
