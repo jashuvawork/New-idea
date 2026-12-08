@@ -947,6 +947,25 @@ class UpstoxClient:
         data = await self._get("/order/retrieve-all")
         return data if isinstance(data, list) else []
 
+    async def cancel_order(self, order_id: str) -> dict[str, Any]:
+        """Cancel one open order (used for an unfilled live entry)."""
+        if not self.settings.enable_live_trading:
+            raise UpstoxError("Live trading disabled — ENABLE_LIVE_TRADING=false")
+        await _throttle(bypass_cooldown=True)
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.delete(
+                f"{self.BASE_URL}/order/cancel",
+                headers=await self._headers(),
+                params={"order_id": str(order_id)},
+            )
+            if resp.status_code == 429:
+                _trip_rate_limit_cooldown()
+                raise UpstoxError("Upstox rate limited — cancel not sent")
+            if resp.status_code >= 400:
+                raise UpstoxError(f"Cancel failed: {resp.status_code}: {resp.text[:300]}")
+            body = resp.json()
+            return body.get("data", body) if isinstance(body, dict) else body
+
     async def place_order(self, order_payload: dict[str, Any]) -> dict[str, Any]:
         if not self.settings.enable_live_trading:
             raise UpstoxError("Live trading disabled — ENABLE_LIVE_TRADING=false")

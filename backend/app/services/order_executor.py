@@ -1,7 +1,9 @@
 """Broker order execution for auto-trading."""
 
+import asyncio
 import logging
-from typing import Any, Optional
+import time
+from typing import Any, Awaitable, Callable, Optional
 
 from app.engines.capital_allocator import lot_multiplier, set_lot_size
 from app.models.schemas import PaperTrade, Side, SymbolSnapshot
@@ -58,6 +60,84 @@ def live_order_fill_complete(fill: dict[str, Any]) -> bool:
 
 def live_order_fill_rejected(fill: dict[str, Any]) -> bool:
     return str(fill.get("status") or "").lower() in _REJECTED_ORDER_STATUSES
+
+
+def _fill_has_quantity(fill: dict[str, Any]) -> bool:
+    return float(fill.get("filledQuantity") or 0) > 0 and float(fill.get("averagePrice") or 0) > 0
+
+
+def _settled(outcome: str, fill: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    return {
+        "outcome": outcome,
+        "status": str(fill.get("status") or ""),
+        "averagePrice": float(fill.get("averagePrice") or 0),
+        "filledQuantity": float(fill.get("filledQuantity") or 0),
+        **extra,
+    }
+
+
+async def settle_entry_fill(
+    client: UpstoxClient,
+    order_id: str,
+    *,
+    wait_seconds: float = 4.0,
+    poll_seconds: float = 0.5,
+    cancel_unfilled: bool = True,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Resolve a live BUY to filled / rejected / unfilled — never leave it dangling.
+
+    outcome:
+      filled   — complete, or cancelled/rejected after a partial fill (filledQuantity > 0)
+      rejected — broker rejected/cancelled with nothing filled
+      unfilled — still open after the wait, cancel confirmed with nothing filled
+      unknown  — still open after the wait and the cancel could not be confirmed
+    """
+    fill: dict[str, Any] = {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0}
+    deadline = clock() + max(0.0, float(wait_seconds))
+    poll = max(0.05, float(poll_seconds))
+    while True:
+        try:
+            fill = await live_order_fill(client, order_id)
+        except UpstoxError as e:
+            logger.warning("Entry fill check failed for order %s: %s", order_id, e)
+        if live_order_fill_complete(fill):
+            return _settled("filled", fill)
+        if live_order_fill_rejected(fill):
+            return _settled("filled" if _fill_has_quantity(fill) else "rejected", fill)
+        if clock() >= deadline:
+            break
+        await sleep(poll)
+
+    if not cancel_unfilled:
+        return _settled("unknown", fill, cancelRequested=False)
+
+    cancel_error: Optional[str] = None
+    try:
+        await client.cancel_order(order_id)
+    except UpstoxError as e:
+        cancel_error = str(e)
+        logger.warning("Cancel of unfilled entry order %s failed: %s", order_id, e)
+
+    for _ in range(6):
+        await sleep(poll)
+        try:
+            fill = await live_order_fill(client, order_id)
+        except UpstoxError as e:
+            logger.warning("Post-cancel fill check failed for order %s: %s", order_id, e)
+            continue
+        if live_order_fill_complete(fill):
+            return _settled("filled", fill, cancelRequested=True, cancelError=cancel_error)
+        if live_order_fill_rejected(fill):
+            outcome = "filled" if _fill_has_quantity(fill) else "unfilled"
+            return _settled(outcome, fill, cancelRequested=True, cancelError=cancel_error)
+
+    logger.error(
+        "LIVE ENTRY order %s still open after cancel — check the broker for an untracked fill",
+        order_id,
+    )
+    return _settled("unknown", fill, cancelRequested=True, cancelError=cancel_error)
 
 
 async def find_existing_exit_order(

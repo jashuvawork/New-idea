@@ -129,6 +129,7 @@ from app.services.order_executor import (
     live_order_fill_rejected,
     place_entry_order,
     place_exit_order,
+    settle_entry_fill,
 )
 from app.services.paper_broker import simulate_entry_order, simulate_exit_order
 from app.services.upstox import (
@@ -3376,20 +3377,40 @@ async def _open_from_candidate(
                     "lotSize": order.get("lot_size", lot_mult),
                     "brokerSimulated": False,
                 })
-                entry_fill = await live_order_fill(client, str(order.get("order_id") or ""))
+                # Keep checking, cancel if still unfilled, adopt any fill (Dec 08 untracked leg).
+                settled = await settle_entry_fill(
+                    client,
+                    str(order.get("order_id") or ""),
+                    wait_seconds=float(getattr(settings, "live_entry_fill_wait_seconds", 4.0)),
+                    poll_seconds=float(getattr(settings, "live_entry_fill_poll_seconds", 0.5)),
+                    cancel_unfilled=bool(
+                        getattr(settings, "live_entry_cancel_unfilled_enabled", True)
+                    ),
+                )
+                ctx_extra["brokerEntrySettle"] = settled
                 require_broker_fill = bool(
                     getattr(settings, "live_entry_require_broker_fill_enabled", True)
                 )
-                if live_order_fill_rejected(entry_fill) and require_broker_fill:
-                    return False, "live_entry_broker_rejected"
-                if live_order_fill_complete(entry_fill):
-                    fill_premium = round(float(entry_fill["averagePrice"]), 2)
+                outcome = settled["outcome"]
+                if outcome == "filled":
+                    fill_premium = round(float(settled["averagePrice"]), 2)
+                    filled_qty = int(settled["filledQuantity"] or 0)
+                    ordered_qty = int(order.get("quantity") or 0)
+                    if 0 < filled_qty < ordered_qty:
+                        lot_size = int(order.get("lot_size") or lot_mult) or 1
+                        lots = max(1, filled_qty // lot_size)
+                        ctx_extra["brokerQuantity"] = filled_qty
+                        ctx_extra["brokerPartialFill"] = True
                     slip_meta = dict(slip_meta or {})
                     slip_meta["signalPremium"] = round(float(signal_premium), 2)
                     slip_meta["fillPremium"] = fill_premium
                     ctx_extra["slippage"] = slip_meta
                     ctx_extra["brokerEntryFillPremium"] = fill_premium
                     state.liveOrdersPlaced += 1
+                elif outcome == "rejected" and require_broker_fill:
+                    return False, "live_entry_broker_rejected"
+                elif outcome == "unknown" and require_broker_fill:
+                    return False, "live_entry_broker_fill_unknown"
                 elif require_broker_fill:
                     return False, "live_entry_broker_fill_incomplete"
                 else:
