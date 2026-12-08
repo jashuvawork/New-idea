@@ -17,7 +17,6 @@ from app.engines.open_setup_guards import open_setup_guard_summary
 from app.engines.live_paper_parity import live_paper_parity_status
 from app.engines.open_setup_policy import open_setup_policy_status
 from app.engines.open_trade_exit_health import exit_health_summary
-from app.engines.new_session_base import session_base_guard_summary
 from app.engines.structural_guard_settings import structural_guard_summary
 from app.services import trade_store
 from app.services.redis_store import has_upstox_token
@@ -174,15 +173,6 @@ async def deployment_status():
             "paperSlippageEnabled": settings.paper_slippage_enabled,
             "paperLiveParityEnabled": settings.paper_live_parity_enabled,
             "sep917LegacyProfile": _sep917_legacy_profile_summary(settings),
-            "sessionBaseGuards": session_base_guard_summary(settings),
-            "sessionIntentAuthority": {
-                "enabled": settings.session_intent_authority_enabled,
-                "symbols": settings.session_intent_symbols_csv,
-                "mtfLabels": settings.session_intent_mtf_anchor_labels_csv,
-                "htfLabels": settings.session_intent_mtf_htf_labels_csv,
-                "counterMaxPadPct": settings.session_intent_counter_max_local_pad_pct,
-                "breadthTieBreakOverMom5": settings.index_trend_tie_break_breadth_over_mom5_enabled,
-            },
         },
         "paperSlippage": slippage_config_summary(),
         "cadence": {

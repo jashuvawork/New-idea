@@ -138,14 +138,6 @@ def index_continuation_rally_elite_chase_waive_active(
     """
     After index continuation clears explosion_near_miss, waive elite local-base / FVQ chase
     gates on CHOP+RALLY ATM legs (82100 CE class). CE/PE symmetric; does not touch #676 pad.
-
-    The ``indexContinuationRallyNearMissWaive`` stamp is only set on alerts that went through
-    the near-miss / mid-rip paths, so a clean ELITE breakout during an index rally never got
-    the waiver (Dec 04 NIFTY 25800 CE: 124 → 170 blocked by FVQ / local-base chase).
-    ``index_continuation_rally_elite_chase_direct_eval_enabled`` (default OFF) evaluates the
-    same index-continuation check directly when the stamp is missing. Evidence Nov 23–Dec 03
-    (radar tape, ATM±2, ₹18k, same exits): chase-blocked legs with the index leg ready lost
-    −7.4 %/trade (9, 22 % win) — kept off until live evidence says otherwise.
     """
     settings = settings or get_settings()
     if not bool(
@@ -154,11 +146,7 @@ def index_continuation_rally_elite_chase_waive_active(
         return False
     if not isinstance(evidence, dict):
         return False
-    stamped = bool(evidence.get("indexContinuationRallyNearMissWaive"))
-    direct = bool(
-        getattr(settings, "index_continuation_rally_elite_chase_direct_eval_enabled", False)
-    )
-    if not stamped and not direct:
+    if not evidence.get("indexContinuationRallyNearMissWaive"):
         return False
     if not index_continuation_rally_premium_ok(evidence.get("premium"), settings=settings):
         return False
@@ -167,10 +155,6 @@ def index_continuation_rally_elite_chase_waive_active(
     mode = str(day_mode or evidence.get("dayMode") or "").strip().upper()
     allowed = {str(m).strip().upper() for m in _chop_rally_day_modes(settings)}
     if mode not in allowed:
-        return False
-    if not stamped and not index_continuation_rally_near_miss_waive(
-        dict(evidence), snap=snap, settings=settings,
-    ):
         return False
     if not bool(getattr(settings, "index_continuation_rally_elite_chase_atm_only", True)):
         return True

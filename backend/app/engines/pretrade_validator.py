@@ -671,7 +671,6 @@ def validate_candidate(
         from app.engines.moneyness import atm_itm_entry_allows
         from app.engines.session_mode_feedback import (
             exhausted_ftv_reentry_blocked,
-            side_post_close_wait_base_blocked,
             session_peak_late_reentry_blocked,
         )
         from app.engines.trade_ranking import (
@@ -698,56 +697,33 @@ def validate_candidate(
                     or 0
                 ),
             )
-            if exhausted:
-                return False, "exhausted_ftv_requires_new_base_reacceleration", {
-                    "exhaustedPostPeakReentry": True,
-                }
-            alert_d = (
-                candidate.alert
-                if isinstance(getattr(candidate, "alert", None), dict)
-                else {}
-            )
-            wait_base, wait_reason, _ = side_post_close_wait_base_blocked(
-                state,
-                symbol=str(getattr(candidate, "symbol", "") or ""),
-                side=getattr(candidate, "side", ""),
-                strike=float(getattr(candidate, "strike", 0) or 0),
-                premium=float(getattr(candidate, "premium", 0) or 0),
-                velocity_3s=float(
-                    getattr(
-                        getattr(candidate, "explosion_event", None),
-                        "velocity_3s",
-                        0,
-                    )
-                    or 0
-                ),
-                alert=alert_d,
-            )
-            if wait_base:
-                return False, wait_reason or "side_post_close_wait_for_base", {
-                    "sidePostCloseWaitBase": True,
-                }
-            late_peak, late_reason = session_peak_late_reentry_blocked(
-                symbol=str(getattr(candidate, "symbol", "") or ""),
-                side=getattr(candidate, "side", ""),
-                strike=float(getattr(candidate, "strike", 0) or 0),
-                premium=float(getattr(candidate, "premium", 0) or 0),
-                velocity_3s=float(
-                    getattr(
-                        getattr(candidate, "explosion_event", None),
-                        "velocity_3s",
-                        0,
-                    )
-                    or 0
-                ),
-                alert=alert_d,
-                state=state,
-                snap=getattr(candidate, "snap", None),
-            )
-            if late_peak:
-                return False, late_reason or "late_reentry_near_session_peak", {
-                    "lateReentryBlocked": True,
-                }
+            if not exhausted:
+                alert_d = (
+                    candidate.alert
+                    if isinstance(getattr(candidate, "alert", None), dict)
+                    else {}
+                )
+                late_peak, late_reason = session_peak_late_reentry_blocked(
+                    symbol=str(getattr(candidate, "symbol", "") or ""),
+                    side=getattr(candidate, "side", ""),
+                    strike=float(getattr(candidate, "strike", 0) or 0),
+                    premium=float(getattr(candidate, "premium", 0) or 0),
+                    velocity_3s=float(
+                        getattr(
+                            getattr(candidate, "explosion_event", None),
+                            "velocity_3s",
+                            0,
+                        )
+                        or 0
+                    ),
+                    alert=alert_d,
+                    state=state,
+                    snap=getattr(candidate, "snap", None),
+                )
+                if late_peak:
+                    return False, late_reason or "late_reentry_near_session_peak", {
+                        "lateReentryBlocked": True,
+                    }
         causal_ranking = rank_entry_candidate(
             candidate,
             exhausted_reentry=exhausted,
@@ -1083,15 +1059,6 @@ def validate_candidate(
     sym = candidate.symbol.upper()
     snap = snap_map.get(sym) or candidate.snap
 
-    from app.engines.session_intent_authority import session_intent_blocks_entry
-
-    si_blocked, si_reason, si_meta = session_intent_blocks_entry(
-        candidate, state, snap_map, settings=settings,
-    )
-    meta.update(si_meta)
-    if si_blocked:
-        return False, si_reason, meta
-
     from app.engines.index_lift_turn_guards import index_lift_turn_blocks_side
     from app.engines.preorder_rejection_suppression import (
         symbol_opposite_side_preorder_blocked,
@@ -1248,11 +1215,6 @@ def validate_candidate(
             explosion_event, ict=trap_ict, top_must_take=must_take,
             squeeze_early_base=squeeze_early_base_active(explosion_event, snap),
             bullish_local_base=bool(bullish_base.get("active")),
-            alert=(
-                getattr(candidate, "alert", None)
-                if isinstance(getattr(candidate, "alert", None), dict)
-                else None
-            ),
         )
         if window_blocked and not strict_base_ready:
             return False, window_reason, meta
@@ -1284,16 +1246,6 @@ def validate_candidate(
         if peak_chase:
             return False, peak_reason, meta
 
-        from app.engines.explosion_entry_guards import explosion_session_rip_fall_entry_blocked
-
-        rip_fall, rip_fall_reason, rip_fall_meta = explosion_session_rip_fall_entry_blocked(
-            explosion_event,
-            snap=snap,
-        )
-        meta["sessionRipFall"] = rip_fall_meta
-        if rip_fall:
-            return False, rip_fall_reason, meta
-
         from app.engines.premium_spike_dump_guard import post_spike_premium_dump_blocked
 
         dump_blocked, dump_reason, dump_meta = post_spike_premium_dump_blocked(
@@ -1321,8 +1273,11 @@ def validate_candidate(
         )
         meta.update(trap_meta)
         if trap_block or trap_meta.get("action") == "block":
+            from app.engines.building_ftv_gates import (
+                building_rip_bypasses_fake_trap,
+                top_must_take_bypasses_fake_trap,
+            )
             from app.engines.elite_never_block import elite_must_take_bypass_allowed
-            from app.engines.explosion_entry_guards import fake_trap_entry_rejected
 
             must_take = elite_must_take_bypass_allowed(
                 event=explosion_event,
@@ -1331,16 +1286,14 @@ def validate_candidate(
                 snap=snap,
                 ict=trap_ict,
             )
-            reject, reject_reason = fake_trap_entry_rejected(
-                trap_meta,
-                settings=settings,
-                must_take=must_take,
-                candidate=candidate,
-                snap=snap,
-                trap_reason=trap_reason,
-            )
-            if reject:
-                return False, reject_reason, meta
+            if not building_rip_bypasses_fake_trap(candidate=candidate) and not (
+                top_must_take_bypasses_fake_trap(
+                    must_take=must_take,
+                    candidate=candidate,
+                    snap=snap,
+                )
+            ):
+                return False, trap_reason, meta
 
         from app.engines.chop_live_guards import armed_base_shallow_launch_blocked
 

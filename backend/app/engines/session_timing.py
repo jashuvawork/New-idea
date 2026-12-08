@@ -74,7 +74,7 @@ def symbol_entry_market_live(symbol: str) -> bool:
 
 
 def entries_allowed_now() -> tuple[bool, str]:
-    """False until configured IST time (default 10:00) during live market."""
+    """False until configured IST time (default 09:45) during live market."""
     phase = get_market_phase()
     if phase == "LIVE_MARKET":
         current = _minutes_now()
@@ -83,12 +83,6 @@ def entries_allowed_now() -> tuple[bool, str]:
             settings = get_settings()
             label = f"{settings.entry_earliest_hour:02d}:{settings.entry_earliest_minute:02d}"
             return False, f"before_entry_window_{label}_IST"
-        settings = get_settings()
-        if bool(getattr(settings, "live_session_entry_cutoff_enabled", True)):
-            cut_h = int(getattr(settings, "live_session_entry_cutoff_hour", 15))
-            cut_m = int(getattr(settings, "live_session_entry_cutoff_minute", 5))
-            if current >= cut_h * 60 + cut_m:
-                return False, f"after_entry_cutoff_{cut_h:02d}:{cut_m:02d}_IST"
         return True, "ok"
 
     if commodity_paper_evening_active():

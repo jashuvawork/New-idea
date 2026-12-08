@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 from app.config import Settings
 from app.engines.open_index_lane import validate_open_index_lane
 from app.engines.open_setup_policy import is_open_setup_book_enabled
-from app.engines.open_setup_shadow import open_setup_shadow_select_active
 from app.engines.pad_lane_capture import (
     open_caution_premium_fade_bypass,
     post_open_setup_premium_fade_bypass,
@@ -21,19 +20,6 @@ def test_defaults_open_book_master_off():
     assert is_open_setup_book_enabled(settings) is False
     assert settings.open_setup_shadow_record_enabled is False
     assert settings.open_setup_guards_enabled is False
-
-
-def test_shadow_loop_idle_when_book_off(monkeypatch):
-    class _Phase:
-        value = "LIVE_MARKET"
-
-    monkeypatch.setattr(
-        "app.engines.open_setup_shadow.get_market_phase",
-        lambda: "LIVE_MARKET",
-    )
-    active, reason = open_setup_shadow_select_active()
-    assert active is False
-    assert reason == "open_setup_book_disabled"
 
 
 def test_open_fade_waivers_off_when_book_disabled():
