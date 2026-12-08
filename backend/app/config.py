@@ -4427,6 +4427,15 @@ class Settings(BaseSettings):
     lift_confirm_entry_min_history_seconds: float = 120.0
     lift_confirm_entry_max_wait_seconds: float = 1800.0
     lift_confirm_entry_retry_min_interval_seconds: float = 20.0
+    # Falling premium + weak index → no entry (lift_confirm_entry.falling_weak_index_blocked).
+    # When the premium is ≥10 % below its 5-min high AND the index has moved < 0.5 % since the
+    # open in the trade's direction, do not arm a lift wait — skip. CE = PE. Nov 25–26 SENSEX
+    # 83600 PE / 84400 CE / 83900 CE (−₹39.5k) + Nov 12 SENSEX PE (−₹9.1k) match; every
+    # falling-premium winner (Nov 05/06/23) had the index 0.8–2.0 % with it. Needs lift-confirm on.
+    falling_weak_index_block_enabled: bool = True
+    falling_weak_index_symbols_csv: str = "NIFTY,SENSEX"
+    falling_weak_index_min_off_high_pct: float = 10.0
+    falling_weak_index_min_index_day_move_pct: float = 0.5
     # Steady-climb detector — SHADOW ONLY (app/engines/steady_climb_shadow.py). Watches the
     # archived premium tape for slow grinds the explosion detector misses; writes simulated
     # signals/exits to telemetry/{date}.shadow_steady_climb.jsonl (bundled into the daily ZIP).
