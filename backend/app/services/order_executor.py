@@ -140,6 +140,53 @@ async def settle_entry_fill(
     return _settled("unknown", fill, cancelRequested=True, cancelError=cancel_error)
 
 
+def _num(row: dict[str, Any], key: str) -> float:
+    try:
+        return float(row.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def broker_position_average_price(row: dict[str, Any]) -> float:
+    """Buy average for a broker position row.
+
+    Upstox intraday rows can carry average_price=0 / buy_quantity=0 and put the
+    buy in day_buy_* (Dec 08 SENSEX 84700 CE: average_price 0, P&L still priced).
+    """
+    for key in ("average_price", "averagePrice", "buy_price", "day_buy_price"):
+        v = _num(row, key)
+        if v > 0:
+            return v
+    for value_key, qty_key in (("day_buy_value", "day_buy_quantity"), ("buy_value", "buy_quantity")):
+        value, qty = _num(row, value_key), _num(row, qty_key)
+        if value > 0 and qty > 0:
+            return value / qty
+    return 0.0
+
+
+async def broker_buy_average_from_orders(client: UpstoxClient, instrument_key: str) -> float:
+    """Quantity-weighted average of today's filled BUY orders for one instrument."""
+    want = str(instrument_key or "").replace(":", "|")
+    if not want:
+        return 0.0
+    total_qty = 0.0
+    total_value = 0.0
+    for order in await client.get_order_book():
+        if not isinstance(order, dict):
+            continue
+        if str(order.get("transaction_type") or "").upper() != "BUY":
+            continue
+        key = str(order.get("instrument_token") or order.get("instrument_key") or "").replace(":", "|")
+        if key != want:
+            continue
+        qty = _num(order, "filled_quantity")
+        avg = _num(order, "average_price")
+        if qty > 0 and avg > 0:
+            total_qty += qty
+            total_value += qty * avg
+    return total_value / total_qty if total_qty > 0 else 0.0
+
+
 async def find_existing_exit_order(
     client: UpstoxClient,
     trade: PaperTrade,

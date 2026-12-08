@@ -127,3 +127,113 @@ def test_wait_is_bounded():
 ])
 def test_defaults(field, value):
     assert getattr(Settings(), field) == value
+
+
+# ------------------------------------------------------------------ broker leg adoption
+
+
+class _PosClient:
+    def __init__(self, positions: list[dict], orders: list[dict] | None = None):
+        self.positions = positions
+        self.orders = orders or []
+
+    async def get_positions(self):
+        return self.positions
+
+    async def get_order_book(self):
+        return self.orders
+
+
+def _pos_row(symbol: str, key: str, **extra) -> dict:
+    # Dec 08 shape: average_price 0 and buy_quantity 0 on an open intraday leg.
+    return {
+        "instrument_token": key,
+        "trading_symbol": symbol,
+        "quantity": 20 if symbol.startswith("SENSEX") else 65,
+        "buy_quantity": 0,
+        "average_price": 0,
+        "last_price": 522.6,
+        **extra,
+    }
+
+
+LEGS = [
+    ("SENSEX26D1084700CE", "BSE_FO|825247", "SENSEX", 84700.0, "CALL"),
+    ("NIFTY26D0826000PE", "NSE_FO|40001", "NIFTY", 26000.0, "PUT"),
+]
+
+
+def _adopt(client) -> tuple[list, Any]:
+    from unittest.mock import patch
+
+    from app.engines import chop_live_guards as clg
+    from app.models.schemas import AutoTraderState
+    from tests.mock_defaults import settings_mock
+
+    clg.reset_chop_live_adoption_cache()
+    state = AutoTraderState()
+    s = settings_mock(enable_live_trading=True, live_broker_reconciliation_enabled=True)
+    with patch.object(clg, "get_settings", return_value=s), patch.object(
+        clg, "chop_live_guard_day_active", return_value=False
+    ), patch("app.services.trade_store.record_trade_opened", lambda *a, **k: None):
+        adopted = asyncio.run(clg.adopt_untracked_broker_legs(state, client, {}))
+    return adopted, state
+
+
+@pytest.mark.parametrize("tsym,key,sym,strike,side", LEGS)
+def test_adopts_leg_when_upstox_average_is_zero_but_day_buy_price_set(tsym, key, sym, strike, side):
+    adopted, state = _adopt(_PosClient([_pos_row(tsym, key, day_buy_price=460.25)]))
+    assert len(adopted) == 1
+    t = state.openPaperTrades[0]
+    assert (t.symbol, t.strike, t.side.value) == (sym, strike, side)
+    assert t.entryPremium == 460.25
+
+
+@pytest.mark.parametrize("tsym,key,sym,strike,side", LEGS)
+def test_adopts_leg_from_order_book_average_when_position_has_no_price(tsym, key, sym, strike, side):
+    orders = [
+        {"transaction_type": "BUY", "instrument_token": key, "filled_quantity": 20, "average_price": 460.0, "status": "complete"},
+        {"transaction_type": "BUY", "instrument_token": key, "filled_quantity": 0, "average_price": 0, "status": "rejected"},
+        {"transaction_type": "BUY", "instrument_token": "OTHER|1", "filled_quantity": 20, "average_price": 999.0},
+    ]
+    adopted, state = _adopt(_PosClient([_pos_row(tsym, key)], orders))
+    assert len(adopted) == 1 and state.openPaperTrades[0].entryPremium == 460.0
+
+
+@pytest.mark.parametrize("tsym,key,sym,strike,side", LEGS)
+def test_adopted_leg_is_not_phantom_so_exits_run(tsym, key, sym, strike, side):
+    from app.engines.session_trade_integrity import is_phantom_session_trade
+
+    _, state = _adopt(_PosClient([_pos_row(tsym, key, day_buy_price=460.25)]))
+    t = state.openPaperTrades[0]
+    assert t.entryContext["brokerEntryFillPremium"] == 460.25
+    assert is_phantom_session_trade(t) is False
+
+
+def test_no_price_anywhere_still_skips():
+    adopted, state = _adopt(_PosClient([_pos_row("SENSEX26D1084700CE", "BSE_FO|825247")]))
+    assert adopted == [] and state.openPaperTrades == []
+
+
+def test_position_average_fallbacks():
+    from app.services.order_executor import broker_position_average_price as f
+
+    assert f({"average_price": 0, "buy_price": 461.0}) == 461.0
+    assert f({"average_price": 0, "day_buy_value": 9205.0, "day_buy_quantity": 20}) == pytest.approx(460.25)
+    assert f({"average_price": 0}) == 0.0
+
+
+@pytest.mark.parametrize("tsym,expected", [
+    ("SENSEX26D1084700CE", ("SENSEX", 84700.0, "CALL")),   # Dec weekly (letter month)
+    ("NIFTY26D0826000PE", ("NIFTY", 26000.0, "PUT")),
+    ("NIFTY26N2725850CE", ("NIFTY", 25850.0, "CALL")),     # Nov weekly
+    ("SENSEX26O0583500PE", ("SENSEX", 83500.0, "PUT")),    # Oct weekly
+    ("NIFTY2690124050PE", ("NIFTY", 24050.0, "PUT")),      # numeric month (Jan–Sep)
+    ("NIFTY26DEC26000CE", ("NIFTY", 26000.0, "CALL")),     # monthly
+    ("NIFTY 24050 PE", ("NIFTY", 24050.0, "PUT")),
+])
+def test_parse_upstox_option_symbols(tsym, expected):
+    from app.engines.chop_live_guards import parse_broker_option_symbol
+
+    sym, strike, side = parse_broker_option_symbol(tsym)
+    assert (sym, strike, side.value) == expected
