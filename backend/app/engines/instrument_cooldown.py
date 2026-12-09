@@ -54,10 +54,11 @@ def record_instrument_close(
     *,
     mode: str = "",
     strategy_type: str = "",
+    at: datetime | None = None,
 ) -> None:
     settings = get_settings()
     key = _instrument_key(symbol, side, strike)
-    now = datetime.now(IST)
+    now = at or datetime.now(IST)
     secs = 0
     if _is_quick_sideways_exit(exit_reason):
         secs = settings.quick_sideways_instrument_cooldown_seconds
@@ -92,7 +93,10 @@ def record_instrument_close(
             )
 
     if secs > 0:
-        _cooldown_until[key] = now + timedelta(seconds=secs)
+        until = now + timedelta(seconds=secs)
+        prior = _cooldown_until.get(key)
+        if at is None or prior is None or until > prior:
+            _cooldown_until[key] = until
 
 
 def instrument_in_cooldown(symbol: str, side: Side | str, strike: float) -> tuple[bool, str]:

@@ -28,7 +28,7 @@ def _reset_session_if_new_day() -> None:
         _large_loss_pause_until = None
 
 
-def record_session_trade_close(pnl_inr: float) -> None:
+def record_session_trade_close(pnl_inr: float, *, at: Optional[datetime] = None) -> None:
     """Global loss streak — pause new entries after N consecutive losses or one large hit."""
     global _session_loss_streak, _pause_until, _large_loss_pause_until
     settings = get_settings()
@@ -37,7 +37,7 @@ def record_session_trade_close(pnl_inr: float) -> None:
     ):
         return
     _reset_session_if_new_day()
-    now = datetime.now(IST)
+    now = at or datetime.now(IST)
     if pnl_inr <= -settings.session_large_loss_pause_inr:
         _large_loss_pause_until = now + timedelta(seconds=settings.session_large_loss_pause_seconds)
     if pnl_inr < -50:

@@ -23,11 +23,20 @@ _EMERGENCY_EXITS = frozenset({
 })
 
 
-def record_symbol_result(symbol: str, pnl_inr: float, exit_reason: str = "") -> None:
-    """Track wins/losses per symbol for cooldown and re-entry gates."""
+def record_symbol_result(
+    symbol: str,
+    pnl_inr: float,
+    exit_reason: str = "",
+    *,
+    at: Optional[datetime] = None,
+) -> None:
+    """Track wins/losses per symbol for cooldown and re-entry gates.
+
+    ``at`` = when the trade closed (startup replay); defaults to now.
+    """
     settings = get_settings()
     sym = symbol.upper()
-    now = datetime.now(IST)
+    now = at or datetime.now(IST)
 
     if pnl_inr < 0:
         streak = _consecutive_losses.get(sym, 0) + 1

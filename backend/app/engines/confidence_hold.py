@@ -305,6 +305,8 @@ def record_high_confidence_close(
     entry_score: float,
     pnl_inr: float,
     exit_reason: str = "",
+    *,
+    at: Optional[datetime] = None,
 ) -> None:
     """Remember high-confidence exits so we don't churn the same setup."""
     settings = get_settings()
@@ -321,7 +323,7 @@ def record_high_confidence_close(
         "score": round(entry_score, 2),
         "pnlInr": round(float(pnl_inr), 2),
         "exitReason": exit_reason or "",
-        "at": datetime.now(IST),
+        "at": at or datetime.now(IST),
     }
 
 

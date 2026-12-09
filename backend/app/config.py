@@ -3758,6 +3758,11 @@ class Settings(BaseSettings):
     # a low/open or lowers a peak. Timeout bounds startup on oversized tapes.
     session_extremes_restore_on_startup_enabled: bool = True
     session_extremes_restore_timeout_seconds: float = 30.0
+    # Mid-session restart: replay today's persisted trades through the close/entry brake
+    # recorders (symbol/strike/opposite-side/explosion-stop cooldowns, per-strike daily cap,
+    # last-traded side, daily profit peak/stage) at their real timestamps. Without it a
+    # restart silently loosened every brake. Re-arms only; never relaxes a brake.
+    session_brakes_restore_on_startup_enabled: bool = True
     # Expiry trough first-tick scan — detect V-lift off chain day-low before velocity
     # history builds (Aug26 SENSEX 77800 PE: ₹95 trough, lift to ₹100+ at 10:00 but
     # radar waited until 10:55 ELITE @ ₹153 because open_move floor was 25%).
