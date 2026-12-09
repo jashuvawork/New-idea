@@ -131,19 +131,59 @@ def _selector_reject_extra(candidate: EntryCandidate, reason: str) -> dict:
         return {}
 
 
-def _record_selector_gate_rejection(candidate: EntryCandidate, reason: str) -> None:
+def _record_selector_gate_rejection(
+    candidate: EntryCandidate,
+    reason: str,
+    *,
+    stage: str = "SELECTOR_GATE",
+    extra: Optional[dict[str, Any]] = None,
+) -> None:
     """Best-effort funnel telemetry when selector rejects before SELECTED."""
     try:
         from app.services.radar_learning import record_funnel_gate_block
 
+        payload = _selector_reject_extra(candidate, reason)
+        if extra:
+            payload = {**payload, **extra}
         record_funnel_gate_block(
             str(candidate.symbol or "").upper(),
             candidate.side.value if hasattr(candidate.side, "value") else str(candidate.side),
             float(candidate.strike or 0),
             str(reason or "selector_rejected"),
-            stage="SELECTOR_GATE",
-            extra=_selector_reject_extra(candidate, reason),
+            stage=stage,
+            extra=payload,
         )
+    except Exception:
+        pass
+
+
+def _record_selector_drops(
+    before: list[EntryCandidate],
+    after: list[EntryCandidate],
+    reason_for,
+    *,
+    stage: str = "SELECTOR_FILTER",
+) -> None:
+    """Log every candidate a selector filter removed. Logging only — no behaviour change.
+
+    Dec 09: SENSEX 84400 CE (ELITE 100) vanished between these filters for 7 minutes
+    with no funnel row, so the audit could not name the blocker.
+    """
+    try:
+        kept = {id(c) for c in after}
+        for c in before:
+            if id(c) in kept:
+                continue
+            try:
+                reason = reason_for(c)
+            except Exception:
+                reason = "selector_filter_dropped"
+            _record_selector_gate_rejection(
+                c,
+                str(reason or "selector_filter_dropped"),
+                stage=stage,
+                extra={"selectorScore": round(float(getattr(c, "score", 0) or 0), 2)},
+            )
     except Exception:
         pass
 
@@ -181,9 +221,15 @@ def _exclude_preorder_rejected_candidates(
     kept: list[EntryCandidate] = []
     for candidate in candidates:
         if candidate_preorder_rejection_suppressed(candidate):
+            _record_selector_gate_rejection(
+                candidate, "preorder_reject_leg_suppressed", stage="SELECTOR_FILTER",
+            )
             continue
         opp_blocked, _ = symbol_opposite_side_preorder_blocked(candidate)
         if opp_blocked:
+            _record_selector_gate_rejection(
+                candidate, "preorder_reject_opposite_side_suppressed", stage="SELECTOR_FILTER",
+            )
             continue
         kept.append(candidate)
     return kept
@@ -2000,7 +2046,9 @@ def find_best_entry(
     try:
         from app.engines.building_ltp_monitor import filter_candidates_building_best_pick
 
+        _before = list(candidates)
         candidates = filter_candidates_building_best_pick(candidates)
+        _record_selector_drops(_before, candidates, lambda _c: "building_ltp_not_best_pick")
     except Exception:
         pass
     if not candidates:
@@ -2402,7 +2450,9 @@ def find_best_entry(
     if elite_engine:
         from app.engines.elite_moment_dedup import dedupe_same_moment_candidates
 
+        _before = list(candidates)
         candidates = dedupe_same_moment_candidates(candidates)
+        _record_selector_drops(_before, candidates, lambda _c: "elite_same_moment_dedupe")
         if not candidates:
             return None
 
@@ -2473,14 +2523,29 @@ def find_best_entry(
             if ok:
                 preferred.append(c)
         if top_causal:
+            _record_selector_drops(
+                candidates, top_causal, lambda _c: "selector_not_top_causal_grade_s",
+            )
             candidates = top_causal
         elif preferred:
+            _record_selector_drops(
+                candidates, preferred, lambda _c: "selector_not_high_confidence_explosion",
+            )
             candidates = preferred
 
+    _before = list(candidates)
     candidates = filter_candidates_pretrade(candidates, state, snapshots)
+    _record_selector_drops(
+        _before,
+        candidates,
+        lambda c: (c.pretrade_meta or {}).get("pretradeBlock") or "pretrade_blocked",
+        stage="SELECTOR_PRETRADE",
+    )
     from app.engines.worst_day_guard import filter_worst_day_candidates
 
+    _before = list(candidates)
     candidates = filter_worst_day_candidates(candidates, state, snapshots)
+    _record_selector_drops(_before, candidates, lambda _c: "worst_day_policy_filtered")
     from app.engines.best_trade_policy import deprioritize_deep_itm_when_cheap_base_present
 
     candidates = deprioritize_deep_itm_when_cheap_base_present(candidates, settings=settings)
@@ -2492,6 +2557,13 @@ def find_best_entry(
             )
             if ok:
                 filtered.append(c)
+            else:
+                _record_selector_gate_rejection(
+                    c,
+                    str(reason or "daily_limits_blocked"),
+                    stage="SELECTOR_FILTER",
+                    extra={"selectorScore": round(float(c.score or 0), 2)},
+                )
         candidates = filtered
     if not candidates:
         return None
@@ -2500,11 +2572,16 @@ def find_best_entry(
     if settings.best_trades_only_enabled and not skip_best_trades_only_filter(trading_mode):
         from app.engines.aligned_explosion_bypass import expiry_aligned_explosion_trade_allowed
 
+        _before = list(candidates)
         candidates = [
             c for c in candidates
             if c.score >= settings.best_trades_min_rank_score
             or expiry_aligned_explosion_trade_allowed(c, c.snap)[0]
         ]
+        _min_rank = float(settings.best_trades_min_rank_score)
+        _record_selector_drops(
+            _before, candidates, lambda _c: f"best_trades_rank_below_{_min_rank:.0f}",
+        )
         if not candidates:
             return None
 
@@ -2811,6 +2888,15 @@ def find_best_entry(
                 or is_high_mover_elite_bypass(candidate=best)
             )
         ):
+            _record_selector_gate_rejection(
+                best,
+                f"selector_rank_floor_{floor:.0f}",
+                stage="SELECTOR_FILTER",
+                extra={
+                    "selectorScore": round(float(sort_key(best)), 2),
+                    "rankFloor": round(float(floor), 2),
+                },
+            )
             return None
     return best
 
