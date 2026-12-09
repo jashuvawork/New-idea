@@ -327,8 +327,10 @@ class Settings(BaseSettings):
     upstox_candles_cache_seconds: int = 120
     # #813 fix lost in #870: sort Upstox candles oldest-first and merge today's V3
     # intraday bars into V2 history. Without it every premium/index 1m read compares
-    # live LTP with bars from up to two sessions ago. DEFAULT OFF pending owner approval.
-    upstox_candles_chronological_enabled: bool = False
+    # live LTP with bars from up to two sessions ago. ON by default since Dec 09: with it
+    # off, exec premium fade read -60% on PUTs (compared to Dec 7 09:15 bars) and
+    # blocked every PUT and most CALL entries after 10:00.
+    upstox_candles_chronological_enabled: bool = True
     upstox_candles_intraday_merge_cache_seconds: int = 20
     upstox_max_expiry_probes: int = 2
     capital_refresh_seconds: int = 90
