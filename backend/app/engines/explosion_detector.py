@@ -4,6 +4,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from collections.abc import Mapping
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -545,6 +546,48 @@ def apply_day_extremes_baseline(
                 changed = True
     return changed
 
+
+
+def restore_session_extremes(
+    extremes: Mapping[str, tuple[float, float, float]],
+    *,
+    now: Optional[datetime] = None,
+) -> int:
+    """Re-hydrate session open/low/peak after a mid-session process restart.
+
+    ``extremes`` maps detector key -> (first, low, high) premium seen earlier today
+    (from ``scan_session_extremes_from_tape``). Merge-only: never raises an open/low,
+    never lowers a peak, ignores micro prints — so it can only restore state the
+    process had before the restart, never invent a bigger move than was observed.
+    Returns the number of contracts whose state changed.
+    """
+    _roll_session(now)
+    floor = session_move_min_baseline()
+    changed = 0
+    for key, values in extremes.items():
+        try:
+            first, low, high = (float(v or 0) for v in values)
+        except (TypeError, ValueError):
+            continue
+        touched = False
+        if first >= floor:
+            cur = _session_open.get(key)
+            if cur is None or first < cur:
+                _session_open[key] = first
+                touched = True
+        if low >= floor:
+            cur = _session_low.get(key)
+            if cur is None or low < cur:
+                _session_low[key] = low
+                touched = True
+        if high >= floor:
+            cur = _session_peak.get(key)
+            if cur is None or high > cur:
+                _session_peak[key] = high
+                touched = True
+        if touched:
+            changed += 1
+    return changed
 
 def _seed_session_baseline_from_first_poll(
     key: str,

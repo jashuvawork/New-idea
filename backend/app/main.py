@@ -5,7 +5,7 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
@@ -290,6 +290,46 @@ async def _background_monitor():
             pass
 
 
+async def _restore_session_extremes_on_startup(settings: Any) -> dict[str, Any]:
+    """Rebuild per-contract session open/low/peak from today's tape after a restart.
+
+    The tape scan runs in a worker thread (pure read); the merge into detector state runs
+    here on the loop, before the market monitor starts. Timeout/failure is non-fatal: the
+    process simply starts with an empty session memory, as it did before this restore.
+    """
+    if not bool(getattr(settings, "session_extremes_restore_on_startup_enabled", True)):
+        return {"enabled": False}
+    from app.engines.explosion_detector import restore_session_extremes
+    from app.services.radar_learning import scan_session_extremes_from_tape
+
+    timeout = float(
+        getattr(settings, "session_extremes_restore_timeout_seconds", 30.0) or 30.0
+    )
+    try:
+        scan = await asyncio.wait_for(
+            asyncio.to_thread(scan_session_extremes_from_tape), timeout=timeout
+        )
+    except asyncio.TimeoutError:
+        logger.warning("Session extremes restore timed out after %.0fs", timeout)
+        return {"enabled": True, "timedOut": True}
+    except Exception as exc:
+        logger.warning("Session extremes restore error: %s", exc)
+        return {"enabled": True, "error": str(exc)[:200]}
+    extremes = scan.get("extremes") or {}
+    changed = restore_session_extremes(extremes) if extremes else 0
+    summary = {
+        "enabled": True,
+        "date": scan.get("date"),
+        "contractCount": len(extremes),
+        "restoredCount": changed,
+        "batchCount": scan.get("batchCount", 0),
+        "lastTs": scan.get("lastTs"),
+    }
+    if extremes:
+        logger.info("Session extremes restored from tape: %s", summary)
+    return summary
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _background_task
@@ -304,6 +344,7 @@ async def lifespan(app: FastAPI):
         )
 
         restored = await asyncio.to_thread(restore_local_base_history)
+        extremes_restore = await _restore_session_extremes_on_startup(settings)
         await asyncio.to_thread(
             record_pipeline_event,
             "SERVICE_START",
@@ -311,6 +352,7 @@ async def lifespan(app: FastAPI):
             detail={
                 "commit": str(getattr(settings, "commit_sha", "") or "")[:12],
                 "localBaseRestore": restored,
+                "sessionExtremesRestore": extremes_restore,
                 "backgroundMonitorEnabled": settings.background_market_monitor_enabled,
                 "upstoxWsEnabled": settings.upstox_ws_enabled,
             },

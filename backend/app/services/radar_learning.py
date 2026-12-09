@@ -1006,6 +1006,81 @@ def restore_local_base_history(*, now: datetime | None = None) -> dict[str, Any]
     }
 
 
+
+def scan_session_extremes_from_tape(
+    *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Pure read: first/min/max meaningful premium per contract from today's tape.
+
+    Streams line by line (no lock, append-only file; a torn last line is skipped) so a
+    full-day tape (~300 MB) costs a few seconds and bounded memory. Safe to run in a
+    worker thread — touches no detector state. Apply with ``restore_session_extremes``.
+    """
+    current = _aware(now)
+    date = current.strftime("%Y-%m-%d")
+    path = premium_tape_path(date)
+    extremes: dict[str, tuple[float, float, float]] = {}
+    out: dict[str, Any] = {
+        "date": date,
+        "extremes": extremes,
+        "sampleCount": 0,
+        "batchCount": 0,
+        "lastTs": None,
+    }
+    if not path.exists():
+        return out
+    from app.engines.explosion_detector import _open_key, session_move_min_baseline
+    from app.models.schemas import Side
+
+    floor = session_move_min_baseline()
+    latest = current + timedelta(minutes=1)
+    acc: dict[str, list[float]] = {}
+    samples = 0
+    batches = 0
+    last_ts: datetime | None = None
+    with path.open("rb") as handle:
+        for raw in handle:
+            if not raw.strip():
+                continue
+            try:
+                batch = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if not isinstance(batch, dict):
+                continue
+            ts = _parse_ts(batch.get("ts"))
+            if ts is None or ts.strftime("%Y-%m-%d") != date or ts > latest:
+                continue
+            batches += 1
+            last_ts = ts
+            for contract in batch.get("contracts") or []:
+                if not isinstance(contract, dict):
+                    continue
+                symbol = str(contract.get("symbol") or "").upper()
+                side = str(contract.get("side") or "").upper()
+                strike = _number(contract.get("strike"))
+                premium = _number(contract.get("premium"))
+                # Micro prints never seed a baseline (same floor the live detector uses).
+                if not symbol or side not in {"CALL", "PUT"} or strike <= 0 or premium < floor:
+                    continue
+                key = _open_key(symbol, strike, Side(side))
+                row = acc.get(key)
+                if row is None:
+                    acc[key] = [premium, premium, premium]
+                else:
+                    if premium < row[1]:
+                        row[1] = premium
+                    if premium > row[2]:
+                        row[2] = premium
+                samples += 1
+    for key, (first, low, high) in acc.items():
+        extremes[key] = (first, low, high)
+    out["sampleCount"] = samples
+    out["batchCount"] = batches
+    out["lastTs"] = last_ts.isoformat() if last_ts else None
+    return out
+
+
 def _premium_series(
     date: str,
 ) -> tuple[

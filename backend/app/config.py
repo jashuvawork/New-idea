@@ -3751,6 +3751,13 @@ class Settings(BaseSettings):
     # between sparse LTP polls (Aug12 SENSEX 77800 PE ~120 trough / ~238 peak).
     session_day_ohlc_extremes_enabled: bool = True
     session_day_ohlc_max_dev_mult: float = 8.0
+    # Mid-session restart: rebuild each contract's session open/low/peak from today's
+    # premium tape. Without it a restart forgets the morning (Dec 9 13:53 restart:
+    # SENSEX 84400 CE peak 735.65 -> 333, offLow 6.7% -> 0.2%, false session post-peak
+    # chase block at 14:09). Only restores what the process already saw; never raises
+    # a low/open or lowers a peak. Timeout bounds startup on oversized tapes.
+    session_extremes_restore_on_startup_enabled: bool = True
+    session_extremes_restore_timeout_seconds: float = 30.0
     # Expiry trough first-tick scan — detect V-lift off chain day-low before velocity
     # history builds (Aug26 SENSEX 77800 PE: ₹95 trough, lift to ₹100+ at 10:00 but
     # radar waited until 10:55 ELITE @ ₹153 because open_move floor was 25%).
