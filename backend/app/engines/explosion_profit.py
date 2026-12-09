@@ -740,9 +740,14 @@ def afternoon_capture_peak_halve_lock_reason(
     return None
 
 
-def record_explosion_stop(symbol: str, cooldown_seconds: Optional[int] = None) -> None:
+def record_explosion_stop(
+    symbol: str,
+    cooldown_seconds: Optional[int] = None,
+    *,
+    at: Optional[datetime] = None,
+) -> None:
     sym = symbol.upper()
-    _explosion_stop_at[sym] = datetime.now(IST)
+    _explosion_stop_at[sym] = at or datetime.now(IST)
     if cooldown_seconds is not None:
         _explosion_stop_cooldown_sec[sym] = cooldown_seconds
     else:

@@ -43,6 +43,16 @@ def _open_trade_exit_health(settings) -> dict:
         return {"error": str(exc)[:200]}
 
 
+def _process_status() -> dict:
+    """Process start time / uptime + startup restores (restart visibility)."""
+    try:
+        from app.process_info import process_status
+
+        return process_status()
+    except Exception as exc:  # status must never fail on this block
+        return {"error": str(exc)[:200]}
+
+
 @router.get("/health")
 async def health():
     from app.loop_watchdog import watchdog_status
@@ -73,6 +83,7 @@ async def deployment_status():
         "status": "ok",
         "commit": settings.commit_sha,
         "environment": settings.environment,
+        "process": _process_status(),
         "symbols": settings.symbols,
         "loopWatchdog": watchdog_status(),
         "radarHealth": health_status(),

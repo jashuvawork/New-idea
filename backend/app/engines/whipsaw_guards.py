@@ -177,6 +177,8 @@ def record_trade_close(
     side: Side | str,
     pnl_inr: float,
     exit_reason: str = "",
+    *,
+    at: Optional[datetime] = None,
 ) -> None:
     """Track last close per symbol for opposite-side cooldown."""
     settings = get_settings()
@@ -188,7 +190,7 @@ def record_trade_close(
         "side": _side_val(side),
         "pnlInr": round(float(pnl_inr), 2),
         "exitReason": exit_reason or "",
-        "at": datetime.now(IST),
+        "at": at or datetime.now(IST),
     }
 
 

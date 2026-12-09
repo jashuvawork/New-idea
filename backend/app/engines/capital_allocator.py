@@ -1216,6 +1216,75 @@ def _compute_stage_lock(
     return highest_stage, 0.0, 0
 
 
+
+def restore_daily_profit_peak(
+    closed_trades: list,
+    open_trades: list | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict:
+    """Rebuild the day's booked-profit peak + stage after a mid-session restart.
+
+    ``update_daily_profit_gate`` keeps the peak (``_best_pnl``) and the highest stage only
+    in memory; a restart re-anchored the lock on the CURRENT booked PnL (₹50k peak given
+    back to ₹30k -> lock floor recomputed from ₹30k). Replays today's closes in order with
+    the same rules the live gate applies each cycle (peak = max booked PnL; the "flat and
+    gave back >1/3" re-anchor; stage ratchet). Merge-only: never lowers a live peak.
+    """
+    global _best_pnl, _session_date, _highest_stage
+    settings = get_settings()
+    current = now or datetime.now(IST)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=IST)
+    today = current.astimezone(IST).strftime("%Y-%m-%d")
+
+    def _ts(value):
+        if value is None:
+            return None
+        return value.replace(tzinfo=IST) if value.tzinfo is None else value.astimezone(IST)
+
+    closes = sorted(
+        (t for t in closed_trades if _ts(getattr(t, "closedAt", None)) is not None),
+        key=lambda t: _ts(t.closedAt),
+    )
+    every = [*closes, *(open_trades or [])]
+    capital_base = _capital_base_for_stages()
+    thresholds = _stage_thresholds(
+        capital_base, _resolve_daily_target_inr(capital_base), settings
+    )
+    stage_locks = bool(settings.daily_profit_stage_locks_enabled)
+    realized = 0.0
+    best = 0.0
+    stage = 0
+    for trade in closes:
+        at = _ts(trade.closedAt)
+        realized += float(trade.pnlInr or 0)
+        best = max(best, realized)
+        still_open = any(
+            other is not trade
+            and _ts(getattr(other, "openedAt", None)) is not None
+            and _ts(other.openedAt) <= at
+            and (_ts(getattr(other, "closedAt", None)) is None or _ts(other.closedAt) > at)
+            for other in every
+        )
+        if not still_open and realized > 0 and best > realized * 1.5:
+            best = realized
+            stage = 0
+        if stage_locks:
+            stage, _, _ = _compute_stage_lock(realized, best, stage, thresholds)
+
+    if _session_date != today:
+        _session_date = today
+        _best_pnl = 0.0
+        _highest_stage = 0
+    _best_pnl = max(_best_pnl, best)
+    _highest_stage = max(_highest_stage, stage)
+    return {
+        "bookedPnlInr": round(realized, 2),
+        "bestPnlInr": round(_best_pnl, 2),
+        "highestStage": _highest_stage,
+    }
+
 def update_daily_profit_gate(
     state: AutoTraderState,
     snapshots: dict | None = None,

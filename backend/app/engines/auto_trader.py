@@ -351,6 +351,16 @@ def _ensure_state_loaded() -> None:
             )
     except Exception as e:
         logger.warning("Failed to hydrate closed trades: %s", e)
+    if bool(getattr(get_settings(), "session_brakes_restore_on_startup_enabled", True)):
+        try:
+            from app.engines.session_brakes_restore import restore_session_brakes
+            from app.process_info import record_startup_restore
+
+            record_startup_restore(
+                "sessionBrakes", restore_session_brakes(_auto_trader_state)
+            )
+        except Exception as e:
+            logger.warning("Failed to restore session brakes: %s", e)
 
 
 def _build_context(snap: Optional[SymbolSnapshot], extra: Optional[dict] = None) -> dict:
@@ -4121,20 +4131,15 @@ async def _process_open_trades(
         # The CLOSED mutation is synchronous: later cycles now skip this trade while
         # persistence completes, so the in-flight claim can be cleaned immediately.
         _release_exit_claim(trade.id, exit_claim)
-        if trade.strategyType == StrategyType.EXPLOSIVE and exit_reason in (
-            "explosion_stop_loss",
-            "explosion_emergency_stop",
-            "explosion_time_stop",
-            "explosion_trail_sl",
-            "adaptive_stop_loss",
-            "explosion_planned_stop_hit",
-            "adaptive_trail_sl",
-        ) and pnl < 0:
-            cooldown = (
-                settings.explosion_emergency_cooldown_seconds
-                if exit_reason == "explosion_emergency_stop"
-                else None
-            )
+        from app.engines.session_brakes_restore import (
+            explosion_stop_cooldown_for_close,
+            record_close_brakes,
+        )
+
+        stop_record, cooldown = explosion_stop_cooldown_for_close(
+            trade, exit_reason or "", pnl, settings
+        )
+        if stop_record:
             record_explosion_stop(trade.symbol, cooldown_seconds=cooldown)
         from app.engines.entry_context import merge_close_context
 
@@ -4184,31 +4189,8 @@ async def _process_open_trades(
             )
         state.closedPaperTrades.append(trade)
         _calibration.record_trade(trade)
-        record_symbol_result(trade.symbol, pnl, exit_reason or "")
-        _close_ctx = trade.entryContext or {}
-        record_instrument_close(
-            trade.symbol,
-            trade.side,
-            trade.strike,
-            pnl,
-            exit_reason or "",
-            mode=str(_close_ctx.get("selectionMode") or ""),
-            strategy_type=str(
-                getattr(trade.strategyType, "value", None) or trade.strategyType or ""
-            ),
-        )
-        record_session_trade_close(pnl)
-        record_whipsaw_close(trade.symbol, trade.side, pnl, exit_reason or "")
-        from app.engines.confidence_hold import record_high_confidence_close, trade_entry_score
-
-        record_high_confidence_close(
-            trade.symbol,
-            trade.side,
-            trade.strike,
-            trade_entry_score(trade),
-            pnl,
-            exit_reason or "",
-        )
+        # Same recorder the startup replay uses (session_brakes_restore) — keeps parity.
+        record_close_brakes(trade, pnl, exit_reason or "")
         from app.engines.snapshot_lag_analyzer import build_trade_close_report
         from app.services import trade_store as ts
 

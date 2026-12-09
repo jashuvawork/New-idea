@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app import process_info as _process_info  # noqa: F401  (stamps process start time)
 from app.config import get_settings
 from app.routers import (
     ai,
@@ -327,6 +328,9 @@ async def _restore_session_extremes_on_startup(settings: Any) -> dict[str, Any]:
     }
     if extremes:
         logger.info("Session extremes restored from tape: %s", summary)
+    from app.process_info import record_startup_restore
+
+    record_startup_restore("sessionExtremes", summary)
     return summary
 
 
