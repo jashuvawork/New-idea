@@ -289,3 +289,19 @@ def test_call_steady_climb_entry_count_restored_after_restart():
     assert summary["callSteadyClimbEntries"] == 1
     assert steady.call_steady_climb_summary()["entriesToday"] == 1
     steady.reset_call_steady_climb_state()
+
+
+def test_put_higher_low_rearm_entry_count_restored_after_restart():
+    from app.engines import put_higher_low_rearm as rearm
+
+    rearm.reset_put_higher_low_rearm()
+    tagged = _trade("r1", Side.PUT, opened_min_ago=40, closed_min_ago=30, pnl=900,
+                    exit_reason="simple_trail_profit_lock")
+    tagged.entryContext = {"putHigherLowRearm": {"active": True, "low": 164.05}}
+    plain_call = _trade("c1", Side.CALL, opened_min_ago=20, closed_min_ago=None)
+
+    summary = restore_session_brakes(_state(closed=[tagged], open_=[plain_call]))
+
+    assert summary["putHigherLowRearmEntries"] == 1
+    assert rearm.put_higher_low_rearm_summary(get_settings())["entriesToday"] == 1
+    rearm.reset_put_higher_low_rearm()

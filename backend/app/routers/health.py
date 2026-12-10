@@ -43,6 +43,15 @@ def _open_trade_exit_health(settings) -> dict:
         return {"error": str(exc)[:200]}
 
 
+def _put_higher_low_rearm_status(settings) -> dict:
+    try:
+        from app.engines.put_higher_low_rearm import put_higher_low_rearm_summary
+
+        return put_higher_low_rearm_summary(settings)
+    except Exception as exc:  # pragma: no cover - observability only
+        return {"error": str(exc)}
+
+
 def _call_steady_climb_status(settings) -> dict:
     try:
         from app.engines.call_steady_climb import call_steady_climb_summary
@@ -157,6 +166,7 @@ async def deployment_status():
             "openSetupGuards": open_setup_guard_summary(settings),
             "indexSlideCaptureLane": index_slide_capture_lane_summary(settings),
             "callSteadyClimbChaseWaiver": _call_steady_climb_status(settings),
+            "putHigherLowRearm": _put_higher_low_rearm_status(settings),
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
             "livePaperParity": live_paper_parity_status(settings),
