@@ -3394,6 +3394,11 @@ async def _open_from_candidate(
     _rearm = candidate_is_rearm(candidate)
     if _rearm:
         # Re-arm already waited for a ≥10 % lift off a higher low — no second lift wait.
+        # The falling-premium weak-index guard (inside lift_confirm_blocked) is also not
+        # applied: it reads "≥10 % below the 5-min high" as still falling, but a re-arm has
+        # already lifted ≥10 % off a deep-pullback low, so the 5-min high is the pre-drop
+        # print. Replay (27 sessions): it would block 12 of 17 re-arm trades — 6 wins / 6
+        # losses, net +53 % per lot — including Dec 10 84500 PE at 10:09.
         ctx_extra[_REARM_KEY] = (candidate.pretrade_meta or {}).get(_REARM_KEY)
         lc_blocked, lc_reason, lc_meta = False, "put_higher_low_rearm", {}
     else:
@@ -5140,6 +5145,13 @@ async def _process_locked(
             if not lifted_open:
                 lifted_open = await _retry_put_higher_low_rearm(
                     state, client, news, snapshots, cycle_id, skipped,
+                    restrictions={
+                        "lossStreakEliteOnly": loss_streak_elite_only,
+                        "largeLossEliteOnly": large_loss_elite_only,
+                        "dailyCapEliteOnly": cap_elite_only,
+                        "controlledCapEliteOnly": ctrl_elite_only,
+                        "dailyLossExpiryTopOnly": daily_loss_expiry_top_only,
+                    },
                 )
             if lifted_open and best_only:
                 attempt_limit = 0
@@ -5678,6 +5690,36 @@ async def _retry_lift_confirmed_entries(
     return False
 
 
+def _rearm_session_restriction(
+    cand: EntryCandidate,
+    snapshots: dict[str, SymbolSnapshot],
+    restrictions: dict[str, bool],
+) -> Optional[str]:
+    """Same per-candidate session checks the main loop applies after selection."""
+    from app.engines.bad_day_routing import candidate_qualifies_expiry_daily_loss_stop_bypass
+    from app.engines.top_signal_session_lift import candidate_qualifies_daily_cap_elite_bypass
+
+    if restrictions.get("lossStreakEliteOnly"):
+        elite_ok = (
+            is_large_loss_pause_elite_candidate(cand, snapshots)
+            if restrictions.get("largeLossEliteOnly")
+            else is_loss_streak_elite_bypass_candidate(cand, snapshots=snapshots)
+        )
+        if not elite_ok:
+            return "loss_streak_elite_only"
+    if restrictions.get("dailyCapEliteOnly") and not candidate_qualifies_daily_cap_elite_bypass(cand):
+        return "daily_trade_cap_elite_only"
+    if restrictions.get("controlledCapEliteOnly") and not candidate_qualifies_daily_cap_elite_bypass(
+        cand,
+    ):
+        return "controlled_cap_elite_only"
+    if restrictions.get("dailyLossExpiryTopOnly") and not candidate_qualifies_expiry_daily_loss_stop_bypass(
+        cand, snapshots,
+    ):
+        return "daily_loss_stop_expiry_top_only"
+    return None
+
+
 async def _retry_put_higher_low_rearm(
     state: AutoTraderState,
     client: Optional[UpstoxClient],
@@ -5685,8 +5727,15 @@ async def _retry_put_higher_low_rearm(
     snapshots: dict[str, SymbolSnapshot],
     cycle_id: str,
     skipped: list[dict[str, Any]],
+    *,
+    restrictions: Optional[dict[str, bool]] = None,
 ) -> bool:
-    """Re-run fade-cancelled PUT legs that lifted off a higher low (all pre-order gates)."""
+    """Re-run fade-cancelled PUT legs that lifted off a higher low (all pre-order gates).
+
+    The session's candidate-specific restrictions (loss-streak / daily-cap / controlled-cap
+    ELITE-only, expiry daily-loss top-only) are checked in the main loop after selection,
+    not inside ``_open_from_candidate`` — so they are re-applied here before the opener.
+    """
     from app.engines.put_higher_low_rearm import META_KEY, due_put_higher_low_rearm_candidates
 
     settings = get_settings()
@@ -5695,6 +5744,19 @@ async def _retry_put_higher_low_rearm(
             t.strategyType == StrategyType.EXPLOSIVE for t in state.openPaperTrades
         ) and bool(getattr(settings, "selector_best_only_enabled", True)):
             return False
+        restricted = _rearm_session_restriction(cand, snapshots, restrictions or {})
+        if restricted:
+            skipped.append({
+                "symbol": cand.symbol,
+                "side": cand.side.value,
+                "strike": cand.strike,
+                "reason": restricted,
+                "mode": cand.mode,
+                "score": cand.score,
+                "tier": getattr(cand, "tier", None),
+                "higherLowRearmRetry": True,
+            })
+            continue
         radar_key = f"{cand.symbol.upper()}:{cand.side.value}:{float(cand.strike):g}"
         claim = _try_claim_entry(radar_key)
         if claim is None:
