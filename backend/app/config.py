@@ -4457,6 +4457,31 @@ class Settings(BaseSettings):
     lift_confirm_entry_min_history_seconds: float = 120.0
     lift_confirm_entry_max_wait_seconds: float = 1800.0
     lift_confirm_entry_retry_min_interval_seconds: float = 20.0
+    # PUT higher-low re-arm (app/engines/put_higher_low_rearm.py) — LIVE + paper (same book).
+    # A PUT cancelled pre-order for premium fading is remembered; it is re-run through the
+    # full pre-order path once it lifts ≥10 % off its low, when that low is a higher low
+    # (≥20 % above the session low) after a deep pullback (≥30 % below the 30-min high).
+    # Dec 10 SENSEX 84500 PE: picked at ₹164 (the low), cancelled as fading, ran to ₹589.
+    # 27-session replay of the module: PUT 17 trades, 10 wins, PF ≈1.6 with an 18 % stop +
+    # trail (both halves > 1; tight 12–15 % stop ≈ breakeven); same code on CALL PF < 0.5 →
+    # PUT only (documented CE/PE asymmetry). Max 2/day, 15 min apart, 10:00–14:45.
+    put_higher_low_rearm_enabled: bool = True
+    put_higher_low_rearm_sides_csv: str = "PUT"
+    put_higher_low_rearm_reasons_csv: str = (
+        "exec_mtf_premium_1m_fading,exec_mtf_premium_5m_fading,exec_premium_fading_at_execution"
+    )
+    put_higher_low_rearm_min_lift_pct: float = 10.0
+    put_higher_low_rearm_min_session_lift_pct: float = 20.0
+    put_higher_low_rearm_min_pullback_pct: float = 30.0
+    put_higher_low_rearm_pullback_lookback_seconds: float = 1800.0
+    put_higher_low_rearm_max_above_armed_pct: float = 30.0
+    put_higher_low_rearm_max_drop_below_armed_pct: float = 30.0
+    put_higher_low_rearm_watch_seconds: float = 1200.0
+    put_higher_low_rearm_start_hm: str = "10:00"
+    put_higher_low_rearm_end_hm: str = "14:45"
+    put_higher_low_rearm_max_entries_per_day: int = 2
+    put_higher_low_rearm_min_gap_minutes: float = 15.0
+    put_higher_low_rearm_retry_min_interval_seconds: float = 20.0
     # Falling premium + weak index → no entry (lift_confirm_entry.falling_weak_index_blocked).
     # When the premium is ≥10 % below its 5-min high AND the index has moved < 0.5 % since the
     # open in the trade's direction, do not arm a lift wait — skip. CE = PE. Nov 25–26 SENSEX

@@ -3389,7 +3389,15 @@ async def _open_from_candidate(
     if ect_blocked:
         return False, ect_reason
 
-    lc_blocked, lc_reason, lc_meta = lift_confirm_blocked(candidate, settings=settings)
+    from app.engines.put_higher_low_rearm import META_KEY as _REARM_KEY, candidate_is_rearm
+
+    _rearm = candidate_is_rearm(candidate)
+    if _rearm:
+        # Re-arm already waited for a ≥10 % lift off a higher low — no second lift wait.
+        ctx_extra[_REARM_KEY] = (candidate.pretrade_meta or {}).get(_REARM_KEY)
+        lc_blocked, lc_reason, lc_meta = False, "put_higher_low_rearm", {}
+    else:
+        lc_blocked, lc_reason, lc_meta = lift_confirm_blocked(candidate, settings=settings)
     if lc_meta:
         ctx_extra["liftConfirm"] = lc_meta
     if lc_blocked:
@@ -3502,6 +3510,12 @@ async def _open_from_candidate(
     state.openPaperTrades.append(paper)
     await asyncio.to_thread(trade_store.record_trade_opened, paper, ctx)
     record_instrument_entry(symbol, candidate.side, candidate.strike)
+    if _rearm:
+        from app.engines.put_higher_low_rearm import record_put_higher_low_rearm_entry
+
+        record_put_higher_low_rearm_entry(
+            symbol, candidate.strike, candidate.side, at=paper.openedAt,
+        )
     if _steady_grant:
         from app.engines.call_steady_climb import record_call_steady_climb_entry
 
@@ -3692,6 +3706,9 @@ def reset_session_calibration() -> None:
     from app.engines.lift_confirm_entry import reset_lift_confirm
 
     reset_lift_confirm()
+    from app.engines.put_higher_low_rearm import reset_put_higher_low_rearm
+
+    reset_put_higher_low_rearm()
 
 
 def reset_session(*, preserve_open_trades: bool = True) -> None:
@@ -4859,6 +4876,12 @@ async def _process_locked(
         observe_lift_confirm(snapshots, settings=settings)
     except Exception as exc:
         logger.warning("lift-confirm observe failed: %s", exc)
+    try:
+        from app.engines.put_higher_low_rearm import observe_put_higher_low_rearm
+
+        observe_put_higher_low_rearm(snapshots, settings=settings)
+    except Exception as exc:
+        logger.warning("put higher-low re-arm observe failed: %s", exc)
 
     market_live = effective_market_phase_for_session() == "LIVE_MARKET"
     profit_gate = update_daily_profit_gate(state, snapshots)
@@ -5114,6 +5137,10 @@ async def _process_locked(
             lifted_open = await _retry_lift_confirmed_entries(
                 state, client, news, snapshots, cycle_id, skipped,
             )
+            if not lifted_open:
+                lifted_open = await _retry_put_higher_low_rearm(
+                    state, client, news, snapshots, cycle_id, skipped,
+                )
             if lifted_open and best_only:
                 attempt_limit = 0
 
@@ -5444,6 +5471,12 @@ async def _process_locked(
                         record_post_win_afternoon_trap_reject(
                             best, reason=reason,
                         )
+                        try:
+                            from app.engines.put_higher_low_rearm import arm_on_fade_reject
+
+                            arm_on_fade_reject(best, str(reason or ""), settings=settings)
+                        except Exception as exc:
+                            logger.warning("put higher-low re-arm arm failed: %s", exc)
                         reject_evt: dict[str, Any] = {
                             "event": "ORDER_REJECTED",
                             "key": radar_key,
@@ -5641,6 +5674,62 @@ async def _retry_lift_confirmed_entries(
             "score": cand.score,
             "tier": getattr(cand, "tier", None),
             "liftConfirmRetry": True,
+        })
+    return False
+
+
+async def _retry_put_higher_low_rearm(
+    state: AutoTraderState,
+    client: Optional[UpstoxClient],
+    news: Optional[list[dict]],
+    snapshots: dict[str, SymbolSnapshot],
+    cycle_id: str,
+    skipped: list[dict[str, Any]],
+) -> bool:
+    """Re-run fade-cancelled PUT legs that lifted off a higher low (all pre-order gates)."""
+    from app.engines.put_higher_low_rearm import META_KEY, due_put_higher_low_rearm_candidates
+
+    settings = get_settings()
+    for cand in due_put_higher_low_rearm_candidates(settings=settings):
+        if any(
+            t.strategyType == StrategyType.EXPLOSIVE for t in state.openPaperTrades
+        ) and bool(getattr(settings, "selector_best_only_enabled", True)):
+            return False
+        radar_key = f"{cand.symbol.upper()}:{cand.side.value}:{float(cand.strike):g}"
+        claim = _try_claim_entry(radar_key)
+        if claim is None:
+            continue
+        try:
+            opened, reason = await _open_from_candidate(
+                cand, state, client, news, snapshots, entry_cycle_id=cycle_id,
+            )
+        finally:
+            _release_entry_claim(radar_key, claim)
+        await _record_funnel_event_safe({
+            "event": "ENTERED_HIGHER_LOW_REARM" if opened else "HIGHER_LOW_REARM_REJECTED",
+            "key": radar_key,
+            "symbol": cand.symbol.upper(),
+            "side": cand.side.value,
+            "strike": cand.strike,
+            "stage": "preorder",
+            "cycleId": cycle_id,
+            "reason": reason,
+            "premium": cand.premium,
+            "selectionMode": cand.mode,
+            "selectionScore": cand.score,
+            "rearm": (cand.pretrade_meta or {}).get(META_KEY),
+        })
+        if opened:
+            return True
+        skipped.append({
+            "symbol": cand.symbol,
+            "side": cand.side.value,
+            "strike": cand.strike,
+            "reason": reason,
+            "mode": cand.mode,
+            "score": cand.score,
+            "tier": getattr(cand, "tier", None),
+            "higherLowRearmRetry": True,
         })
     return False
 
