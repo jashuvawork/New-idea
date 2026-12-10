@@ -273,3 +273,19 @@ def test_startup_state_load_rearms_brakes_from_trade_store_ce_pe(tmp_path, monke
     assert instrument_in_cooldown("NIFTY", side, 25950.0)[0] is True
     assert instrument_entries_today("NIFTY", side, 25950.0) == 1
     assert process_status()["startupRestores"]["sessionBrakes"]["closesReplayed"] == 1
+
+
+def test_call_steady_climb_entry_count_restored_after_restart():
+    from app.engines import call_steady_climb as steady
+
+    steady.reset_call_steady_climb_state()
+    tagged = _trade("s1", Side.CALL, opened_min_ago=40, closed_min_ago=30, pnl=900,
+                    exit_reason="simple_trail_profit_lock")
+    tagged.entryContext = {"callSteadyClimbWaiver": {"active": True, "waivedGuards": ["x"]}}
+    plain_put = _trade("p1", Side.PUT, opened_min_ago=20, closed_min_ago=None)
+
+    summary = restore_session_brakes(_state(closed=[tagged], open_=[plain_put]))
+
+    assert summary["callSteadyClimbEntries"] == 1
+    assert steady.call_steady_climb_summary()["entriesToday"] == 1
+    steady.reset_call_steady_climb_state()

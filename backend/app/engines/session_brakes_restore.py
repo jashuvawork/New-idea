@@ -127,9 +127,20 @@ def restore_session_brakes(state: Any, *, now: Optional[datetime] = None) -> dic
     ]
     opened = _today_trades([*closed, *open_trades], today, "openedAt")
 
+    from app.engines.call_steady_climb import (
+        entry_context_used_waiver,
+        record_call_steady_climb_entry,
+    )
+
+    steady_climb_entries = 0
     for trade in sorted(opened, key=lambda t: _aware(t.openedAt)):
         record_instrument_entry(trade.symbol, trade.side, trade.strike)
         record_trade_side(trade.symbol, trade.side, None)
+        if entry_context_used_waiver(getattr(trade, "entryContext", None)):
+            record_call_steady_climb_entry(
+                trade.symbol, trade.strike, trade.side, at=_aware(trade.openedAt),
+            )
+            steady_climb_entries += 1
 
     explosion_stops = 0
     for trade in sorted(closed, key=lambda t: _aware(t.closedAt)):
@@ -148,6 +159,7 @@ def restore_session_brakes(state: Any, *, now: Optional[datetime] = None) -> dic
         "entriesReplayed": len(opened),
         "closesReplayed": len(closed),
         "explosionStops": explosion_stops,
+        "callSteadyClimbEntries": steady_climb_entries,
         "profitPeak": profit,
     }
     if opened or closed:

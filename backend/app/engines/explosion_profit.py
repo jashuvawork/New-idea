@@ -1028,7 +1028,15 @@ def check_explosion_entry(
         alert=alert if isinstance(alert, dict) else None,
     )
     if chase_blocked and not first_lift_ready and not early_pad:
-        return False, chase_reason
+        from app.engines.call_steady_climb import (
+            call_steady_climb_chase_waiver,
+            mark_event_chase_waived,
+        )
+
+        steady_ok, _steady_meta = call_steady_climb_chase_waiver(event, snap)
+        if not steady_ok:
+            return False, chase_reason
+        mark_event_chase_waived(event, _steady_meta, chase_reason)
     live_blocked, live_reason = live_explosion_confirmation_blocked(
         event,
         ict=ict_live,
