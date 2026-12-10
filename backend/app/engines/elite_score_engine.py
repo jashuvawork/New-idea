@@ -1802,11 +1802,46 @@ def elite_entry_allowed(
     )
     if index_cont_elite_chase:
         assessment = {**assessment, "indexContinuationRallyEliteChaseWaive": True}
+    steady_climb_waive = False
+    _steady_meta: dict[str, Any] = {}
+    if mirror_snap is not None:
+        from app.engines.call_steady_climb import evaluate_call_steady_climb
+
+        try:
+            steady_climb_waive, _steady_meta = evaluate_call_steady_climb(
+                str(evidence.get("symbol") or getattr(mirror_snap, "symbol", "") or ""),
+                _number(ranking.get("contractStrike") or evidence.get("strike")),
+                resolved_side,
+                _number(ranking.get("contractPremium") or evidence.get("premium")),
+                mirror_snap,
+                settings=settings,
+            )
+        except Exception:
+            steady_climb_waive, _steady_meta = False, {}
+        if steady_climb_waive:
+            assessment = {**assessment, "callSteadyClimbWaiver": _steady_meta}
+
+    def _note_steady_waived(reason: str) -> None:
+        # Only count the waiver when it was the thing that let the entry through.
+        if not steady_climb_waive or (
+            fresh_base_reentry or adjacent_continuation or flip_chase_waive or index_cont_elite_chase
+        ):
+            return
+        from app.engines.call_steady_climb import mark_chase_waived
+
+        mark_chase_waived(
+            str(evidence.get("symbol") or getattr(mirror_snap, "symbol", "") or ""),
+            _number(ranking.get("contractStrike") or evidence.get("strike")),
+            resolved_side,
+            _steady_meta,
+            reason,
+        )
     continuation_waive = (
         fresh_base_reentry
         or adjacent_continuation
         or flip_chase_waive
         or index_cont_elite_chase
+        or steady_climb_waive
     )
     from app.engines.chase_fresh_base import fresh_base_chase_waiver
 
@@ -1823,7 +1858,8 @@ def elite_entry_allowed(
         settings=settings,
     ):
         if continuation_waive or fresh_chase_waive:
-            pass
+            if not fresh_chase_waive:
+                _note_steady_waived("elite_explosive_chase_local")
         elif bool(getattr(settings, "elite_trade_v_rip_only_enabled", False)):
             assessment = {**assessment, "side": resolved_side}
             return False, "elite_v_rip_only", assessment
@@ -1891,6 +1927,8 @@ def elite_entry_allowed(
     if fvq_blocked and not continuation_waive and not flip_capture_waive and not fresh_chase_waive:
         assessment = {**assessment, "side": resolved_side, "mustTake": must_take}
         return False, fvq_reason, assessment
+    if fvq_blocked and not flip_capture_waive and not fresh_chase_waive:
+        _note_steady_waived(fvq_reason)
 
     chop_call_blocked, chop_call_reason = elite_call_chop_shallow_blocked(
         resolved_side,
@@ -1968,6 +2006,8 @@ def elite_entry_allowed(
     if perfect_blocked and not continuation_waive:
         assessment = {**assessment, "side": resolved_side, "mustTake": must_take}
         return False, perfect_reason, assessment
+    if perfect_blocked:
+        _note_steady_waived(perfect_reason)
 
     if int(assessment.get("stageRank") or 0) < min_stage_rank:
         return False, f"elite_stage_below_{min_stage.lower()}", assessment
@@ -1995,6 +2035,8 @@ def elite_entry_allowed(
     if fresh_chase_waive:
         # Pad from the fresh rally base, not the morning/session base.
         local = min(local, _number(fresh_chase_meta.get("freshBasePadPct")))
+    if local > max_local + 1e-6 and continuation_waive:
+        _note_steady_waived("elite_chase_past_local_base_window")
     if local > max_local + 1e-6 and not continuation_waive:
         from app.engines.best_trade_policy import symmetric_best_trade_capture_active
 

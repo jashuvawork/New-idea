@@ -43,6 +43,15 @@ def _open_trade_exit_health(settings) -> dict:
         return {"error": str(exc)[:200]}
 
 
+def _call_steady_climb_status(settings) -> dict:
+    try:
+        from app.engines.call_steady_climb import call_steady_climb_summary
+
+        return call_steady_climb_summary(settings)
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"error": str(exc)[:120]}
+
+
 def _process_status() -> dict:
     """Process start time / uptime + startup restores (restart visibility)."""
     try:
@@ -147,6 +156,7 @@ async def deployment_status():
             "openIndexLane": open_index_lane_summary(settings),
             "openSetupGuards": open_setup_guard_summary(settings),
             "indexSlideCaptureLane": index_slide_capture_lane_summary(settings),
+            "callSteadyClimbChaseWaiver": _call_steady_climb_status(settings),
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
             "livePaperParity": live_paper_parity_status(settings),

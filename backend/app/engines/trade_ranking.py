@@ -2338,6 +2338,12 @@ def rank_entry_candidate(
         getattr(candidate, "side", ""),
     )
     result = rank_trade_evidence(evidence)
+    # Contract identity for live waivers that re-read premium history (call_steady_climb).
+    # Kept off ``evidence`` on purpose: existing gates read evidence["strike"/"premium"].
+    result["contractStrike"] = float(getattr(candidate, "strike", 0) or alert.get("strike") or 0)
+    result["contractPremium"] = float(
+        getattr(candidate, "premium", 0) or alert.get("premium") or 0
+    )
     if live_snapshot is not None:
         from app.engines.premium_spike_dump_guard import (
             alert_premium_spike_dump_meta,

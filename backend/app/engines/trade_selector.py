@@ -1162,14 +1162,23 @@ def _explosion_candidates(
         if immature_blocked and not must_take and not first_lift_ready:
             _log_candidate_skip("immature_base")
             continue
+        from app.engines.call_steady_climb import (
+            call_steady_climb_chase_waiver,
+            mark_event_chase_waived,
+        )
+
+        # Steady CALL grind with the index rising = trend, not chase (post-peak still applies).
+        steady_climb_ok, _steady_meta = call_steady_climb_chase_waiver(event, snap)
         chase_blocked, _chase_reason = tier_promotion_pad_chase_blocked(
             event,
             ict=ict,
             alert=alert,
         )
         if chase_blocked and not first_lift_ready and not early_pad:
-            _log_candidate_skip("chase_blocked")
-            continue
+            if not steady_climb_ok:
+                _log_candidate_skip("chase_blocked")
+                continue
+            mark_event_chase_waived(event, _steady_meta, _chase_reason or "chase_blocked")
         pi_blocked, _pi_reason = post_impulse_consolidation_entry_blocked(
             event,
             alert=alert,
@@ -1252,8 +1261,10 @@ def _explosion_candidates(
                 readiness_reason=first_lift_readiness_reason,
             )
         ):
-            _log_candidate_skip(_ext_reason or "extended_session_chase")
-            continue
+            if not steady_climb_ok:
+                _log_candidate_skip(_ext_reason or "extended_session_chase")
+                continue
+            mark_event_chase_waived(event, _steady_meta, _ext_reason or "extended_session_chase")
         # Don't chase the exhaustion of a completed move (symmetric CE/PE). Surgical: a
         # genuine near-base entry is exempt by construction (current sits at the window low),
         # so this only blocks the late/mid-rip chase — even for must-take/first-lift.
@@ -1279,8 +1290,10 @@ def _explosion_candidates(
             } if _alert_dict is not None else None,
         )
         if st_blocked:
-            _log_candidate_skip(_st_reason or "session_trough_late_chase")
-            continue
+            if not steady_climb_ok:
+                _log_candidate_skip(_st_reason or "session_trough_late_chase")
+                continue
+            mark_event_chase_waived(event, _steady_meta, _st_reason or "session_trough_late_chase")
         coil_blocked, _coil_reason = coil_top_entry_blocked(
             event,
             tier=str(getattr(event, "tier", "") or alert.get("tier") or ""),

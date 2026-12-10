@@ -4479,6 +4479,26 @@ class Settings(BaseSettings):
     # Never places orders or touches trading state. Offline (Nov 02–Dec 02 tape) these
     # defaults were break-even on Nov 02–20 and −2.6%/trade on Nov 23–Dec 02: an experiment,
     # not a validated lane. Replay: backend/scripts/steady_climb_shadow_replay.py.
+    # CALL steady-climb chase waiver (app/engines/call_steady_climb.py) — LIVE, CALL only.
+    # A CALL premium grinding up for 20 min with the index rising is a trend, not a chase:
+    # waive session-trough / local-base / FVQ / perfect-score / tier-pad chase guards (NOT
+    # post-peak exhaustion). 27-session replay of the module: CALL 27 trades PF 1.3–1.95, both
+    # halves positive; same code on PUT 30 trades PF 0.06–0.37 → CALL-only (documented CE/PE
+    # asymmetry). Max 2 waived entries/day, 15 min apart, 10:00–14:45.
+    call_steady_climb_chase_waiver_enabled: bool = True
+    call_steady_climb_sides_csv: str = "CALL"
+    call_steady_climb_window_seconds: float = 1200.0
+    call_steady_climb_bar_seconds: float = 30.0
+    call_steady_climb_min_rise_pct: float = 15.0
+    call_steady_climb_min_up_bar_share: float = 0.55
+    call_steady_climb_max_jump_share: float = 0.35
+    call_steady_climb_max_off_recent_high_pct: float = 5.0
+    call_steady_climb_min_session_lift_pct: float = 50.0
+    call_steady_climb_min_index_mom15_pct: float = 0.05
+    call_steady_climb_start_hm: str = "10:00"
+    call_steady_climb_end_hm: str = "14:45"
+    call_steady_climb_max_entries_per_day: int = 2
+    call_steady_climb_min_gap_minutes: float = 15.0
     steady_climb_shadow_enabled: bool = True
     steady_climb_shadow_min_rise_pct: float = 16.0
     steady_climb_shadow_min_up_bar_share: float = 0.6

@@ -1247,8 +1247,19 @@ async def _open_from_candidate(
             alert=alert_row,
             ranking=causal if isinstance(causal, dict) else None,
         )
+        from app.engines.call_steady_climb import (
+            call_steady_climb_chase_waiver,
+            mark_event_chase_waived,
+        )
+
+        # Steady CALL grind with the index rising = trend, not chase (post-peak still applies).
+        steady_climb_ok, steady_climb_meta = call_steady_climb_chase_waiver(
+            candidate.explosion_event, snap,
+        )
         if st_blocked:
-            return False, st_reason
+            if not steady_climb_ok:
+                return False, st_reason
+            mark_event_chase_waived(candidate.explosion_event, steady_climb_meta, st_reason)
 
         from app.engines.explosion_entry_guards import (
             _post_session_win,
@@ -1265,7 +1276,9 @@ async def _open_from_candidate(
             alert=alert_row if alert_row else None,
         )
         if pad_chase and not (early_base_entry_ready and not post_session_win):
-            return False, pad_reason
+            if not steady_climb_ok:
+                return False, pad_reason
+            mark_event_chase_waived(candidate.explosion_event, steady_climb_meta, pad_reason)
 
         late_armed, late_reason = armed_base_late_entry_blocked(
             candidate.explosion_event,
@@ -3475,6 +3488,11 @@ async def _open_from_candidate(
         sessionDate=datetime.now(IST).strftime("%Y-%m-%d"),
     )
 
+    from app.engines.call_steady_climb import recent_grant as _steady_climb_grant
+
+    _steady_grant = _steady_climb_grant(symbol, candidate.strike, candidate.side)
+    if _steady_grant:
+        ctx_extra["callSteadyClimbWaiver"] = _steady_grant
     ctx = _build_context(snap, ctx_extra)
     from app.engines.entry_context import annotate_breadth_bypass, merge_execution_chart_context
 
@@ -3484,6 +3502,10 @@ async def _open_from_candidate(
     state.openPaperTrades.append(paper)
     await asyncio.to_thread(trade_store.record_trade_opened, paper, ctx)
     record_instrument_entry(symbol, candidate.side, candidate.strike)
+    if _steady_grant:
+        from app.engines.call_steady_climb import record_call_steady_climb_entry
+
+        record_call_steady_climb_entry(symbol, candidate.strike, candidate.side, at=paper.openedAt)
     if bool(getattr(settings, "elite_trade_engine_enabled", False)):
         from app.engines.elite_trade_budget import record_elite_trade_entry
 
