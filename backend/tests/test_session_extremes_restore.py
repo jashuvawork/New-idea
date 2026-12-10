@@ -197,10 +197,18 @@ def test_other_day_and_future_rows_ignored_missing_tape_is_noop(tape):
     }
 
 
-def test_startup_hook_restores_and_respects_flag(tape):
+def test_startup_hook_restores_and_respects_flag(tape, monkeypatch):
     from app.main import _restore_session_extremes_on_startup
 
     _write_tape(tape, _morning_rip_tape("SENSEX", "CALL", 84400.0))
+    # The hook scans "up to now"; pin now after the tape so the test does not depend on
+    # the wall clock (it failed when run before 09:15 IST — the tape was in the future).
+    real_scan = radar_learning.scan_session_extremes_from_tape
+    monkeypatch.setattr(
+        radar_learning,
+        "scan_session_extremes_from_tape",
+        lambda *a, **k: real_scan(*a, **{"now": _today(13, 53), **k}),
+    )
     off = asyncio.run(
         _restore_session_extremes_on_startup(
             SimpleNamespace(session_extremes_restore_on_startup_enabled=False)
