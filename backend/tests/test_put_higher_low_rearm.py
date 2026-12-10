@@ -262,3 +262,69 @@ def test_rejected_retry_is_reported_as_skip():
     assert ok is False
     assert skipped[0]["higherLowRearmRetry"] is True
     assert skipped[0]["reason"] == "exec_chart_not_aligned"
+
+
+@pytest.mark.parametrize(
+    "flag,patch_name,reason",
+    [
+        ("dailyCapEliteOnly", "candidate_qualifies_daily_cap_elite_bypass", "daily_trade_cap_elite_only"),
+        ("controlledCapEliteOnly", "candidate_qualifies_daily_cap_elite_bypass", "controlled_cap_elite_only"),
+        ("dailyLossExpiryTopOnly", "candidate_qualifies_expiry_daily_loss_stop_bypass",
+         "daily_loss_stop_expiry_top_only"),
+    ],
+)
+def test_retry_honours_session_elite_only_restrictions(flag, patch_name, reason):
+    from app.engines import auto_trader as at
+
+    module = (
+        "app.engines.bad_day_routing" if "expiry" in patch_name
+        else "app.engines.top_signal_session_lift"
+    )
+    cand = _Cand("SENSEX", Side.PUT, 84500.0, 190.8,
+                 pretrade_meta={M.META_KEY: {"active": True}})
+    opener = AsyncMock(return_value=(True, "opened"))
+    skipped: list = []
+    with patch.object(M, "due_put_higher_low_rearm_candidates", return_value=[cand]), patch.object(
+        at, "_open_from_candidate", opener
+    ), patch(f"{module}.{patch_name}", return_value=False):
+        ok = asyncio.run(at._retry_put_higher_low_rearm(
+            SimpleNamespace(openPaperTrades=[]), None, None, {}, "c1", skipped,
+            restrictions={flag: True},
+        ))
+    assert ok is False and opener.await_count == 0
+    assert skipped[0]["reason"] == reason
+
+
+def test_retry_honours_loss_streak_elite_only():
+    from app.engines import auto_trader as at
+
+    cand = _Cand("SENSEX", Side.PUT, 84500.0, 190.8,
+                 pretrade_meta={M.META_KEY: {"active": True}})
+    opener = AsyncMock(return_value=(True, "opened"))
+    skipped: list = []
+    with patch.object(M, "due_put_higher_low_rearm_candidates", return_value=[cand]), patch.object(
+        at, "_open_from_candidate", opener
+    ), patch.object(at, "is_loss_streak_elite_bypass_candidate", return_value=False):
+        ok = asyncio.run(at._retry_put_higher_low_rearm(
+            SimpleNamespace(openPaperTrades=[]), None, None, {}, "c1", skipped,
+            restrictions={"lossStreakEliteOnly": True},
+        ))
+    assert ok is False and opener.await_count == 0
+    assert skipped[0]["reason"] == "loss_streak_elite_only"
+
+
+def test_retry_passes_when_candidate_qualifies_for_restriction():
+    from app.engines import auto_trader as at
+
+    cand = _Cand("SENSEX", Side.PUT, 84500.0, 190.8,
+                 pretrade_meta={M.META_KEY: {"active": True}})
+    opener = AsyncMock(return_value=(True, "opened"))
+    with patch.object(M, "due_put_higher_low_rearm_candidates", return_value=[cand]), patch.object(
+        at, "_open_from_candidate", opener
+    ), patch("app.engines.top_signal_session_lift.candidate_qualifies_daily_cap_elite_bypass",
+             return_value=True), patch.object(at, "_record_funnel_event_safe", AsyncMock()):
+        ok = asyncio.run(at._retry_put_higher_low_rearm(
+            SimpleNamespace(openPaperTrades=[]), None, None, {}, "c1", [],
+            restrictions={"dailyCapEliteOnly": True},
+        ))
+    assert ok is True and opener.await_count == 1
