@@ -86,3 +86,77 @@ def test_stale_ws_entry_info_when_open_position_scan_skipped_and_overlay_fresh()
     assert h["healthy"] is True
     stale_alerts = [a for a in h["alerts"] if a["code"] == "RADAR_SCAN_STALE"]
     assert any(a["severity"] == "info" for a in stale_alerts)
+
+
+def _alert_snaps(symbol, side, strike):
+    snap = SimpleNamespace(
+        explosionAlerts=[{"side": side, "strike": strike}], dataAvailable=True,
+    )
+    return {symbol: snap}
+
+
+def _divergence_alerts(h):
+    return [a for a in h["alerts"] if a["code"] == "REST_WS_DIVERGENCE"]
+
+
+def test_neighbour_strike_divergence_with_lagging_rest_is_info():
+    # Dec 11 production case: REST 99s old picks SENSEX PUT 83700, live WS picks 83800.
+    reset_health_for_tests()
+    now = datetime.now(IST)
+    record_source("rest_snapshot", _alert_snaps("SENSEX", "PUT", 83700), now=now - timedelta(seconds=99))
+    record_source("ws_entry_scan", _alert_snaps("SENSEX", "PUT", 83800), now=now - timedelta(seconds=1))
+    h = _health(now)
+    assert h["sourceDivergence"]["active"] is True
+    alerts = _divergence_alerts(h)
+    assert alerts and alerts[0]["severity"] == "info"
+    assert h["healthy"] is True
+
+
+def test_neighbour_strike_divergence_with_fresh_rest_is_info():
+    reset_health_for_tests()
+    now = datetime.now(IST)
+    record_source("rest_snapshot", _alert_snaps("SENSEX", "PUT", 83700), now=now - timedelta(seconds=5))
+    record_source("ws_entry_scan", _alert_snaps("SENSEX", "PUT", 83800), now=now - timedelta(seconds=1))
+    h = _health(now)
+    assert _divergence_alerts(h)[0]["severity"] == "info"
+    assert h["healthy"] is True
+
+
+def test_side_divergence_with_lagging_rest_is_info():
+    reset_health_for_tests()
+    now = datetime.now(IST)
+    record_source("rest_snapshot", _alert_snaps("NIFTY", "CALL", 25600), now=now - timedelta(seconds=99))
+    record_source("ws_entry_scan", _alert_snaps("NIFTY", "PUT", 25600), now=now - timedelta(seconds=1))
+    h = _health(now)
+    assert _divergence_alerts(h)[0]["severity"] == "info"
+    assert h["healthy"] is True
+
+
+def test_side_divergence_with_fresh_rest_still_warns_call_vs_put():
+    reset_health_for_tests()
+    now = datetime.now(IST)
+    record_source("rest_snapshot", _alert_snaps("NIFTY", "CALL", 25600), now=now - timedelta(seconds=5))
+    record_source("ws_entry_scan", _alert_snaps("NIFTY", "PUT", 25600), now=now - timedelta(seconds=1))
+    h = _health(now)
+    assert _divergence_alerts(h)[0]["severity"] == "warning"
+    assert h["healthy"] is False
+
+
+def test_side_divergence_with_fresh_rest_still_warns_put_vs_call():
+    reset_health_for_tests()
+    now = datetime.now(IST)
+    record_source("rest_snapshot", _alert_snaps("SENSEX", "PUT", 83700), now=now - timedelta(seconds=5))
+    record_source("ws_entry_scan", _alert_snaps("SENSEX", "CALL", 83700), now=now - timedelta(seconds=1))
+    h = _health(now)
+    assert _divergence_alerts(h)[0]["severity"] == "warning"
+    assert h["healthy"] is False
+
+
+def test_matching_top_picks_have_no_divergence_alert():
+    reset_health_for_tests()
+    now = datetime.now(IST)
+    record_source("rest_snapshot", _alert_snaps("SENSEX", "PUT", 83700), now=now - timedelta(seconds=60))
+    record_source("ws_entry_scan", _alert_snaps("SENSEX", "PUT", 83700), now=now - timedelta(seconds=1))
+    h = _health(now)
+    assert not _divergence_alerts(h)
+    assert h["sourceDivergence"]["active"] is False

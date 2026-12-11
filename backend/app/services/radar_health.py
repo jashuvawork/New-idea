@@ -48,6 +48,11 @@ def _top_keys(snapshots: Mapping[str, Any]) -> list[str]:
     return sorted(keys)
 
 
+def _symbol_sides(keys: set[str]) -> set[str]:
+    """``SYMBOL:SIDE:STRIKE`` → ``SYMBOL:SIDE`` (drop the strike)."""
+    return {key.rsplit(":", 1)[0] for key in keys}
+
+
 def record_source(
     source: str,
     snapshots: Mapping[str, Any],
@@ -288,10 +293,23 @@ def health_status(*, now: datetime | None = None) -> dict[str, Any]:
                 "message": f"{source} has exceeded its expected scan cadence",
             })
         if divergence:
+            # The REST backup rebuilds every ~75-105s; the WS scan is live. A REST top pick
+            # from a minute ago naturally differs from the live one by a neighbouring strike
+            # (Dec 11: SENSEX PUT 83700 vs 83800, REST 99s old) — that is cadence jitter, not
+            # a radar fault, and nothing in trading reads this alert. Warn only when REST is
+            # genuinely fresh AND the sources disagree on the symbol/side itself.
+            rest_age = rest.get("ageSeconds")
+            rest_recent = rest_age is not None and float(rest_age) <= stale_after
+            side_split = _symbol_sides(rest_keys) != _symbol_sides(ws_keys)
+            material = rest_recent and side_split
             alerts.append({
-                "severity": "warning",
+                "severity": "warning" if material else "info",
                 "code": "REST_WS_DIVERGENCE",
-                "message": "Fresh REST and WS scans disagree on the top radar contract",
+                "message": (
+                    "Fresh REST and WS scans disagree on the top radar contract"
+                    if material
+                    else "REST backup and live WS top pick differ (strike jitter / REST lag)"
+                ),
             })
         if cadence.get("fullRestRebuildRunning") and cadence.get("buildInProgress"):
             alerts.append({
