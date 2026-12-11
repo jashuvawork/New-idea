@@ -163,6 +163,14 @@ _entry_claims_guard = threading.Lock()
 _process_running: bool = False
 
 
+# Pre-order rejects that only mean "one lot costs more than this sleeve" (the pick itself
+# passed every other gate checked so far) — the cycle may try the next-best pick.
+UNAFFORDABLE_REJECT_REASONS = frozenset({
+    "ftv_capital_insufficient_for_one_lot",
+    "ftv_allocation_below_one_lot",
+})
+
+
 def _release_exit_claim(trade_id: str, token: object) -> None:
     """Release only the matching attempt, never a newer retry's claim."""
     with _exit_claims_guard:
@@ -5156,7 +5164,19 @@ async def _process_locked(
             if lifted_open and best_only:
                 attempt_limit = 0
 
-            for _attempt in range(attempt_limit):
+            # A pick rejected only because one lot costs more than the sleeve does not use
+            # up the cycle's attempt: skip it and try the next-best pick (all gates again).
+            # Dec 11: 95 of 136 rejects were NIFTY 25450 CE (₹289 × 65 > ₹14.4k sleeve) —
+            # every cycle spent its single best-only attempt on the same unaffordable leg.
+            unaffordable_skip_max = (
+                max(0, int(getattr(settings, "selector_skip_unaffordable_max_per_cycle", 3) or 0))
+                if attempt_limit > 0
+                else 0
+            )
+            unaffordable_skips = 0
+            for _attempt in range(attempt_limit + unaffordable_skip_max):
+                if _attempt - unaffordable_skips >= attempt_limit:
+                    break
                 open_explosions = sum(
                     1
                     for trade in state.openPaperTrades
@@ -5596,6 +5616,13 @@ async def _process_locked(
                     raise
                 finally:
                     _release_entry_claim(radar_key, entry_claim)
+                if (
+                    not opened
+                    and reason in UNAFFORDABLE_REJECT_REASONS
+                    and unaffordable_skips < unaffordable_skip_max
+                ):
+                    unaffordable_skips += 1
+                    continue
                 if best.mode != "explosion" or not allocation_enabled:
                     break
 

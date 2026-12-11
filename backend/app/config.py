@@ -3087,6 +3087,12 @@ class Settings(BaseSettings):
     tier_promotion_pad_chase_min_base_rel_pct: float = 8.0
     # Best-only selector — one top-ranked explosion per radar cycle; rank-1 at selection.
     selector_best_only_enabled: bool = True
+    # A best-only pick rejected only because one lot costs more than the sleeve
+    # (ftv_capital_insufficient_for_one_lot / ftv_allocation_below_one_lot) does not use up
+    # the cycle: the next-best pick is tried, all gates again, up to this many skips/cycle.
+    # Dec 11: 103 of 136 rejects were unaffordable deep-ITM NIFTY CE (₹289–595 × 65 lot vs a
+    # ₹14.4k sleeve) — every cycle spent its single attempt on the same unaffordable leg.
+    selector_skip_unaffordable_max_per_cycle: int = 3
     # Grade-A BUILDING armed_base_option_led_ready on live selector — enter at local
     # base before ELITE/EXPLODING promote (Aug28 NIFTY PUT 24200/24100 ~1h late).
     # Archive week in-window false-start rate ~7.5% (3/40); win rate ~75%.
