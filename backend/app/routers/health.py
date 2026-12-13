@@ -52,6 +52,15 @@ def _put_higher_low_rearm_status(settings) -> dict:
         return {"error": str(exc)}
 
 
+def _index_extreme_entry_block_status(settings) -> dict:
+    try:
+        from app.engines.index_lift_turn_guards import index_extreme_entry_block_summary
+
+        return index_extreme_entry_block_summary(settings)
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"error": str(exc)[:120]}
+
+
 def _call_steady_climb_status(settings) -> dict:
     try:
         from app.engines.call_steady_climb import call_steady_climb_summary
@@ -167,6 +176,7 @@ async def deployment_status():
             "indexSlideCaptureLane": index_slide_capture_lane_summary(settings),
             "callSteadyClimbChaseWaiver": _call_steady_climb_status(settings),
             "putHigherLowRearm": _put_higher_low_rearm_status(settings),
+            "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
             "livePaperParity": live_paper_parity_status(settings),
