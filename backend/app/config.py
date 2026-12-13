@@ -2404,6 +2404,18 @@ class Settings(BaseSettings):
     index_lift_turn_block_call_min_pts_banknifty: float = 60.0
     index_lift_turn_min_mom5_pct: float = 0.02
     index_lift_turn_symbols_csv: str = "SENSEX,NIFTY,BANKNIFTY"
+    # Index still stuck at its day extreme AGAINST the trade → no new entry (no option-rip
+    # waiver). CALL: spot in the bottom N% of today's high–low range AND below today's open.
+    # PUT mirror: top N% of the range AND above the open. The lift-turn block above only fires
+    # while the index is still sliding; flat-at-the-low "V-rip" CALLs (Dec 10: six NIFTY CE
+    # 10:55–12:25, all −13..−17%) passed it. Replay Nov 02–Dec 11 (28 sessions, selected picks
+    # that pass the exec fade checks, one at a time, ₹22k): PF 0.98 → 1.25, −₹1.7k → +₹15.3k,
+    # no week worse, no day worse; blocked picks 35 losers / 3 winners. From 10:00 only — the
+    # 09:15–09:45 open book is untouched.
+    index_extreme_entry_block_enabled: bool = True
+    index_extreme_entry_block_range_pct: float = 20.0
+    index_extreme_entry_block_start_hm: str = "10:00"
+    index_extreme_entry_block_end_hm: str = "15:30"
     # Waive index lift-turn PE block when the PUT contract itself is ELITE/EXPLODING + hot v3.
     index_lift_turn_option_rip_waiver_enabled: bool = True
     index_lift_turn_option_rip_min_velocity_3s: float = 1.2

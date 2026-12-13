@@ -7,11 +7,15 @@ session high blocks CALL.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Mapping, Optional
+from zoneinfo import ZoneInfo
 
 from app.config import get_settings
 from app.models.schemas import Side, SymbolSnapshot
 from app.engines.index_rally_side_flip import index_rally_metrics
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 def _side_val(side: Side | str) -> str:
@@ -371,6 +375,98 @@ def index_near_extreme_chase_active(
     return False, metrics
 
 
+def _extreme_hm(raw: Any, default: int) -> int:
+    try:
+        h, m = str(raw).strip().split(":")
+        return int(h) * 60 + int(m)
+    except (TypeError, ValueError):
+        return default
+
+
+def index_extreme_entry_blocked(
+    symbol: str,
+    side: Side | str,
+    snap: SymbolSnapshot,
+    *,
+    settings: Any = None,
+    now: Optional[datetime] = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Block an entry while the index is still pinned at its day extreme against the trade.
+
+    CALL: spot in the bottom ``range_pct`` of today's high–low range and below today's open.
+    PUT (mirror): spot in the top ``range_pct`` of the range and above today's open.
+    Fails open (no block) when today's open/high/low are unknown.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "index_extreme_entry_block_enabled", True)):
+        return False, "ok", {}
+    side_v = _side_val(side)
+    if side_v not in ("CALL", "PUT"):
+        return False, "ok", {}
+    sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
+    allowed = {
+        s.strip().upper()
+        for s in str(
+            getattr(settings, "index_lift_turn_symbols_csv", "SENSEX,NIFTY,BANKNIFTY") or ""
+        ).split(",")
+        if s.strip()
+    }
+    if allowed and sym not in allowed:
+        return False, "ok", {}
+    local = (now or datetime.now(IST)).astimezone(IST)
+    minute = local.hour * 60 + local.minute
+    start = _extreme_hm(getattr(settings, "index_extreme_entry_block_start_hm", "10:00"), 600)
+    end = _extreme_hm(getattr(settings, "index_extreme_entry_block_end_hm", "15:30"), 930)
+    if not (start <= minute < end):
+        return False, "ok", {}
+
+    from app.engines.index_tick_helpers import resolve_index_session
+
+    sess = resolve_index_session(sym, snap)
+    day_open = float(sess.get("open") or 0)
+    hi = float(sess.get("hi") or 0)
+    lo = float(sess.get("lo") or 0)
+    spot = float(sess.get("last") or 0)
+    if day_open <= 0 or spot <= 0 or hi <= lo:
+        return False, "ok", {}
+    range_pct = float(getattr(settings, "index_extreme_entry_block_range_pct", 20.0) or 20.0)
+    if side_v == "CALL":
+        pos = (spot - lo) / (hi - lo) * 100.0
+        against_open = spot < day_open
+        reason = "index_at_day_low_blocks_call"
+    else:
+        pos = (hi - spot) / (hi - lo) * 100.0
+        against_open = spot > day_open
+        reason = "index_at_day_high_blocks_put"
+    meta = {
+        "mode": "index_extreme_entry_block",
+        "symbol": sym,
+        "side": side_v,
+        "spot": round(spot, 2),
+        "dayOpen": round(day_open, 2),
+        "dayHigh": round(hi, 2),
+        "dayLow": round(lo, 2),
+        "positionFromExtremePct": round(pos, 1),
+        "rangePct": range_pct,
+    }
+    if pos < range_pct and against_open:
+        return True, reason, meta
+    return False, "ok", meta
+
+
+def index_extreme_entry_block_summary(settings: Any = None) -> dict[str, Any]:
+    settings = settings or get_settings()
+    return {
+        "enabled": bool(getattr(settings, "index_extreme_entry_block_enabled", True)),
+        "rangePct": float(getattr(settings, "index_extreme_entry_block_range_pct", 20.0) or 20.0),
+        "window": (
+            f"{getattr(settings, 'index_extreme_entry_block_start_hm', '10:00')}–"
+            f"{getattr(settings, 'index_extreme_entry_block_end_hm', '15:30')} IST"
+        ),
+        "reasons": ["index_at_day_low_blocks_call", "index_at_day_high_blocks_put"],
+    }
+
+
 def index_lift_turn_blocks_side(
     symbol: str,
     side: Side | str,
@@ -383,6 +479,14 @@ def index_lift_turn_blocks_side(
     """Return (blocked, reason, meta) when side fights an active index V-turn."""
     settings = settings or get_settings()
     side_v = _side_val(side)
+
+    # Before the option-rip waiver on purpose: the waiver is how flat-at-the-low V-rip CALLs
+    # (and the PUT mirror) got through.
+    ext_blocked, ext_reason, ext_meta = index_extreme_entry_blocked(
+        symbol, side, snap, settings=settings,
+    )
+    if ext_blocked:
+        return True, ext_reason, ext_meta
 
     rip_ok, rip_reason, rip_meta = index_lift_turn_option_rip_waiver(
         side,
