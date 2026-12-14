@@ -526,6 +526,22 @@ async def dip_entry_shadow(date: str):
     }
 
 
+@router.get("/against-trend-shadow/{date}")
+async def against_trend_shadow(date: str):
+    """Shadow-only: trades the 'against the index move, low in the day range' rule would skip."""
+    from app.engines.against_trend_shadow import params_summary, summarize
+    from app.services.radar_learning import read_against_trend_shadow
+
+    try:
+        events = await asyncio.to_thread(read_against_trend_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "date": date, "shadowOnly": True, "params": params_summary(),
+        "summary": summarize(events), "events": events,
+    }
+
+
 @router.get("/strong-index-shadow/{date}")
 async def strong_index_shadow(date: str):
     """Shadow-only strong-index lane (CE near day high / PE mirror, after 11:30): no orders."""

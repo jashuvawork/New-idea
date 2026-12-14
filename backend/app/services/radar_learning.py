@@ -133,6 +133,12 @@ def shadow_dip_entry_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_dip_entry.jsonl"
 
 
+def shadow_against_trend_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_against_trend.jsonl"
+
+
 def shadow_opening_drive_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -169,6 +175,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_steady_climb_path(date),
         shadow_exit_path(date),
         shadow_dip_entry_path(date),
+        shadow_against_trend_path(date),
         shadow_opening_drive_path(date),
         shadow_open_setup_v2_path(date),
         shadow_strong_index_path(date),
@@ -697,6 +704,28 @@ def _observe_dip_entry_shadow(
         logger.debug("dip-entry shadow skipped: %s", exc)
 
 
+def _observe_against_trend_shadow(
+    current: datetime,
+    date: str,
+    snapshots: Mapping[str, Any],
+) -> None:
+    """Shadow-only: would 'against the index move, low in the day range' skip each trade?"""
+    try:
+        from app.engines.against_trend_shadow import observe_tape_batch
+
+        events = observe_tape_batch(current, snapshots)
+        if events:
+            _append_jsonl_lines(
+                shadow_against_trend_path(date),
+                [
+                    json.dumps({"ts": current.isoformat(), **ev}, default=str, separators=(",", ":"))
+                    for ev in events
+                ],
+            )
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("against-trend shadow skipped: %s", exc)
+
+
 def _observe_opening_drive_shadow(
     current: datetime,
     date: str,
@@ -827,6 +856,7 @@ def record_market_observations(
     _observe_steady_climb_shadow(current, date, contracts)
     _observe_shadow_exit(current, date, contracts)
     _observe_dip_entry_shadow(current, date, contracts)
+    _observe_against_trend_shadow(current, date, snapshots)
     _observe_opening_drive_shadow(current, date, contracts)
     _observe_open_setup_v2_shadow(current, date, contracts)
     _observe_strong_index_shadow(current, date, contracts)
@@ -935,6 +965,13 @@ def read_shadow_exit(date: str) -> list[dict[str, Any]]:
 def read_dip_entry_shadow(date: str) -> list[dict[str, Any]]:
     """Shadow dip-entry compare rows for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(shadow_dip_entry_path(date), date, "shadow_dip_entry.jsonl")
+
+
+def read_against_trend_shadow(date: str) -> list[dict[str, Any]]:
+    """Shadow against-trend rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(
+        shadow_against_trend_path(date), date, "shadow_against_trend.jsonl",
+    )
 
 
 def _read_premium_tape_from_zip(date: str) -> list[dict[str, Any]]:
@@ -2080,6 +2117,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     dip_entry_file = shadow_dip_entry_path(date)
     if dip_entry_file.exists():
         artifacts["shadow_dip_entry.jsonl"] = _read_bytes_locked(dip_entry_file)
+    against_trend_file = shadow_against_trend_path(date)
+    if against_trend_file.exists():
+        artifacts["shadow_against_trend.jsonl"] = _read_bytes_locked(against_trend_file)
     opening_drive_file = shadow_opening_drive_path(date)
     if opening_drive_file.exists():
         artifacts["shadow_opening_drive.jsonl"] = _read_bytes_locked(opening_drive_file)
