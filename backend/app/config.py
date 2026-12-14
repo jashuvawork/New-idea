@@ -4570,6 +4570,9 @@ class Settings(BaseSettings):
     # (telemetry/{date}.shadow_dip_entry.jsonl, bundled into the daily ZIP). Tape study Nov 02–
     # Dec 11: +Rs 5k on the book over 28 sessions — forward evidence only, never orders.
     dip_entry_shadow_enabled: bool = True
+    # Shadow only: would 'index >= 0.3% against the trade and in the worst 50% of today's
+    # range' (CE/PE mirrored) skip each real trade? Logs, never blocks entries.
+    against_trend_shadow_enabled: bool = True
     # Opening-drive lane — SHADOW ONLY (app/engines/opening_drive_shadow.py). At 09:25, if the
     # index is ≥ 0.25 % from its open, records a simulated ATM/1-ITM buy in that direction
     # (telemetry/{date}.shadow_opening_drive.jsonl, bundled into the daily ZIP). No orders;
