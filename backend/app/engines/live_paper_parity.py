@@ -103,10 +103,23 @@ def scan_enable_live_outside_allowlist(backend_root: Path | None = None) -> list
     return violations
 
 
+_scan_cache: list[str] | None = None
+
+
+def cached_enable_live_scan() -> list[str]:
+    """The audit reads every app/*.py file (~250). Source does not change while the process
+    runs, so scan once per process — Dec 14 11:51 a status call stalled the loop 5 s in this
+    scan's read_text."""
+    global _scan_cache
+    if _scan_cache is None:
+        _scan_cache = scan_enable_live_outside_allowlist()
+    return list(_scan_cache)
+
+
 def live_paper_parity_status(settings: Any = None) -> dict[str, Any]:
     settings = settings or get_settings()
     aligned, drift = verify_paper_book_live_settings(settings)
-    scan = scan_enable_live_outside_allowlist()
+    scan = cached_enable_live_scan()
     return {
         "liveMatchPaperBook": bool(getattr(settings, "live_match_paper_book", True)),
         "settingsAligned": aligned,

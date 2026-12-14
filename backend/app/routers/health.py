@@ -1,5 +1,7 @@
 """Health and deployment status."""
 
+import asyncio
+
 from fastapi import APIRouter
 
 from app.config import audit_week_local_base_overrides, get_settings
@@ -113,8 +115,12 @@ async def deployment_status():
 
     settings = get_settings()
     token_status = await get_daily_token_status()
-    store_health = trade_store.check_store_health()
-    today_counts = trade_store.count_today_trades()
+    # Disk reads off the event loop: a slow stat/read here froze the trading loop (Dec 14).
+    store_health, today_counts, parity = await asyncio.gather(
+        asyncio.to_thread(trade_store.check_store_health),
+        asyncio.to_thread(trade_store.count_today_trades),
+        asyncio.to_thread(live_paper_parity_status, settings),
+    )
     return {
         "status": "ok",
         "commit": settings.commit_sha,
@@ -189,7 +195,7 @@ async def deployment_status():
             "dipEntryShadow": _dip_entry_shadow_status(),
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
-            "livePaperParity": live_paper_parity_status(settings),
+            "livePaperParity": parity,
             "openTradeExitHealth": _open_trade_exit_health(settings),
             "aggressiveMinExplosionScore": settings.aggressive_min_explosion_score,
             "explosionConfirmedMinScore": settings.explosion_confirmed_min_score,
@@ -297,7 +303,12 @@ async def deployment_readiness():
 
     settings = get_settings()
     token_status = await get_daily_token_status()
-    store_health = trade_store.check_store_health()
+    # Polled by the UI: disk reads off the event loop (Dec 14 14:47 5 s stall in
+    # compute_milestone_stats -> get_milestone_meta stat while the radar went stale).
+    store_health, today_counts = await asyncio.gather(
+        asyncio.to_thread(trade_store.check_store_health),
+        asyncio.to_thread(trade_store.count_today_trades),
+    )
     risk = get_risk_engine()
     state = get_state()
     watchdog = watchdog_status()
@@ -398,7 +409,7 @@ async def deployment_readiness():
     from app.engines.performance_milestone import compute_milestone_stats
     from app.engines.worst_day_guard import worst_day_blocks_live
 
-    milestone = compute_milestone_stats()
+    milestone = await asyncio.to_thread(compute_milestone_stats)
     # 50-trade batch is tracked for review only — not a live arming gate.
     checks["milestoneRequired"] = False
     checks["milestonePassed"] = True
@@ -513,7 +524,7 @@ async def deployment_readiness():
             "storeDir": store_health["storeDir"],
             "logFile": store_health["logFile"],
             "logSizeBytes": store_health["logSizeBytes"],
-            "todayCounts": trade_store.count_today_trades(),
+            "todayCounts": today_counts,
         },
         "armLiveSteps": arm_live_steps,
         "openTrades": len(state.openPaperTrades),
