@@ -7,7 +7,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from app.engines.ai_learning import get_ai_learning
@@ -400,8 +400,14 @@ async def missed_trades_explainer():
     from app.engines.missed_trade_explainer import build_missed_trade_report
     from app.routers.market import get_multi_snapshot_fast
 
-    multi = await get_multi_snapshot_fast()
-    return build_missed_trade_report(multi.snapshots, get_state())
+    from app.services.offloop_report import MISSED_TRADES
+
+    # Built in a worker thread, shared 15 s: ON the loop it stalled trading 5-7 s (Dec 9-10).
+    body = await MISSED_TRADES.get(
+        lambda multi: build_missed_trade_report(multi.snapshots, get_state()),
+        prepare=get_multi_snapshot_fast,
+    )
+    return Response(content=body, media_type="application/json")
 
 
 @router.get("/radar-archives")
@@ -738,8 +744,14 @@ async def snapshot_analysis_rules():
     from app.engines.snapshot_lag_analyzer import analyze_snapshot_lag
     from app.routers.market import get_multi_snapshot_fast
 
-    multi = await get_multi_snapshot_fast()
-    return analyze_snapshot_lag(multi.snapshots, get_state())
+    from app.services.offloop_report import SNAPSHOT_ANALYSIS
+
+    # Built in a worker thread, shared 15 s: ON the loop it stalled trading 5 s (Dec 9).
+    body = await SNAPSHOT_ANALYSIS.get(
+        lambda multi: analyze_snapshot_lag(multi.snapshots, get_state()),
+        prepare=get_multi_snapshot_fast,
+    )
+    return Response(content=body, media_type="application/json")
 
 
 @router.post("/snapshot-analysis")

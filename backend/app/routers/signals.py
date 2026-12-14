@@ -2,7 +2,7 @@
 
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 
 logger = logging.getLogger(__name__)
 
@@ -16,9 +16,15 @@ async def forward_signals():
     from app.engines.forward_signals_engine import build_forward_signals
     from app.routers.market import get_multi_snapshot_fast
 
+    from app.services.offloop_report import FORWARD_SIGNALS
+
     try:
-        multi = await get_multi_snapshot_fast()
-        return build_forward_signals(multi.snapshots, get_state())
+        # Built in a worker thread, shared 15 s: ON the loop it stalled trading 5-7 s (Dec 8-11).
+        body = await FORWARD_SIGNALS.get(
+            lambda multi: build_forward_signals(multi.snapshots, get_state()),
+            prepare=get_multi_snapshot_fast,
+        )
+        return Response(content=body, media_type="application/json")
     except Exception:
         logger.exception("forward_signals failed")
         raise HTTPException(status_code=500, detail="forward_signals_build_failed")
