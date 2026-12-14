@@ -236,3 +236,36 @@ def test_parse_upstox_option_symbols(tsym, expected):
 
     sym, strike, side = parse_broker_option_symbol(tsym)
     assert (sym, strike, side.value) == expected
+
+
+# --- broker reject reason is kept (Dec 08: 412 live_entry_broker_rejected, no reason) ----
+
+def test_reject_keeps_broker_status_message():
+    row = {**_row("rejected"), "status_message": "Insufficient funds. Required: 20,100 Available: 5,000"}
+    out = _run(_FakeBroker([row]))
+    assert out["outcome"] == "rejected"
+    assert out["statusMessage"] == "Insufficient funds. Required: 20,100 Available: 5,000"
+
+
+def test_reject_falls_back_to_raw_status_message():
+    row = {**_row("rejected"), "status_message_raw": "RMS:Blocked: order from unregistered IP"}
+    out = _run(_FakeBroker([row]))
+    assert out["statusMessage"] == "RMS:Blocked: order from unregistered IP"
+
+
+def test_status_message_is_trimmed():
+    row = {**_row("rejected"), "status_message": "x" * 1000}
+    assert len(_run(_FakeBroker([row]))["statusMessage"]) == 300
+
+
+def test_filled_has_empty_status_message():
+    out = _run(_FakeBroker([_row("complete", 100.0, 65)]))
+    assert out["outcome"] == "filled"
+    assert out["statusMessage"] == ""
+
+
+def test_unfilled_cancel_keeps_message():
+    after = [{**_row("cancelled"), "status_message": "Cancelled by user"}]
+    out = _run(_FakeBroker([_row("open")], after_cancel=after), wait_seconds=1.0)
+    assert out["outcome"] == "unfilled"
+    assert out["statusMessage"] == "Cancelled by user"

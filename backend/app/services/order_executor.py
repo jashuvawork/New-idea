@@ -29,7 +29,7 @@ async def live_order_fill(client: UpstoxClient, order_id: str) -> dict[str, Any]
     """
     wanted = str(order_id or "")
     if not wanted:
-        return {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0}
+        return {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0, "statusMessage": ""}
     for order in await client.get_order_book():
         if not isinstance(order, dict):
             continue
@@ -48,8 +48,18 @@ async def live_order_fill(client: UpstoxClient, order_id: str) -> dict[str, Any]
             "status": status,
             "averagePrice": average if average > 0 else 0.0,
             "filledQuantity": filled,
+            # Broker's own reason (e.g. funds / IP / RMS) — Dec 08: 412 rejects, no reason kept.
+            "statusMessage": _status_message(order),
         }
-    return {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0}
+    return {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0, "statusMessage": ""}
+
+
+def _status_message(order: dict[str, Any]) -> str:
+    for key in ("status_message", "status_message_raw", "statusMessage"):
+        raw = order.get(key)
+        if raw:
+            return str(raw).strip()[:300]
+    return ""
 
 
 def live_order_fill_complete(fill: dict[str, Any]) -> bool:
@@ -72,6 +82,7 @@ def _settled(outcome: str, fill: dict[str, Any], **extra: Any) -> dict[str, Any]
         "status": str(fill.get("status") or ""),
         "averagePrice": float(fill.get("averagePrice") or 0),
         "filledQuantity": float(fill.get("filledQuantity") or 0),
+        "statusMessage": str(fill.get("statusMessage") or ""),
         **extra,
     }
 
@@ -126,7 +137,7 @@ async def settle_entry_fill(
       unfilled — still open after the wait, cancel confirmed with nothing filled
       unknown  — still open after the wait and the cancel could not be confirmed
     """
-    fill: dict[str, Any] = {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0}
+    fill: dict[str, Any] = {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0, "statusMessage": ""}
     deadline = clock() + max(0.0, float(wait_seconds))
     poll = max(0.05, float(poll_seconds))
     while True:

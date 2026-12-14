@@ -735,6 +735,28 @@ def _stash_exec_chart_reject_telemetry(
     candidate.pretrade_meta = base
 
 
+def _stash_broker_reject(
+    candidate: EntryCandidate,
+    order: dict[str, Any],
+    settled: dict[str, Any],
+    decision: str,
+) -> None:
+    """Keep the broker's own reject reason for the funnel ORDER_REJECTED row (Dec 08: 412
+    ``live_entry_broker_rejected`` with no reason recorded)."""
+    base = dict(candidate.pretrade_meta or {})
+    base["brokerReject"] = {
+        "decision": decision,
+        "outcome": settled.get("outcome"),
+        "status": settled.get("status"),
+        "statusMessage": settled.get("statusMessage") or "",
+        "orderId": order.get("order_id"),
+        "quantity": order.get("quantity"),
+        "filledQuantity": settled.get("filledQuantity"),
+        "cancelError": settled.get("cancelError"),
+    }
+    candidate.pretrade_meta = base
+
+
 def _stash_gate_reject_meta(candidate: EntryCandidate, gate: str, meta: Any) -> None:
     if not bool(getattr(get_settings(), "rejection_context_logging_enabled", True)):
         return
@@ -3445,6 +3467,12 @@ async def _open_from_candidate(
                 outcome = settled["outcome"]
                 open_trade, decision = entry_settle_decision(outcome)
                 if not open_trade:
+                    _stash_broker_reject(candidate, order, settled, decision)
+                    logger.error(
+                        "LIVE ENTRY %s %s %s order %s %s — broker status=%s message=%r",
+                        symbol, candidate.side.value, candidate.strike, order.get("order_id"),
+                        decision, settled.get("status"), settled.get("statusMessage"),
+                    )
                     return False, decision
                 if outcome == "filled":
                     fill_premium = round(float(settled["averagePrice"]), 2)
@@ -5548,6 +5576,15 @@ async def _process_locked(
                                     if k != "reason"
                                 }
                             )
+                        # Only on a broker outcome — a retried candidate must not carry a
+                        # stale broker message onto an unrelated reject.
+                        _broker_reject = (
+                            _pre.get("brokerReject")
+                            if str(reason or "").startswith("live_entry_broker")
+                            else None
+                        )
+                        if _broker_reject:
+                            reject_evt["brokerReject"] = _broker_reject
                         await _record_funnel_event_safe(reject_evt)
                         from app.services.operator_event_log import append_operator_event
 
@@ -5558,6 +5595,11 @@ async def _process_locked(
                                 "side": best.side.value,
                                 "strike": best.strike,
                                 "reason": reason,
+                                **(
+                                    {"brokerMessage": _broker_reject.get("statusMessage")}
+                                    if _broker_reject
+                                    else {}
+                                ),
                                 "mode": best.mode,
                                 "score": round(float(best.score or 0), 2),
                                 "tier": getattr(best, "tier", None),
