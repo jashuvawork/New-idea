@@ -409,7 +409,7 @@ async def radar_archives(limit: int = 30):
     """List compressed daily top-radar archives available for future review."""
     from app.services.radar_archive import list_archives
 
-    return {"archives": list_archives(limit=min(max(limit, 1), 365))}
+    return {"archives": await asyncio.to_thread(list_archives, limit=min(max(limit, 1), 365))}
 
 
 @router.get("/radar-archives/{date}")

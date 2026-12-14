@@ -1,5 +1,7 @@
 """Auto-trader status and reporting API."""
 
+import asyncio
+
 from fastapi import APIRouter
 
 from fastapi import HTTPException
@@ -52,7 +54,7 @@ async def performance_milestone():
     """50-trade live readiness per rolling batch: PF 3+, WR 50%+, max DD 5%."""
     from app.engines.performance_milestone import compute_milestone_stats
 
-    return compute_milestone_stats()
+    return await asyncio.to_thread(compute_milestone_stats)  # reads every closed trade from disk
 
 
 @router.get("/batches")
@@ -184,7 +186,7 @@ async def trade_log_tail(limit: int = 50):
     """Recent append-only trade log entries (paper + live)."""
     return {
         "logFile": str(trade_store.get_log_path()),
-        "entries": trade_store.get_recent_log_lines(limit=min(limit, 500)),
+        "entries": await asyncio.to_thread(trade_store.get_recent_log_lines, limit=min(limit, 500)),
     }
 
 
