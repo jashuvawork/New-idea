@@ -52,6 +52,15 @@ def _put_higher_low_rearm_status(settings) -> dict:
         return {"error": str(exc)}
 
 
+def _dip_entry_shadow_status() -> dict:
+    try:
+        from app.engines.dip_entry_shadow import params_summary
+
+        return params_summary()
+    except Exception as exc:  # status page must never fail on a shadow lane
+        return {"enabled": False, "error": str(exc)}
+
+
 def _index_extreme_entry_block_status(settings) -> dict:
     try:
         from app.engines.index_lift_turn_guards import index_extreme_entry_block_summary
@@ -177,6 +186,7 @@ async def deployment_status():
             "callSteadyClimbChaseWaiver": _call_steady_climb_status(settings),
             "putHigherLowRearm": _put_higher_low_rearm_status(settings),
             "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
+            "dipEntryShadow": _dip_entry_shadow_status(),
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
             "livePaperParity": live_paper_parity_status(settings),

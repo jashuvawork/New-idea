@@ -4561,6 +4561,13 @@ class Settings(BaseSettings):
     # the option past the real exit. Replay: much better Nov 02–20 and Dec 03, worse
     # Nov 23–Dec 02 — evidence only, never orders.
     shadow_wide_exit_enabled: bool = True
+    # Dip entry after a spike on a choppy index — SHADOW ONLY (app/engines/dip_entry_shadow.py).
+    # For each real trade bought after a >=10 % premium jump in 5 min while the index 60-min
+    # efficiency is < 0.10, records what waiting up to 10 min for a 5 % dip (same stop points,
+    # same lots; skip if no dip) would have done next to buying at the signal
+    # (telemetry/{date}.shadow_dip_entry.jsonl, bundled into the daily ZIP). Tape study Nov 02–
+    # Dec 11: +Rs 5k on the book over 28 sessions — forward evidence only, never orders.
+    dip_entry_shadow_enabled: bool = True
     # Opening-drive lane — SHADOW ONLY (app/engines/opening_drive_shadow.py). At 09:25, if the
     # index is ≥ 0.25 % from its open, records a simulated ATM/1-ITM buy in that direction
     # (telemetry/{date}.shadow_opening_drive.jsonl, bundled into the daily ZIP). No orders;
