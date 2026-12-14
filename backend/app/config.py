@@ -2672,7 +2672,8 @@ class Settings(BaseSettings):
     expiry_severe_pause_deep_itm_lift_enabled: bool = True
     # Same-day expiry index: top trades on the expiring symbol bypass daily loss stop
     # (Sep03 SENSEX 76600 PE close vertical after session hit −₹20k daily stop).
-    expiry_daily_loss_stop_bypass_enabled: bool = True
+    # Off: the daily loss stop is a hard stop on every day, expiry included.
+    expiry_daily_loss_stop_bypass_enabled: bool = False
     expiry_daily_loss_stop_bypass_same_day_only: bool = True
     expiry_daily_loss_recovery_rank_bonus: float = 35.0
     # Clock stop after 15:00 is off. Oct 19 NIFTY 22850 CE ran ₹40 → ₹115 at
@@ -3602,9 +3603,10 @@ class Settings(BaseSettings):
     neutral_breadth_explosion_min_score: float = 55.0
     sensex_rank_bonus: float = 10.0
     nifty_rank_penalty_chop: float = 5.0
-    # Daily loss stop: pct of sizing capital (default 35% of sizing book). Fixed INR used
-    # only when daily_loss_stop_capital_pct <= 0. Halts new entries, not a loss target.
-    daily_loss_stop_capital_pct: float = 0.35
+    # Daily loss stop: pct of sizing capital (default 25% of sizing book, ₹20k → ₹5k).
+    # Fixed INR used only when daily_loss_stop_capital_pct <= 0. Halts new entries,
+    # not a loss target.
+    daily_loss_stop_capital_pct: float = 0.25
     daily_loss_stop_inr: float = 0.0
     daily_max_trades_chop: int = 3
     daily_max_trades_pre10_chop: int = 3

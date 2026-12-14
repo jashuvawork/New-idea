@@ -21,8 +21,9 @@ def test_production_template_uses_bounded_loss_policy():
     assert env["TOP_FTV_A_ENABLED"] == "true"
     assert env["TOP_FTV_A_MAX_CAPITAL_PCT"] == "0.90"
     assert env["TOP_FTV_A_EXCEPTIONAL_MAX_MOVE_PCT"] == "40"
-    # 35% of sizing capital (₹45k book → ₹15.75k daily loss stop for new entries).
-    assert env["DAILY_LOSS_STOP_CAPITAL_PCT"] == "0.35"
+    # 25% of sizing capital (₹20k book → ₹5k daily loss stop for new entries).
+    assert env["DAILY_LOSS_STOP_CAPITAL_PCT"] == "0.25"
+    assert env["EXPIRY_DAILY_LOSS_STOP_BYPASS_ENABLED"] == "false"
     assert env["DAILY_LOSS_STOP_INR"] == "0"
     assert env["FALLBACK_CAPITAL_INR"] == "30000"
     assert env["MAX_SIZING_CAPITAL_INR"] == "30000"
