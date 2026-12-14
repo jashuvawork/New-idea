@@ -4330,6 +4330,31 @@ async def process_exits_only(
     return state
 
 
+def _early_window_shadow_scan(
+    snapshots: dict[str, SymbolSnapshot],
+    state: AutoTraderState,
+    trading_limits: Any,
+    *,
+    entries_would_be_allowed: bool,
+) -> None:
+    """Shadow only: what the selector would buy before the first-order clock. Never orders."""
+    try:
+        from app.engines.early_window_shadow import scan_live
+        from app.services.radar_learning import record_early_window_shadow
+
+        now = datetime.now(IST)
+        rows = scan_live(
+            now,
+            snapshots,
+            state,
+            trading_limits,
+            entries_would_be_allowed=entries_would_be_allowed,
+        )
+        record_early_window_shadow(now.strftime("%Y-%m-%d"), rows, now)
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("early-window shadow scan skipped: %s", exc)
+
+
 async def _record_funnel_event_safe(event: dict[str, Any]) -> None:
     """Keep observability failures from affecting order selection/execution."""
     try:
@@ -5008,6 +5033,14 @@ async def _process_locked(
             "reason": entry_window_reason,
             "message": f"Entries from {entry_window_label()} — skipping open auction minute",
         })
+        _early_window_shadow_scan(
+            snapshots,
+            state,
+            trading_limits,
+            entries_would_be_allowed=bool(
+                settings.auto_trading_enabled and profit_gate.newEntriesAllowed
+            ),
+        )
 
     if (
         settings.auto_trading_enabled

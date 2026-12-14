@@ -542,6 +542,22 @@ async def against_trend_shadow(date: str):
     }
 
 
+@router.get("/early-window-shadow/{date}")
+async def early_window_shadow(date: str):
+    """Shadow-only: what the selector would have bought 09:45 to the first-order clock, and how it did."""
+    from app.engines.early_window_shadow import params_summary, summarize
+    from app.services.radar_learning import read_early_window_shadow
+
+    try:
+        events = await asyncio.to_thread(read_early_window_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "date": date, "shadowOnly": True, "params": params_summary(),
+        "summary": summarize(events), "events": events,
+    }
+
+
 @router.get("/strong-index-shadow/{date}")
 async def strong_index_shadow(date: str):
     """Shadow-only strong-index lane (CE near day high / PE mirror, after 11:30): no orders."""

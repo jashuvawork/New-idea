@@ -4573,6 +4573,11 @@ class Settings(BaseSettings):
     # Shadow only: would 'index >= 0.3% against the trade and in the worst 50% of today's
     # range' (CE/PE mirrored) skip each real trade? Logs, never blocks entries.
     against_trend_shadow_enabled: bool = True
+    # Shadow only: while the first-order clock (10:00) blocks entries, from this time the live
+    # selector's pick is followed on the premium tape with the normal stop/trail proxy
+    # (telemetry/{date}.shadow_early_window.jsonl). Evidence for/against reopening 09:45.
+    early_window_shadow_enabled: bool = True
+    early_window_shadow_start_hm: str = "09:45"
     # Opening-drive lane — SHADOW ONLY (app/engines/opening_drive_shadow.py). At 09:25, if the
     # index is ≥ 0.25 % from its open, records a simulated ATM/1-ITM buy in that direction
     # (telemetry/{date}.shadow_opening_drive.jsonl, bundled into the daily ZIP). No orders;
