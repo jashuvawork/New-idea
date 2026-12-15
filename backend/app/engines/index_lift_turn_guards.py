@@ -500,12 +500,73 @@ def index_lift_turn_blocks_side(
     if side_v == "PUT":
         active, meta = index_session_rally_turn_active(symbol, snap, settings=settings)
         if active:
-            return True, "index_lift_turn_blocks_put", meta
+            v_ok, v_meta = index_v_recovery_waiver(symbol, side_v, meta, settings=settings)
+            if v_ok:
+                return False, "ok", {**meta, **v_meta}
+            return True, "index_lift_turn_blocks_put", {**meta, **v_meta}
     elif side_v == "CALL":
         active, meta = index_session_slide_turn_active(symbol, snap, settings=settings)
         if active:
-            return True, "index_lift_turn_blocks_call", meta
+            v_ok, v_meta = index_v_recovery_waiver(symbol, side_v, meta, settings=settings)
+            if v_ok:
+                return False, "ok", {**meta, **v_meta}
+            return True, "index_lift_turn_blocks_call", {**meta, **v_meta}
     return False, "ok", {}
+
+
+def index_v_recovery_waiver(
+    symbol: str,
+    side: Side | str,
+    metrics: Mapping[str, Any],
+    *,
+    settings: Any = None,
+) -> tuple[bool, dict[str, Any]]:
+    """The day already turned: a 5m dip inside the recovery is not the old slide/rally.
+
+    CALL: today's high came first, the low came later, and spot is back up at least
+    ``min_frac`` of the high–low range off that low (and ≥ the side-flip min points).
+    PUT mirror: low first, high later, spot back down ≥ ``min_frac`` of the range off it.
+    Dec 15 NIFTY: open 26017 / high 26050 → low 25815 → 25966; the CALL block kept firing
+    on every 5m dip of the recovery (9 ELITE CE picks rejected 12:07–12:11).
+    Unknown extreme order (restart, tape ≠ broker range) → no waiver.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "index_lift_turn_v_recovery_waiver_enabled", True)):
+        return False, {}
+    side_v = _side_val(side)
+    hi = float(metrics.get("sessionHigh") or 0)
+    lo = float(metrics.get("sessionLow") or 0)
+    spot = float(metrics.get("spot") or 0)
+    rng = hi - lo
+    if hi <= 0 or lo <= 0 or spot <= 0 or rng <= 0:
+        return False, {}
+    from app.engines.index_rally_side_flip import _min_move_pts
+    from app.engines.index_tick_helpers import index_session_extreme_order
+
+    sym = str(symbol or "").upper()
+    order = index_session_extreme_order(sym, hi, lo)
+    min_frac = float(getattr(settings, "index_lift_turn_v_recovery_min_frac", 0.5) or 0.5)
+    min_pts = _min_move_pts(sym, settings)
+    if side_v == "CALL":
+        need_order, recovered = "high_first", spot - lo
+    elif side_v == "PUT":
+        need_order, recovered = "low_first", hi - spot
+    else:
+        return False, {}
+    frac = recovered / rng
+    meta = {
+        "vRecoveryOrder": order,
+        "vRecoveryPoints": round(recovered, 1),
+        "vRecoveryFrac": round(frac, 3),
+        "vRecoveryMinFrac": min_frac,
+        "vRecoveryMinPoints": min_pts,
+    }
+    ok = order == need_order and recovered >= min_pts and frac >= min_frac - 1e-9
+    if ok:
+        meta["waiver"] = (
+            "index_v_recovery_call_ok" if side_v == "CALL" else "index_v_recovery_put_ok"
+        )
+    return ok, meta
 
 
 def index_turn_exec_premium_fade_waiver_active(

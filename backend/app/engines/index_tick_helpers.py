@@ -85,13 +85,45 @@ def record_index_session_extreme(
             "lo": price,
             "last": price,
             "fromCashOpen": True,
+            "hiAt": current,
+            "loAt": current,
         }
         return
     if price > float(ext["hi"]):
         ext["hi"] = price
+        ext["hiAt"] = current
     if price < float(ext["lo"]):
         ext["lo"] = price
+        ext["loAt"] = current
     ext["last"] = price
+
+
+def index_session_extreme_order(
+    symbol: str,
+    hi: float,
+    lo: float,
+    *,
+    tolerance_pct: float = 0.03,
+) -> Optional[str]:
+    """Which of today's extremes came first: ``"high_first"``, ``"low_first"`` or None.
+
+    Uses the tick tape's timestamps, only when the tape's high/low match the resolved
+    day high/low (within ``tolerance_pct`` %). After a restart, or when the broker range
+    is wider than the tape saw, the order is unknown and callers must not assume one.
+    """
+    ext = index_session_extremes(symbol)
+    if not ext.get("fromCashOpen"):
+        return None
+    hi_at, lo_at = ext.get("hiAt"), ext.get("loAt")
+    if hi_at is None or lo_at is None or hi_at == lo_at:
+        return None
+    tape_hi, tape_lo = float(ext.get("hi") or 0), float(ext.get("lo") or 0)
+    if hi <= 0 or lo <= 0 or tape_hi <= 0 or tape_lo <= 0:
+        return None
+    tol = max(hi, lo) * max(0.0, float(tolerance_pct)) / 100.0
+    if abs(tape_hi - hi) > tol or abs(tape_lo - lo) > tol:
+        return None
+    return "high_first" if hi_at < lo_at else "low_first"
 
 
 def broker_day_ohlc(snap: Any) -> tuple[float, float, float]:
