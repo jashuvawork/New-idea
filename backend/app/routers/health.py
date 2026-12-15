@@ -115,6 +115,15 @@ def _index_extreme_entry_block_status(settings) -> dict:
         return {"error": str(exc)[:120]}
 
 
+def _index_with_day_entry_gate_status(settings) -> dict:
+    try:
+        from app.engines.index_lift_turn_guards import index_with_day_entry_gate_summary
+
+        return index_with_day_entry_gate_summary(settings)
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"error": str(exc)[:120]}
+
+
 def _call_steady_climb_status(settings) -> dict:
     try:
         from app.engines.call_steady_climb import call_steady_climb_summary
@@ -235,6 +244,7 @@ async def deployment_status():
             "callSteadyClimbChaseWaiver": _call_steady_climb_status(settings),
             "putHigherLowRearm": _put_higher_low_rearm_status(settings),
             "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
+            "indexWithDayEntryGate": _index_with_day_entry_gate_status(settings),
             "dipEntryShadow": _dip_entry_shadow_status(),
             "againstTrendShadow": _against_trend_shadow_status(),
             "earlyWindowShadow": _early_window_shadow_status(),

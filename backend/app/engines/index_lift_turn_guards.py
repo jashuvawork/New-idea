@@ -454,6 +454,91 @@ def index_extreme_entry_blocked(
     return False, "ok", meta
 
 
+def _with_day_now() -> datetime:
+    """Wall clock for the with-the-day gate (the test suite freezes this)."""
+    return datetime.now(IST)
+
+
+def index_with_day_entry_blocked(
+    symbol: str,
+    side: Side | str,
+    snap: SymbolSnapshot,
+    *,
+    settings: Any = None,
+    now: Optional[datetime] = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Post-open entries must trade WITH the day: index near its extreme in the trade's direction.
+
+    CALL: (spot − day low) / (day high − day low) must be ≥ ``min_position`` (1.0 = at the high).
+    PUT (mirror): (day high − spot) / range must be ≥ ``min_position`` (1.0 = at the low).
+    Fails open (no block) when today's high/low/spot are unknown.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "index_with_day_entry_gate_enabled", True)):
+        return False, "ok", {}
+    side_v = _side_val(side)
+    if side_v not in ("CALL", "PUT"):
+        return False, "ok", {}
+    sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
+    allowed = {
+        s.strip().upper()
+        for s in str(
+            getattr(settings, "index_lift_turn_symbols_csv", "SENSEX,NIFTY,BANKNIFTY") or ""
+        ).split(",")
+        if s.strip()
+    }
+    if allowed and sym not in allowed:
+        return False, "ok", {}
+    local = (now or _with_day_now()).astimezone(IST)
+    minute = local.hour * 60 + local.minute
+    start = _extreme_hm(getattr(settings, "index_with_day_entry_start_hm", "09:45"), 585)
+    end = _extreme_hm(getattr(settings, "index_with_day_entry_end_hm", "15:45"), 945)
+    if not (start <= minute < end):
+        return False, "ok", {}
+
+    from app.engines.index_tick_helpers import resolve_index_session
+
+    sess = resolve_index_session(sym, snap)
+    hi = float(sess.get("hi") or 0)
+    lo = float(sess.get("lo") or 0)
+    spot = float(sess.get("last") or 0)
+    if spot <= 0 or hi <= lo:
+        return False, "ok", {}
+    min_pos = float(getattr(settings, "index_with_day_entry_min_position", 0.70) or 0.0)
+    if side_v == "CALL":
+        pos = (spot - lo) / (hi - lo)
+        reason = "index_not_with_day_blocks_call"
+    else:
+        pos = (hi - spot) / (hi - lo)
+        reason = "index_not_with_day_blocks_put"
+    meta = {
+        "mode": "index_with_day_entry_gate",
+        "symbol": sym,
+        "side": side_v,
+        "spot": round(spot, 2),
+        "dayHigh": round(hi, 2),
+        "dayLow": round(lo, 2),
+        "positionInDirection": round(pos, 3),
+        "minPosition": min_pos,
+    }
+    if pos + 1e-9 < min_pos:
+        return True, reason, meta
+    return False, "ok", meta
+
+
+def index_with_day_entry_gate_summary(settings: Any = None) -> dict[str, Any]:
+    settings = settings or get_settings()
+    return {
+        "enabled": bool(getattr(settings, "index_with_day_entry_gate_enabled", True)),
+        "minPosition": float(getattr(settings, "index_with_day_entry_min_position", 0.70) or 0.0),
+        "window": (
+            f"{getattr(settings, 'index_with_day_entry_start_hm', '09:45')}–"
+            f"{getattr(settings, 'index_with_day_entry_end_hm', '15:45')} IST"
+        ),
+        "reasons": ["index_not_with_day_blocks_call", "index_not_with_day_blocks_put"],
+    }
+
+
 def index_extreme_entry_block_summary(settings: Any = None) -> dict[str, Any]:
     settings = settings or get_settings()
     return {
@@ -487,6 +572,13 @@ def index_lift_turn_blocks_side(
     )
     if ext_blocked:
         return True, ext_reason, ext_meta
+
+    # Trade with the day — also before every waiver (option rip, V-recovery).
+    day_blocked, day_reason, day_meta = index_with_day_entry_blocked(
+        symbol, side, snap, settings=settings,
+    )
+    if day_blocked:
+        return True, day_reason, day_meta
 
     rip_ok, rip_reason, rip_meta = index_lift_turn_option_rip_waiver(
         side,
