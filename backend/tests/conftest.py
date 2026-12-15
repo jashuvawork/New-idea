@@ -137,6 +137,11 @@ def _freeze_market_clock(monkeypatch):
     phase still override get_market_phase locally.
     """
     monkeypatch.setattr("app.services.upstox.datetime", _FrozenDateTime, raising=False)
+    # With-the-day entry gate (09:45–15:45): 16:30 → outside the window, so tests that drive the
+    # shared lift-turn gate don't change result with the time of day. Its own tests pass ``now``.
+    monkeypatch.setattr(
+        "app.engines.index_lift_turn_guards._with_day_now", lambda: _FROZEN_NOW, raising=False,
+    )
     yield
 
 

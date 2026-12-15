@@ -28,8 +28,10 @@ from app.engines.shadow_tape_book import ShadowTapeBook, summarize_rows
 from tests.mock_defaults import settings_mock
 
 IST = ZoneInfo("Asia/Kolkata")
-DAY = "2026-12-15"
-T0 = datetime(2026, 12, 15, 12, 30, 0, tzinfo=IST)
+# Today, not a fixed date: hooks without ``now`` stamp picks with the wall clock, and the tape
+# book drops picks from another day.
+T0 = datetime.now(IST).replace(hour=12, minute=30, second=0, microsecond=0)
+DAY = T0.strftime("%Y-%m-%d")
 SIDES = ["CALL", "PUT"]
 KEY = {"CALL": "NIFTY:CALL:25950", "PUT": "NIFTY:PUT:25950"}
 KEY2 = {"CALL": "NIFTY:CALL:25900", "PUT": "NIFTY:PUT:25900"}
@@ -89,7 +91,7 @@ def test_book_dedupes_busy_unaffordable_and_flat(side):
     rich = ShadowTapeBook("X", "x").note_pick(T0, _pick(side, premium=400.0))
     assert rich[0]["status"] == "unaffordable"
     book.observe(T0 + timedelta(seconds=5), [{"key": KEY[side], "premium": 120.0}])
-    late = datetime(2026, 12, 15, 15, 15, 5, tzinfo=IST)
+    late = T0.replace(hour=15, minute=15, second=5)
     rows = book.observe(late, [{"key": KEY[side], "premium": 121.0}])
     assert rows[0]["exit"]["reason"] == "flat_15_15"
 

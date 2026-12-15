@@ -2476,6 +2476,18 @@ class Settings(BaseSettings):
     index_extreme_entry_block_range_pct: float = 20.0
     index_extreme_entry_block_start_hm: str = "10:00"
     index_extreme_entry_block_end_hm: str = "15:30"
+    # Trade with the day: post-open entries only when the index is near its day extreme IN the
+    # trade's direction. CALL needs (spot − day low) / (day high − day low) ≥ min_position;
+    # PUT mirror needs (day high − spot) / range ≥ min_position. Winners were bought with the
+    # day's move (median 0.91); losers bought mid-range bounces (median 0.73; since Nov 25: 0.65).
+    # Replay Nov 02–Dec 15 (591 selected picks, NIFTY+SENSEX, ₹18k, current exits): keep ≥0.70 →
+    # −₹17.2k → +₹199k; better for CE and PE, NIFTY and SENSEX, Nov and Dec, AM and PM.
+    # Real trades since 09:45: blocks 9 losers (−₹67.5k) / 1 winner (+₹19.0k). Runs before the
+    # option-rip and V-recovery waivers. 09:45 start — the 09:15–09:45 open book is untouched.
+    index_with_day_entry_gate_enabled: bool = True
+    index_with_day_entry_min_position: float = 0.70
+    index_with_day_entry_start_hm: str = "09:45"
+    index_with_day_entry_end_hm: str = "15:45"
     # Waive index lift-turn PE block when the PUT contract itself is ELITE/EXPLODING + hot v3.
     index_lift_turn_option_rip_waiver_enabled: bool = True
     index_lift_turn_option_rip_min_velocity_3s: float = 1.2
