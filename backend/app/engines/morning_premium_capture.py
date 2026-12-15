@@ -258,6 +258,17 @@ def counter_trend_entry_allowed(
         return False
     if not _market_opposes_side(side, bias, snap.spotChart, snap=snap, event=explosion_event):
         return True
+    # Index already turned for this side (CE: high → later low → back past mid; PE mirror):
+    # not counter-trend for today. After the hard breadth block on purpose.
+    from app.engines.index_lift_turn_guards import index_v_recovery_for_side
+
+    if index_v_recovery_for_side(
+        getattr(snap, "symbol", ""),
+        side,
+        snap,
+        enabled_key="counter_trend_v_recovery_bypass_enabled",
+    )[0]:
+        return True
     if explosion_event is None:
         return False
     return _elite_counter_breadth_ok(explosion_event, get_settings())

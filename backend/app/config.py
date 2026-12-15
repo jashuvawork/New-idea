@@ -2409,6 +2409,13 @@ class Settings(BaseSettings):
     # PUT: low first, high later, spot back ≥ min_frac off the high. Dec 15 NIFTY flip.
     index_lift_turn_v_recovery_waiver_enabled: bool = True
     index_lift_turn_v_recovery_min_frac: float = 0.5
+    # Same "index already turned for this side" condition lifts two more direction filters
+    # (each switchable): live 5m chart direction (pretrade + exec chart_live_bearish_no_calls /
+    # chart_live_bullish_no_puts) and counter_trend_entry_allowed (counter_trend_blocked /
+    # counter_trend_requires_elite). Nov 02–Dec 14 tape: 13 turned moments blocked by these
+    # filters, 9 win / 4 lose, +Rs 50k (Dec 7 CE flip, Dec 8 PM PE; Nov 11 PE -Rs 5.9k).
+    chart_live_v_recovery_bypass_enabled: bool = True
+    counter_trend_v_recovery_bypass_enabled: bool = True
     # Index still stuck at its day extreme AGAINST the trade → no new entry (no option-rip
     # waiver). CALL: spot in the bottom N% of today's high–low range AND below today's open.
     # PUT mirror: top N% of the range AND above the open. The lift-turn block above only fires
