@@ -48,6 +48,8 @@ def _reset_all_engine_globals() -> None:
         object.__setattr__(get_settings(), "elite_trade_engine_enabled", False)
         object.__setattr__(get_settings(), "top_trades_only_strict_enabled", False)
         object.__setattr__(get_settings(), "symmetric_best_trade_capture_enabled", False)
+        # No shared index_session_extremes.json between tests / xdist workers.
+        object.__setattr__(get_settings(), "index_session_extremes_persist_enabled", False)
     except Exception:
         pass
 

@@ -13,9 +13,14 @@ from the V-base — premium tape alone was too late.
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 import time
 from collections import defaultdict, deque
 from dataclasses import asdict, dataclass, field
+from datetime import date as _date_cls, datetime as _dt_cls
+from pathlib import Path
 from typing import Any, Optional
 
 from app.config import get_settings
@@ -39,6 +44,15 @@ _session_extremes: dict[str, dict[str, Any]] = {}
 # Pending wake flags — building_ltp_monitor_due consumes these.
 _pending_wake_symbols: set[str] = set()
 _observer_registered: bool = False
+# Restart survival: today's extremes (with hiAt/loAt) are saved to
+# {trade_store_dir}/index_session_extremes.json and restored on the first tick after a
+# restart. Dec 15: two mid-session deploys wiped which extreme came first, so the
+# index-already-turned waivers stayed off for the rest of the day.
+_persist_last_mono: float = 0.0
+_persist_dirty: bool = False
+_restored_symbols: set[str] = set()
+
+logger = logging.getLogger(__name__)
 
 
 _CASH_OPEN_MINUTES = 9 * 60 + 15
@@ -77,6 +91,11 @@ def record_index_session_extreme(
         return
     today = current.date()
     ext = _session_extremes.get(sym)
+    if ext is None:
+        restored = _restore_symbol_extremes(sym, today)
+        if restored is not None:
+            _session_extremes[sym] = restored
+            ext = restored
     if ext is None or ext.get("date") != today or not ext.get("fromCashOpen"):
         _session_extremes[sym] = {
             "date": today,
@@ -87,15 +106,301 @@ def record_index_session_extreme(
             "fromCashOpen": True,
             "hiAt": current,
             "loAt": current,
+            "startedAt": current,
         }
+        _mark_extremes_dirty()
         return
     if price > float(ext["hi"]):
         ext["hi"] = price
         ext["hiAt"] = current
+        _mark_extremes_dirty()
     if price < float(ext["lo"]):
         ext["lo"] = price
         ext["loAt"] = current
+        _mark_extremes_dirty()
     ext["last"] = price
+    if _persist_dirty:
+        persist_index_session_extremes()
+
+
+# ------------------------------------------------------------- restart survival
+
+
+def _persist_enabled() -> bool:
+    return bool(getattr(get_settings(), "index_session_extremes_persist_enabled", True))
+
+
+def _extremes_store_path() -> Optional[Path]:
+    root = str(getattr(get_settings(), "trade_store_dir", "") or "")
+    return Path(root) / "index_session_extremes.json" if root else None
+
+
+def _mark_extremes_dirty() -> None:
+    global _persist_dirty
+    _persist_dirty = True
+
+
+def _ser(v: Any) -> Any:
+    return v.isoformat() if isinstance(v, (_dt_cls, _date_cls)) else v
+
+
+def _serialize_extreme(ext: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "date", "open", "hi", "lo", "last", "fromCashOpen", "hiAt", "loAt", "startedAt",
+        "openSource",
+    )
+    return {k: _ser(ext.get(k)) for k in keys if k in ext}
+
+
+def _deserialize_extreme(raw: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        out = dict(raw)
+        out["date"] = _date_cls.fromisoformat(str(raw["date"]))
+        for k in ("hiAt", "loAt", "startedAt"):
+            out[k] = _dt_cls.fromisoformat(str(raw[k])) if raw.get(k) else None
+        for k in ("open", "hi", "lo", "last"):
+            out[k] = float(raw[k])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if out["hi"] <= 0 or out["lo"] <= 0 or out["hi"] < out["lo"]:
+        return None
+    out["fromCashOpen"] = bool(raw.get("fromCashOpen"))
+    out["restored"] = True
+    return out
+
+
+def persist_index_session_extremes(*, force: bool = False) -> bool:
+    """Write today's extremes to disk (throttled, atomic, no fsync). Never raises."""
+    global _persist_last_mono, _persist_dirty
+    try:
+        if not _persist_enabled():
+            return False
+        now_m = time.monotonic()
+        interval = float(
+            getattr(get_settings(), "index_session_extremes_persist_interval_seconds", 2.0) or 0.0
+        )
+        if not force and _persist_last_mono and now_m - _persist_last_mono < interval:
+            return False
+        path = _extremes_store_path()
+        if path is None:
+            return False
+        payload = {
+            sym: _serialize_extreme(ext)
+            for sym, ext in list(_session_extremes.items())
+            if ext.get("fromCashOpen")
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+        _persist_last_mono = now_m
+        _persist_dirty = False
+        return True
+    except Exception as exc:  # telemetry-grade: never disturb the tick path
+        logger.debug("index session extremes persist failed: %s", exc)
+        return False
+
+
+def _restore_symbol_extremes(sym: str, today: Any) -> Optional[dict[str, Any]]:
+    """First tick for ``sym`` in this process: today's saved extremes, else None."""
+    if sym in _restored_symbols:
+        return None
+    _restored_symbols.add(sym)
+    try:
+        if not _persist_enabled():
+            return None
+        path = _extremes_store_path()
+        if path is None or not path.exists():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8") or "{}")
+        ext = _deserialize_extreme((raw or {}).get(sym))
+    except Exception as exc:
+        logger.debug("index session extremes restore failed: %s", exc)
+        return None
+    if ext is None or ext["date"] != today or not ext["fromCashOpen"]:
+        return None
+    logger.info(
+        "Restored %s session extremes after restart: hi %.2f @ %s, lo %.2f @ %s",
+        sym, ext["hi"], ext.get("hiAt"), ext["lo"], ext.get("loAt"),
+    )
+    return ext
+
+
+def _candle_fields(row: Any) -> Optional[tuple[Any, float, float, float, float]]:
+    """(ts, open, high, low, close) from an Upstox candle row (list or dict)."""
+    from app.services.upstox import _candle_ts
+
+    ts = _candle_ts(row)
+    try:
+        if isinstance(row, (list, tuple)):
+            o, h, l, c = (float(row[i]) for i in (1, 2, 3, 4))
+        elif isinstance(row, dict):
+            o, h, l, c = (float(row[k]) for k in ("open", "high", "low", "close"))
+        else:
+            return None
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
+    if ts is None or h <= 0 or l <= 0:
+        return None
+    return ts, o, h, l, c
+
+
+def merge_index_session_extremes_from_candles(
+    symbol: str,
+    candles: list[Any],
+    *,
+    now: Optional[Any] = None,
+) -> Optional[dict[str, Any]]:
+    """Fill today's extremes from 1-minute index candles (after a restart / missed ticks).
+
+    The candle high/low (and the minute it printed) replace the tape's only where the
+    candles saw further: a high/low made while the process was down is then timed
+    correctly. Ties keep the tick time (more precise). The 09:15 candle open replaces an
+    open that came from a post-restart tick. Returns the merged extreme or None.
+    """
+    from zoneinfo import ZoneInfo
+
+    ist = ZoneInfo("Asia/Kolkata")
+    sym = str(symbol or "").upper()
+    current = now or _dt_cls.now(ist)
+    current = current.astimezone(ist) if getattr(current, "tzinfo", None) else current.replace(tzinfo=ist)
+    today = current.date()
+    rows = []
+    for row in candles or []:
+        f = _candle_fields(row)
+        if f is None:
+            continue
+        ts = f[0].astimezone(ist)
+        if ts.date() != today or ts.hour * 60 + ts.minute < _CASH_OPEN_MINUTES:
+            continue
+        rows.append((ts, *f[1:]))
+    if not sym or not rows:
+        return None
+    rows.sort(key=lambda r: r[0])
+    c_open = rows[0][1]
+    c_hi_row = max(rows, key=lambda r: r[2])  # first minute that printed the high
+    c_lo_row = min(rows, key=lambda r: r[3])
+    ext = _session_extremes.get(sym)
+    if ext is None:
+        restored = _restore_symbol_extremes(sym, today)
+        if restored is not None:
+            _session_extremes[sym] = restored
+            ext = restored
+    if ext is None or ext.get("date") != today or not ext.get("fromCashOpen"):
+        ext = {
+            "date": today, "open": c_open, "hi": c_hi_row[2], "lo": c_lo_row[3],
+            "last": rows[-1][4], "fromCashOpen": True,
+            "hiAt": c_hi_row[0], "loAt": c_lo_row[0], "openSource": "candles",
+        }
+        _session_extremes[sym] = ext
+    else:
+        if c_hi_row[2] > float(ext["hi"]) + 1e-9:
+            ext["hi"], ext["hiAt"] = c_hi_row[2], c_hi_row[0]
+        if c_lo_row[3] < float(ext["lo"]) - 1e-9:
+            ext["lo"], ext["loAt"] = c_lo_row[3], c_lo_row[0]
+        started = ext.get("startedAt")
+        if (
+            ext.get("openSource") != "candles"
+            and isinstance(started, _dt_cls)
+            and started.astimezone(ist).hour * 60 + started.astimezone(ist).minute
+            > _CASH_OPEN_MINUTES + 1
+        ):
+            # The tape started after 09:16 (restart without a saved file): its "open"
+            # is a later tick, not today's cash open.
+            ext["open"], ext["openSource"] = c_open, "candles"
+    ext["candleSyncedAt"] = current
+    _mark_extremes_dirty()
+    persist_index_session_extremes(force=True)
+    return dict(ext)
+
+
+def index_session_extremes_summary() -> dict[str, Any]:
+    """Deployment HUD: today's tape extremes per index and whether they survived a restart."""
+    out: dict[str, Any] = {
+        "persistEnabled": _persist_enabled(),
+        "candleSyncEnabled": bool(
+            getattr(get_settings(), "index_session_extremes_candle_sync_enabled", True)
+        ),
+        "symbols": {},
+    }
+    for sym, ext in sorted(_session_extremes.items()):
+        hi_at, lo_at = ext.get("hiAt"), ext.get("loAt")
+        first = None
+        if hi_at is not None and lo_at is not None and hi_at != lo_at:
+            first = "high" if hi_at < lo_at else "low"
+        synced = ext.get("candleSyncedAt")
+        out["symbols"][sym] = {
+            "date": _ser(ext.get("date")),
+            "hi": ext.get("hi"),
+            "lo": ext.get("lo"),
+            "hiAt": _ser(hi_at),
+            "loAt": _ser(lo_at),
+            "firstExtreme": first,
+            "restoredAfterRestart": bool(ext.get("restored")),
+            "openSource": ext.get("openSource") or "tick",
+            "candleSyncedAt": _ser(synced),
+        }
+    return out
+
+
+_candle_sync_at: dict[str, Any] = {}
+
+
+async def sync_index_session_extremes_from_candles(
+    client: Any,
+    *,
+    symbols: Optional[list[str]] = None,
+    now: Optional[Any] = None,
+) -> dict[str, bool]:
+    """Backfill / re-check today's extremes from Upstox 1m candles.
+
+    Called from the live loop (after 09:16). Per symbol: right after start, then every
+    ``index_session_extremes_candle_sync_minutes`` (one REST call each); a failed symbol
+    is retried after a minute. Covers restarts and WebSocket gaps. Never raises.
+    """
+    from zoneinfo import ZoneInfo
+
+    out: dict[str, bool] = {}
+    settings = get_settings()
+    if not bool(getattr(settings, "index_session_extremes_candle_sync_enabled", True)) or client is None:
+        return out
+    ist = ZoneInfo("Asia/Kolkata")
+    current = now or _dt_cls.now(ist)
+    current = current.astimezone(ist) if getattr(current, "tzinfo", None) else current.replace(tzinfo=ist)
+    if current.hour * 60 + current.minute < _CASH_OPEN_MINUTES + 1:
+        return out
+    wanted = symbols or [
+        s.strip().upper()
+        for s in str(getattr(settings, "index_lift_turn_symbols_csv", "SENSEX,NIFTY,BANKNIFTY") or "").split(",")
+        if s.strip()
+    ]
+    every_s = 60.0 * float(
+        getattr(settings, "index_session_extremes_candle_sync_minutes", 10.0) or 10.0
+    )
+    for sym in wanted:
+        last_ok, last_try = _candle_sync_at.get(sym, (None, None))
+        if last_ok is not None and last_ok.date() == current.date() and (
+            (current - last_ok).total_seconds() < every_s
+        ):
+            continue
+        if last_try is not None and 0 <= (current - last_try).total_seconds() < 60.0:
+            continue
+        key = INDEX_KEYS.get(sym)
+        if not key:
+            continue
+        try:
+            candles = await client.get_intraday_candles_v3(key, unit="minutes", interval=1)
+            merged = merge_index_session_extremes_from_candles(sym, candles, now=current)
+        except Exception as exc:
+            logger.debug("index extremes candle sync failed for %s: %s", sym, exc)
+            _candle_sync_at[sym] = (last_ok, current)
+            out[sym] = False
+            continue
+        _candle_sync_at[sym] = (current if merged is not None else last_ok, current)
+        out[sym] = merged is not None
+    return out
 
 
 def index_session_extreme_order(
@@ -317,12 +622,16 @@ class IndexTickHelpers:
 
 
 def reset_index_tick_helpers_for_tests() -> None:
-    global _observer_registered
+    global _observer_registered, _persist_last_mono, _persist_dirty
     _last_spike.clear()
     _spike_history.clear()
     _ltp_history.clear()
     _session_extremes.clear()
     _pending_wake_symbols.clear()
+    _restored_symbols.clear()
+    _candle_sync_at.clear()
+    _persist_last_mono = 0.0
+    _persist_dirty = False
     # Keep observer registered across tests once installed.
     _ = _observer_registered
 

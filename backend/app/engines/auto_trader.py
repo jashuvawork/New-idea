@@ -4330,6 +4330,34 @@ async def process_exits_only(
     return state
 
 
+_index_extremes_sync_task: Optional["asyncio.Task[Any]"] = None
+
+
+def _schedule_index_extremes_candle_sync(client: Optional[UpstoxClient]) -> None:
+    """Background: refill today's index high/low (and which came first) from 1m candles.
+
+    Keeps the index-already-turned waivers working after a restart. Never blocks the cycle;
+    the helper itself only calls Upstox right after start and every few minutes.
+    """
+    global _index_extremes_sync_task
+    if client is None:
+        return
+    if _index_extremes_sync_task is not None and not _index_extremes_sync_task.done():
+        return
+    try:
+        from app.engines.index_tick_helpers import sync_index_session_extremes_from_candles
+
+        async def _run() -> None:
+            try:
+                await asyncio.wait_for(sync_index_session_extremes_from_candles(client), timeout=20.0)
+            except Exception as exc:  # never disturb the live loop
+                logger.debug("index extremes candle sync skipped: %s", exc)
+
+        _index_extremes_sync_task = asyncio.create_task(_run())
+    except Exception as exc:
+        logger.debug("index extremes candle sync not scheduled: %s", exc)
+
+
 def _early_window_shadow_scan(
     snapshots: dict[str, SymbolSnapshot],
     state: AutoTraderState,
@@ -4954,6 +4982,7 @@ async def _process_locked(
     state.paperTrading = settings.paper_trading
 
     skipped.extend(await _process_open_trades(state, snapshots, client))
+    _schedule_index_extremes_candle_sync(client)
     try:
         from app.engines.lift_confirm_entry import observe_lift_confirm
 
