@@ -58,7 +58,8 @@ def test_blocks_oct30_style_coil_ladder(
 ):
     mock_post_win.return_value = (True, {"lastPnlInr": 16387.0, "postSessionWin": True})
     mock_trades.return_value = [_closed_win_trade()]
-    settings = settings_mock()
+    # Whole-session (legacy) window: fixture wins closed hours before the candidate.
+    settings = settings_mock(session_post_win_different_strike_window_minutes=0.0)
     settings.chop_midday_post_win_different_strike_block_enabled = True
 
     with patch("app.config.get_settings", return_value=settings), patch(
@@ -95,7 +96,8 @@ def test_waives_fresh_v_rip_sudden_lift(
 ):
     mock_post_win.return_value = (True, {"lastPnlInr": 16387.0})
     mock_trades.return_value = [_closed_win_trade()]
-    settings = settings_mock()
+    # Whole-session (legacy) window: fixture wins closed hours before the candidate.
+    settings = settings_mock(session_post_win_different_strike_window_minutes=0.0)
 
     cand = _candidate(strike=23000.0, velocity_3s=0.9)
     cand.alert = {
@@ -132,7 +134,8 @@ def test_waives_fresh_v_rip_sudden_lift(
 @patch("app.engines.explosion_entry_guards._post_session_win")
 def test_idle_outside_chop_window(mock_post_win, _mock_chop):
     mock_post_win.return_value = (True, {"lastPnlInr": 5000.0})
-    settings = settings_mock()
+    # Whole-session (legacy) window: fixture wins closed hours before the candidate.
+    settings = settings_mock(session_post_win_different_strike_window_minutes=0.0)
     blocked, _, _ = chop_midday_post_win_different_strike_explosion_blocked(
         _candidate(),
         _snap(),

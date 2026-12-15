@@ -39,6 +39,7 @@ class TradeRecord:
     trade_id: str = ""
     mode: str = ""
     best_pnl_points: float = 0.0
+    closed_at: str = ""
 
 
 @dataclass
@@ -87,6 +88,7 @@ def _paper_trade_records(state: AutoTraderState, reset_at: Optional[datetime] = 
             trade_id=str(t.id),
             mode=mode,
             best_pnl_points=float(getattr(t, "bestPnlPoints", 0) or 0),
+            closed_at=t.closedAt.isoformat() if getattr(t, "closedAt", None) else "",
         ))
     return out
 
@@ -146,6 +148,7 @@ def collect_session_trades(state: AutoTraderState) -> list[TradeRecord]:
                 trade_id=tid,
                 mode=mode,
                 best_pnl_points=float(row.get("bestPnlPoints") or 0),
+                closed_at=str(closed_raw or ""),
             ))
     except Exception:
         pass
