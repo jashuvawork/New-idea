@@ -229,6 +229,10 @@ class Settings(BaseSettings):
     full_rest_min_seconds: float = 45.0
     full_rest_backoff_slow_ms: float = 15000.0
     full_rest_backoff_seconds: float = 75.0
+    # The scheduled background REST chain refresh really rebuilds (bypasses the WS-fresh
+    # cache TTL). False = old behaviour: REST only refreshed by the entry scan once the
+    # chain is ws_chain_refresh_max_age_seconds (120s) old.
+    full_rest_background_force_enabled: bool = True
     expiry_atm_tier_velocity_mult: float = 0.85
     aligned_explosion_rip_bypass_enabled: bool = True
     aligned_explosion_rip_min_score: float = 45.0

@@ -123,3 +123,102 @@ def test_trader_pass_runs_again_on_a_new_event_loop():
         auto_trader._process_running = False
         auto_trader._auto_trader_state = None
         auto_trader._state_loaded = False
+
+
+# ---- Dec 15: the scheduled background REST refresh never rebuilt anything ----------
+
+
+def _fresh_cache_state():
+    from datetime import datetime
+
+    snap = MagicMock()
+    snap.dataReady = True
+    snap.snapshots = {}
+    market._cache = snap
+    market._cache_time = datetime.now(market.IST)  # WS overlay keeps this fresh
+    market._full_rest_task = None
+    market._build_in_progress = False
+    return snap
+
+
+def _run_refresh(*, force_enabled=True, hold_lock=False):
+    built = MagicMock()
+    built.dataReady = True
+    built.snapshots = {}
+    build = AsyncMock(return_value=built)
+    settings = MagicMock()
+    settings.full_rest_background_force_enabled = force_enabled
+    settings.full_rest_rebuild_timeout_seconds = 25.0
+    settings.tick_overlay_max_age_seconds = 3.0
+    settings.ws_snapshot_cache_interval_ms = 3000
+    scan_done = MagicMock()
+
+    async def _exercise():
+        _fresh_cache_state()
+        with patch.object(market, "get_settings", return_value=settings), patch.object(
+            market, "_build_multi_snapshot", new=build
+        ), patch.object(market, "is_ws_active", return_value=True), patch.object(
+            market, "chain_data_stale", return_value=False
+        ), patch.object(market, "rate_limit_active", return_value=False), patch.object(
+            market, "_store_cache_async", new=AsyncMock()
+        ), patch.object(market, "broadcast_snapshot", new=AsyncMock()), patch.object(
+            market, "overlay_snapshot_live", side_effect=lambda s, **k: s
+        ), patch.object(market, "mark_full_scan_done", scan_done):
+            if hold_lock:
+                await market._build_lock.acquire()
+            try:
+                assert market.schedule_chain_refresh(broadcast=False) is True
+                await market._full_rest_task
+            finally:
+                if hold_lock:
+                    market._build_lock.release()
+
+    asyncio.run(_exercise())
+    return build, scan_done
+
+
+def test_background_chain_refresh_really_rebuilds_rest():
+    build, scan_done = _run_refresh()
+    build.assert_awaited_once()
+    assert build.await_args.kwargs["run_trader"] is False
+    scan_done.assert_not_called()  # must not push back the next entry scan
+
+
+def test_background_refresh_switch_off_keeps_old_noop():
+    build, _ = _run_refresh(force_enabled=False)
+    build.assert_not_awaited()
+
+
+def test_background_refresh_waits_for_a_real_build_in_progress():
+    build, _ = _run_refresh(hold_lock=True)
+    build.assert_not_awaited()
+
+
+def test_other_callers_still_get_cache_while_background_refresh_runs():
+    async def _exercise():
+        _fresh_cache_state()
+        gate = asyncio.Event()
+
+        async def _hang():
+            await gate.wait()
+
+        market._full_rest_task = asyncio.create_task(_hang())
+        try:
+            with patch.object(market, "_build_multi_snapshot", new=AsyncMock()) as build, patch.object(
+                market, "is_ws_active", return_value=True
+            ), patch.object(market, "chain_data_stale", return_value=False):
+                out = await market.get_multi_snapshot(force=True)
+            build.assert_not_awaited()
+            assert out is not None
+        finally:
+            gate.set()
+            await market._full_rest_task
+            market._full_rest_task = None
+
+    asyncio.run(_exercise())
+
+
+def test_settings_default_background_force_on():
+    from app.config import Settings
+
+    assert Settings().full_rest_background_force_enabled is True

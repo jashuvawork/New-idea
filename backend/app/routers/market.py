@@ -225,10 +225,17 @@ def schedule_full_rest_rebuild(*, broadcast: bool = True, run_trader: bool = Tru
 
     async def _run() -> None:
         try:
+            # Dec 15: with force=False this task never rebuilt anything — it saw itself as
+            # "rebuild running" (served stale) and the WS overlay keeps the cache TTL fresh,
+            # so REST only refreshed via the entry scan's 120s stale-chain force (alert at
+            # 105s). It is already paced by full_rest_rebuild_due() (45s / 75s backoff).
             await get_multi_snapshot(
                 broadcast=broadcast,
-                force=False,
+                force=bool(
+                    getattr(get_settings(), "full_rest_background_force_enabled", True)
+                ),
                 run_trader=run_trader,
+                background=True,
             )
         except Exception as exc:
             logger.warning("Background full REST rebuild failed: %s", exc)
@@ -1163,8 +1170,14 @@ async def get_multi_snapshot(
     broadcast: bool = False,
     force: bool = False,
     run_trader: Optional[bool] = None,
+    background: bool = False,
 ) -> MultiSnapshot:
-    """Cached snapshot with single-flight — UI + background monitor share one build."""
+    """Cached snapshot with single-flight — UI + background monitor share one build.
+
+    ``background=True`` only from the scheduled REST refresh task itself: that task is
+    the "rebuild running" it would otherwise wait for. A real build in progress (lock
+    held) still makes it serve the cache.
+    """
     global _cache, _cache_time, _last_full_cycle_ms, _build_in_progress
     cache_ttl = _effective_cache_seconds()
     now = datetime.now(IST)
@@ -1184,7 +1197,12 @@ async def get_multi_snapshot(
         force = True
         invalidate_snapshot_cache(force=True)
 
-    if rebuild_load_active() and _cache and _cache.dataReady:
+    load_busy = (
+        (_build_in_progress or _build_lock.locked())
+        if background
+        else rebuild_load_active()
+    )
+    if load_busy and _cache and _cache.dataReady:
         stale = _serve_stale_cache(reason="Refresh in progress — serving last good data")
         if broadcast:
             await broadcast_snapshot(stale)
@@ -1330,7 +1348,8 @@ async def get_multi_snapshot(
             snapshot.waitingReason = None
         await _store_cache_async(snapshot)
         _last_full_cycle_ms = round((time.perf_counter() - t0) * 1000, 2)
-        if force:
+        if force and not background:
+            # The background chain refresh must not push back the next entry scan.
             mark_full_scan_done()
         if broadcast:
             await broadcast_snapshot(snapshot)
