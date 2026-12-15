@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from app.config import get_settings
@@ -402,6 +402,75 @@ def resolve_nifty_expiry_1m_fade_relief(
     return 0 < local_pad <= max_pad + 1e-6
 
 
+def _note_lift_turn_shadow(
+    symbol: str,
+    side: Any,
+    strike: Any,
+    explosion_event: Any,
+    turn_blocked: bool,
+    turn_reason: str,
+    turn_meta: Mapping[str, Any],
+) -> None:
+    """Filter-lift shadow: the lift-turn block was waived (or would be, switch off)."""
+    try:
+        from app.engines.index_turn_lift_shadow import lift_meta_waived, note_filter_outcome
+
+        side_v = getattr(side, "value", side)
+        note_filter_outcome(
+            "lift_turn", symbol, side, strike,
+            lifted=(not turn_blocked) and lift_meta_waived(turn_meta),
+            would_lift=bool(turn_blocked and (turn_meta or {}).get("vRecoveryWouldWaive")),
+            meta=turn_meta,
+            premium=getattr(explosion_event, "premium", None),
+            tier=getattr(explosion_event, "tier", None),
+            blocked_reason=turn_reason if turn_blocked else f"index_lift_turn_blocks_{str(side_v).lower()}",
+        )
+    except Exception as exc:  # pragma: no cover - shadow must never break trading
+        logger.debug("lift-turn shadow note skipped: %s", exc)
+
+
+def _note_chart_live_lift_shadow(
+    symbol: str,
+    side: Any,
+    strike: Any,
+    explosion_event: Any,
+    index_chart: Any,
+    vec_kwargs: Mapping[str, Any],
+    *,
+    passed: bool,
+    reason: str,
+    v_meta: Mapping[str, Any],
+) -> None:
+    """Filter-lift shadow: did the V-recovery bypass decide the live-chart check?"""
+    try:
+        from app.engines.index_turn_lift_shadow import enabled, note_filter_outcome
+
+        if not enabled():
+            return
+        bypass = bool(vec_kwargs.get("index_v_recovery_bypass"))
+        lifted = would = False
+        blocked_reason = ""
+        if bypass and passed:
+            ok2, reason2, _ = validate_execution_charts(
+                side, index_chart, **{**vec_kwargs, "index_v_recovery_bypass": False},
+            )
+            lifted, blocked_reason = (not ok2), reason2
+        elif not bypass and not passed and (v_meta or {}).get("vRecoveryWouldWaive"):
+            ok2, _, _ = validate_execution_charts(
+                side, index_chart, **{**vec_kwargs, "index_v_recovery_bypass": True},
+            )
+            would, blocked_reason = ok2, reason
+        note_filter_outcome(
+            "chart_live", symbol, side, strike,
+            lifted=lifted, would_lift=would, meta=v_meta,
+            premium=getattr(explosion_event, "premium", None),
+            tier=getattr(explosion_event, "tier", None),
+            blocked_reason=blocked_reason,
+        )
+    except Exception as exc:  # pragma: no cover - shadow must never break trading
+        logger.debug("chart-live lift shadow note skipped: %s", exc)
+
+
 async def monitor_trade_chart_before_execution(
     client: UpstoxClient,
     symbol: str,
@@ -693,6 +762,9 @@ async def monitor_trade_chart_before_execution(
         explosion_event=explosion_event,
         alert=alert if isinstance(alert, dict) else None,
     )
+    _note_lift_turn_shadow(
+        symbol, side, strike, explosion_event, turn_blocked, turn_reason, turn_meta,
+    )
     if turn_blocked:
         meta["indexLiftTurn"] = turn_meta
         meta["enabled"] = True
@@ -793,9 +865,7 @@ async def monitor_trade_chart_before_execution(
         settings=settings,
     )
 
-    passed, reason, mtf_meta = validate_execution_charts(
-        side,
-        index_chart,
+    vec_kwargs: dict[str, Any] = dict(
         premium_chart=premium_chart,
         trade_score=trade_score,
         index_mtf_reads=index_mtf_reads,
@@ -820,6 +890,11 @@ async def monitor_trade_chart_before_execution(
         nifty_expiry_flip_bypass=nifty_expiry_flip_bypass,
         index_turn_fade_bypass=index_turn_fade_bypass,
         index_v_recovery_bypass=index_v_recovery_bypass,
+    )
+    passed, reason, mtf_meta = validate_execution_charts(side, index_chart, **vec_kwargs)
+    _note_chart_live_lift_shadow(
+        symbol, side, strike, explosion_event, index_chart, vec_kwargs,
+        passed=passed, reason=reason, v_meta=index_v_recovery_meta,
     )
     if index_v_recovery_bypass:
         meta["indexVRecoveryChartBypass"] = index_v_recovery_meta

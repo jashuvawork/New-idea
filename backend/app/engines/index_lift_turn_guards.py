@@ -528,8 +528,7 @@ def index_v_recovery_for_side(
     ``enabled_key`` so each filter can be switched off independently. Never raises.
     """
     settings = settings or get_settings()
-    if not bool(getattr(settings, enabled_key, True)):
-        return False, {}
+    switch_on = bool(getattr(settings, enabled_key, True))
     sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
     if not sym or snap is None:
         return False, {}
@@ -546,9 +545,13 @@ def index_v_recovery_for_side(
         metrics = index_rally_metrics(sym, snap, settings=settings)
     except Exception:
         return False, {}
-    return index_v_recovery_waiver(
+    ok, meta = index_v_recovery_waiver(
         sym, side, metrics, settings=settings, enabled_key=None,
     )
+    if not switch_on:
+        # Switch off: never waive, but tell the filter-lift shadow it would have.
+        return False, ({**meta, "vRecoveryWouldWaive": True} if ok else {})
+    return ok, meta
 
 
 def index_v_recovery_waiver(
@@ -570,7 +573,11 @@ def index_v_recovery_waiver(
     """
     settings = settings or get_settings()
     if enabled_key and not bool(getattr(settings, enabled_key, True)):
-        return False, {}
+        # Switch off: never waive, but tell the filter-lift shadow it would have.
+        would, meta = index_v_recovery_waiver(
+            symbol, side, metrics, settings=settings, enabled_key=None,
+        )
+        return False, ({**meta, "vRecoveryWouldWaive": True} if would else {})
     side_v = _side_val(side)
     hi = float(metrics.get("sessionHigh") or 0)
     lo = float(metrics.get("sessionLow") or 0)

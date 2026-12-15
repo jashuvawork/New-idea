@@ -2424,6 +2424,33 @@ class Settings(BaseSettings):
     # filters, 9 win / 4 lose, +Rs 50k (Dec 7 CE flip, Dec 8 PM PE; Nov 11 PE -Rs 5.9k).
     chart_live_v_recovery_bypass_enabled: bool = True
     counter_trend_v_recovery_bypass_enabled: bool = True
+    # SHADOW ONLY (app/engines/index_turn_lift_shadow.py): every pick one of the V-recovery
+    # waivers above let through (or would have, with its switch off) is followed on the
+    # premium tape — telemetry/{date}.shadow_index_turn_lift.jsonl,
+    # /api/ai/index-turn-lift-shadow/{date}. Counter-trend lifts are logged for these tiers.
+    index_turn_lift_shadow_enabled: bool = True
+    index_turn_lift_shadow_max_open: int = 4
+    index_turn_lift_shadow_counter_trend_tiers_csv: str = "ELITE,EXPLODING"
+    # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
+    # re-run the selector quietly with only these chase gates skipped (every other gate
+    # still applies), optionally run the live exec chart check, and follow the pick on the
+    # tape — telemetry/{date}.shadow_chase.jsonl, /api/ai/chase-shadow/{date}. Nov 02–Dec 14:
+    # 48 chase-only blocked top moments +Rs 1.24L (PF 4.55) but downstream gates unknown.
+    chase_shadow_enabled: bool = True
+    chase_shadow_bypass_reasons_csv: str = (
+        "elite_chase_past_local_base_window,elite_call_chase_past_local_base_window,"
+        "elite_put_chase_past_local_base_window,elite_fvq_chase_above_ceiling,"
+        "elite_perfect_score_chase_blocked"
+    )
+    chase_shadow_tiers_csv: str = "ELITE,EXPLODING"
+    chase_shadow_start_hm: str = "10:00"
+    chase_shadow_end_hm: str = "15:00"
+    chase_shadow_arm_seconds: float = 60.0
+    chase_shadow_scan_interval_seconds: float = 30.0
+    chase_shadow_dedupe_minutes: float = 15.0
+    chase_shadow_max_open: int = 4
+    chase_shadow_exec_check_enabled: bool = True
+    chase_shadow_exec_timeout_seconds: float = 8.0
     # Index still stuck at its day extreme AGAINST the trade → no new entry (no option-rip
     # waiver). CALL: spot in the bottom N% of today's high–low range AND below today's open.
     # PUT mirror: top N% of the range AND above the open. The lift-turn block above only fires
