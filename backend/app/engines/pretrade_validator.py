@@ -1077,6 +1077,22 @@ def validate_candidate(
         explosion_event=getattr(candidate, "explosion_event", None),
         alert=alert_lift,
     )
+    try:
+        from app.engines.index_turn_lift_shadow import lift_meta_waived, note_candidate
+
+        note_candidate(
+            "lift_turn",
+            candidate,
+            lifted=(not turn_blocked) and lift_meta_waived(turn_meta),
+            would_lift=bool(turn_blocked and (turn_meta or {}).get("vRecoveryWouldWaive")),
+            meta=turn_meta,
+            blocked_reason=(
+                turn_reason if turn_blocked
+                else f"index_lift_turn_blocks_{str(getattr(candidate.side, 'value', candidate.side)).lower()}"
+            ),
+        )
+    except Exception:  # pragma: no cover - shadow must never break trading
+        pass
     if turn_blocked:
         meta["indexLiftTurn"] = turn_meta
         return False, turn_reason, meta
@@ -1610,9 +1626,7 @@ def validate_candidate(
     )
     if v_recovery_bypass:
         meta["indexVRecoveryChartBypass"] = v_recovery_meta
-    blocked_chart, chart_reason = chart_blocks_side(
-        candidate.side,
-        snap.spotChart,
+    chart_kwargs: dict[str, Any] = dict(
         trade_score=trade_score,
         breadth_aligned_bypass=breadth_bypass,
         premium_led_bypass=premium_bypass or local_ichi_bypass or pad_lane_chart_bypass or candlestick_bypass,
@@ -1621,6 +1635,30 @@ def validate_candidate(
         index_trough_bypass=index_trough_bypass,
         index_turn_bypass=v_recovery_bypass,
     )
+    blocked_chart, chart_reason = chart_blocks_side(
+        candidate.side, snap.spotChart, **chart_kwargs,
+    )
+    try:
+        from app.engines.index_turn_lift_shadow import enabled as _lift_shadow_on, note_candidate
+
+        if _lift_shadow_on() and (
+            (v_recovery_bypass and not blocked_chart)
+            or (blocked_chart and (v_recovery_meta or {}).get("vRecoveryWouldWaive"))
+        ):
+            alt_blocked, alt_reason = chart_blocks_side(
+                candidate.side, snap.spotChart,
+                **{**chart_kwargs, "index_turn_bypass": not v_recovery_bypass},
+            )
+            note_candidate(
+                "chart_pretrade",
+                candidate,
+                lifted=bool(v_recovery_bypass and alt_blocked),
+                would_lift=bool(not v_recovery_bypass and not alt_blocked),
+                meta=v_recovery_meta,
+                blocked_reason=f"pretrade_{alt_reason if v_recovery_bypass else chart_reason}",
+            )
+    except Exception:  # pragma: no cover - shadow must never break trading
+        pass
     if blocked_chart:
         meta["chartDirection"] = snap.spotChart.direction if snap.spotChart else "NEUTRAL"
         return False, f"pretrade_{chart_reason}", meta

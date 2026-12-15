@@ -252,6 +252,10 @@ def mark_chase_waived(
     now: Optional[datetime] = None,
 ) -> None:
     """Record that a chase guard was actually skipped for this contract (tags the entry)."""
+    from app.engines.shadow_context import quiet
+
+    if quiet():  # shadow re-runs must not grant live waiver memory
+        return
     current = _now(now)
     _roll(current)
     key = _key(symbol, strike, side)

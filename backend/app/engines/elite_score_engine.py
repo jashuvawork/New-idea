@@ -1340,6 +1340,29 @@ def elite_worst_day_type_blocked(
     return False, ""
 
 
+def _chase_gate_shadow_bypass(reason: str, evidence: Mapping[str, Any], side: str) -> bool:
+    """True only inside a chase-shadow run that asked to skip this gate. Live: always False."""
+    from app.engines.shadow_context import chase_bypass
+
+    sym = str(evidence.get("symbol") or "").upper()
+    return chase_bypass(reason, f"{sym}:{str(side or '').upper()}")
+
+
+def _note_live_chase_block(reason: str, evidence: Mapping[str, Any], side: str) -> None:
+    """Arm the chase shadow when a live (non-shadow) chase gate blocks a top-tier pick."""
+    try:
+        from app.engines.chase_shadow import note_live_chase_block
+
+        note_live_chase_block(
+            reason,
+            str(evidence.get("symbol") or ""),
+            side,
+            str(evidence.get("tier") or ""),
+        )
+    except Exception:  # pragma: no cover - shadow must never break trading
+        pass
+
+
 def elite_entry_allowed(
     evidence: Mapping[str, Any],
     ranking: Mapping[str, Any],
@@ -1925,7 +1948,11 @@ def elite_entry_allowed(
         ranking=ranking,
     )
     if fvq_blocked and not continuation_waive and not flip_capture_waive and not fresh_chase_waive:
+        if _chase_gate_shadow_bypass(fvq_reason, evidence, resolved_side):
+            fvq_blocked = False
+    if fvq_blocked and not continuation_waive and not flip_capture_waive and not fresh_chase_waive:
         assessment = {**assessment, "side": resolved_side, "mustTake": must_take}
+        _note_live_chase_block(fvq_reason, evidence, resolved_side)
         return False, fvq_reason, assessment
     if fvq_blocked and not flip_capture_waive and not fresh_chase_waive:
         _note_steady_waived(fvq_reason)
@@ -2004,7 +2031,11 @@ def elite_entry_allowed(
         call_capture_waive=call_capture_waive,
     )
     if perfect_blocked and not continuation_waive:
+        if _chase_gate_shadow_bypass(perfect_reason, evidence, resolved_side):
+            perfect_blocked = False
+    if perfect_blocked and not continuation_waive:
         assessment = {**assessment, "side": resolved_side, "mustTake": must_take}
+        _note_live_chase_block(perfect_reason, evidence, resolved_side)
         return False, perfect_reason, assessment
     if perfect_blocked:
         _note_steady_waived(perfect_reason)
@@ -2040,16 +2071,21 @@ def elite_entry_allowed(
     if local > max_local + 1e-6 and not continuation_waive:
         from app.engines.best_trade_policy import symmetric_best_trade_capture_active
 
-        assessment = {**assessment, "side": resolved_side, "localBaseCapPct": round(max_local, 2)}
         general_cap = float(
             getattr(settings, "elite_trade_max_local_base_pct", 20.0) or 20.0
         )
+        local_reason = "elite_chase_past_local_base_window"
         if not symmetric_best_trade_capture_active(settings):
             if resolved_side == "CALL" and max_local < general_cap:
-                return False, "elite_call_chase_past_local_base_window", assessment
-            if resolved_side == "PUT" and max_local < general_cap:
-                return False, "elite_put_chase_past_local_base_window", assessment
-        return False, "elite_chase_past_local_base_window", assessment
+                local_reason = "elite_call_chase_past_local_base_window"
+            elif resolved_side == "PUT" and max_local < general_cap:
+                local_reason = "elite_put_chase_past_local_base_window"
+        if not _chase_gate_shadow_bypass(local_reason, evidence, resolved_side):
+            assessment = {
+                **assessment, "side": resolved_side, "localBaseCapPct": round(max_local, 2),
+            }
+            _note_live_chase_block(local_reason, evidence, resolved_side)
+            return False, local_reason, assessment
 
     if not _timing_ok(evidence):
         if not (
