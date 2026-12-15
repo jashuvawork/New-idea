@@ -2417,6 +2417,15 @@ class Settings(BaseSettings):
     # PUT: low first, high later, spot back ≥ min_frac off the high. Dec 15 NIFTY flip.
     index_lift_turn_v_recovery_waiver_enabled: bool = True
     index_lift_turn_v_recovery_min_frac: float = 0.5
+    # Restart survival for the index high/low timing those waivers need: saved to
+    # {trade_store_dir}/index_session_extremes.json (atomic, every few seconds while a new
+    # high/low prints) and restored on the first tick after a restart; plus a background
+    # re-check from Upstox 1m index candles right after start and every N minutes, which
+    # also covers highs/lows made while the process was down or the WebSocket dropped.
+    index_session_extremes_persist_enabled: bool = True
+    index_session_extremes_persist_interval_seconds: float = 2.0
+    index_session_extremes_candle_sync_enabled: bool = True
+    index_session_extremes_candle_sync_minutes: float = 10.0
     # Same "index already turned for this side" condition lifts two more direction filters
     # (each switchable): live 5m chart direction (pretrade + exec chart_live_bearish_no_calls /
     # chart_live_bullish_no_puts) and counter_trend_entry_allowed (counter_trend_blocked /

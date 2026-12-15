@@ -81,6 +81,15 @@ def _early_window_shadow_status() -> dict:
         return {"enabled": False, "error": str(exc)}
 
 
+def _index_session_extremes_status() -> dict:
+    try:
+        from app.engines.index_tick_helpers import index_session_extremes_summary
+
+        return index_session_extremes_summary()
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"error": str(exc)[:120]}
+
+
 def _index_extreme_entry_block_status(settings) -> dict:
     try:
         from app.engines.index_lift_turn_guards import index_extreme_entry_block_summary
@@ -213,6 +222,7 @@ async def deployment_status():
             "dipEntryShadow": _dip_entry_shadow_status(),
             "againstTrendShadow": _against_trend_shadow_status(),
             "earlyWindowShadow": _early_window_shadow_status(),
+            "indexSessionExtremes": _index_session_extremes_status(),
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
             "livePaperParity": parity,
