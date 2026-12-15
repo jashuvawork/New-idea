@@ -1600,6 +1600,16 @@ def validate_candidate(
         )
     if index_trough_bypass:
         meta["indexTroughChartBypass"] = True
+    from app.engines.index_lift_turn_guards import index_v_recovery_for_side
+
+    v_recovery_bypass, v_recovery_meta = index_v_recovery_for_side(
+        getattr(candidate, "symbol", "") or getattr(snap, "symbol", ""),
+        candidate.side,
+        snap,
+        enabled_key="chart_live_v_recovery_bypass_enabled",
+    )
+    if v_recovery_bypass:
+        meta["indexVRecoveryChartBypass"] = v_recovery_meta
     blocked_chart, chart_reason = chart_blocks_side(
         candidate.side,
         snap.spotChart,
@@ -1609,6 +1619,7 @@ def validate_candidate(
         expiry_explosion_bypass=expiry_chart_bypass,
         strict_first_lift_bypass=armed_base_chart_bypass or pad_lane_chart_bypass,
         index_trough_bypass=index_trough_bypass,
+        index_turn_bypass=v_recovery_bypass,
     )
     if blocked_chart:
         meta["chartDirection"] = snap.spotChart.direction if snap.spotChart else "NEUTRAL"

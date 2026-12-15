@@ -514,12 +514,50 @@ def index_lift_turn_blocks_side(
     return False, "ok", {}
 
 
+def index_v_recovery_for_side(
+    symbol: str,
+    side: Side | str,
+    snap: Any,
+    *,
+    enabled_key: str,
+    settings: Any = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Shared "index already turned for this side" check for other direction filters.
+
+    Same condition as the lift-turn waiver (``index_v_recovery_waiver``), gated by its own
+    ``enabled_key`` so each filter can be switched off independently. Never raises.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, enabled_key, True)):
+        return False, {}
+    sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
+    if not sym or snap is None:
+        return False, {}
+    allowed = {
+        s.strip().upper()
+        for s in str(
+            getattr(settings, "index_lift_turn_symbols_csv", "SENSEX,NIFTY,BANKNIFTY") or ""
+        ).split(",")
+        if s.strip()
+    }
+    if allowed and sym not in allowed:
+        return False, {}
+    try:
+        metrics = index_rally_metrics(sym, snap, settings=settings)
+    except Exception:
+        return False, {}
+    return index_v_recovery_waiver(
+        sym, side, metrics, settings=settings, enabled_key=None,
+    )
+
+
 def index_v_recovery_waiver(
     symbol: str,
     side: Side | str,
     metrics: Mapping[str, Any],
     *,
     settings: Any = None,
+    enabled_key: Optional[str] = "index_lift_turn_v_recovery_waiver_enabled",
 ) -> tuple[bool, dict[str, Any]]:
     """The day already turned: a 5m dip inside the recovery is not the old slide/rally.
 
@@ -531,7 +569,7 @@ def index_v_recovery_waiver(
     Unknown extreme order (restart, tape ≠ broker range) → no waiver.
     """
     settings = settings or get_settings()
-    if not bool(getattr(settings, "index_lift_turn_v_recovery_waiver_enabled", True)):
+    if enabled_key and not bool(getattr(settings, enabled_key, True)):
         return False, {}
     side_v = _side_val(side)
     hi = float(metrics.get("sessionHigh") or 0)
