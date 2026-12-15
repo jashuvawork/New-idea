@@ -2404,6 +2404,11 @@ class Settings(BaseSettings):
     index_lift_turn_block_call_min_pts_banknifty: float = 60.0
     index_lift_turn_min_mom5_pct: float = 0.02
     index_lift_turn_symbols_csv: str = "SENSEX,NIFTY,BANKNIFTY"
+    # V-recovery waiver for the lift-turn blocks (CE + PE mirror). CALL: high first, low
+    # later, spot back ≥ min_frac of the day range off the low → a 5m dip is not a slide.
+    # PUT: low first, high later, spot back ≥ min_frac off the high. Dec 15 NIFTY flip.
+    index_lift_turn_v_recovery_waiver_enabled: bool = True
+    index_lift_turn_v_recovery_min_frac: float = 0.5
     # Index still stuck at its day extreme AGAINST the trade → no new entry (no option-rip
     # waiver). CALL: spot in the bottom N% of today's high–low range AND below today's open.
     # PUT mirror: top N% of the range AND above the open. The lift-turn block above only fires
