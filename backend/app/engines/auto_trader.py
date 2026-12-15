@@ -4096,6 +4096,22 @@ async def _process_open_trades(
         elif not exit_reason:
             exit_reason, pnl = evaluate_exit(trade, eval_premium, profile, lot_mult)
 
+        if not broker_ctx.get("brokerExitOrderId"):
+            # Wide trail (post-open explosion trades): hold profit-taking exits until the
+            # trade gives back 25% from a +30% peak. Stops and other risk exits pass through.
+            # Skipped once a broker exit order exists — that sell is already at the broker.
+            from app.engines.wide_trail_exit import apply_wide_trail_exit
+
+            exit_reason, pnl = apply_wide_trail_exit(
+                trade,
+                market_ltp=current,
+                eval_premium=eval_premium,
+                exit_reason=exit_reason,
+                pnl=pnl,
+                lot_mult=lot_mult,
+                settings=settings,
+            )
+
         if not exit_reason:
             try:
                 await _checkpoint_open_trade_if_due(trade, settings)
