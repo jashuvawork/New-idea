@@ -142,6 +142,14 @@ def _freeze_market_clock(monkeypatch):
     monkeypatch.setattr(
         "app.engines.index_lift_turn_guards._with_day_now", lambda: _FROZEN_NOW, raising=False,
     )
+    # Wide trail holds profit exits on explosion trades opened from 09:45; whether a test
+    # trade qualifies would depend on the wall clock at openedAt. Pass-through for the suite;
+    # tests/test_wide_trail_exit.py restores the real hook.
+    monkeypatch.setattr(
+        "app.engines.wide_trail_exit.apply_wide_trail_exit",
+        lambda trade, *, exit_reason, pnl, **_kw: (exit_reason, pnl),
+        raising=False,
+    )
     yield
 
 

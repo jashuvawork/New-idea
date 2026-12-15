@@ -2488,6 +2488,18 @@ class Settings(BaseSettings):
     index_with_day_entry_min_position: float = 0.70
     index_with_day_entry_start_hm: str = "09:45"
     index_with_day_entry_end_hm: str = "15:45"
+    # Wide trailing exit for post-open EXPLOSIVE trades (CE + PE alike). Profit-taking exits
+    # (profit ladder, TP rungs, runner guards, trail-SL, peak-keep, profit locks, edge exits)
+    # are held back while the trade is in profit until its peak reaches entry × (1 + arm_pct);
+    # then it exits once the LTP gives back giveback_pct from the peak. Stops / never-green /
+    # failed-launch / session close / reconcile and any exit at or below entry are untouched.
+    # Study Nov 02–Dec 15 (with-the-day kept picks, ₹18k): live-style exits keep ~7% of moves
+    # that later run +50% (avg peak +123%); arm +30% / −25% keeps ~48%; −₹17k → +₹310k; real
+    # trades (same entries) +₹23.5k → +₹66k. The 15:15 session close still flattens.
+    wide_trail_exit_enabled: bool = True
+    wide_trail_exit_arm_pct: float = 30.0
+    wide_trail_exit_giveback_pct: float = 25.0
+    wide_trail_exit_start_hm: str = "09:45"
     # Waive index lift-turn PE block when the PUT contract itself is ELITE/EXPLODING + hot v3.
     index_lift_turn_option_rip_waiver_enabled: bool = True
     index_lift_turn_option_rip_min_velocity_3s: float = 1.2
