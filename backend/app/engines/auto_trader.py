@@ -4355,6 +4355,24 @@ def _early_window_shadow_scan(
         logger.debug("early-window shadow scan skipped: %s", exc)
 
 
+async def _chase_shadow_scan(
+    client: Any,
+    snapshots: dict[str, SymbolSnapshot],
+    state: AutoTraderState,
+    trading_limits: Any,
+    excluded_keys: set[str],
+) -> None:
+    """Shadow only: chase-gate counterfactual pick, followed on the tape. Never orders."""
+    try:
+        from app.engines.chase_shadow import scan_live
+
+        await scan_live(
+            client, snapshots, state, trading_limits, excluded_keys=set(excluded_keys),
+        )
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("chase shadow scan skipped: %s", exc)
+
+
 async def _record_funnel_event_safe(event: dict[str, Any]) -> None:
     """Keep observability failures from affecting order selection/execution."""
     try:
@@ -5700,6 +5718,10 @@ async def _process_locked(
                     continue
                 if best.mode != "explosion" or not allocation_enabled:
                     break
+
+            # Shadow only (never orders): re-run the selector with the chase gates skipped
+            # when a live chase gate just blocked a top pick. Quiet — no funnel rows.
+            await _chase_shadow_scan(client, snapshots, state, trading_limits, excluded_keys)
 
             state.capitalAllocation = {
                 **cap_snap.to_dict(),

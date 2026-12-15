@@ -564,6 +564,35 @@ async def early_window_shadow(date: str):
     }
 
 
+@router.get("/index-turn-lift-shadow/{date}")
+async def index_turn_lift_shadow(date: str):
+    """Shadow-only: picks the index-already-turned waivers lifted (or would have), on the tape."""
+    from app.engines.index_turn_lift_shadow import summarize
+    from app.services.radar_learning import read_index_turn_lift_shadow
+
+    try:
+        events = await asyncio.to_thread(read_index_turn_lift_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
+
+
+@router.get("/chase-shadow/{date}")
+async def chase_shadow(date: str):
+    """Shadow-only: top picks blocked only by a chase gate, re-checked and followed on the tape."""
+    from app.engines.chase_shadow import status_summary, summarize
+    from app.services.radar_learning import read_chase_shadow
+
+    try:
+        events = await asyncio.to_thread(read_chase_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "date": date, "shadowOnly": True, "params": status_summary(),
+        "summary": summarize(events), "events": events,
+    }
+
+
 @router.get("/strong-index-shadow/{date}")
 async def strong_index_shadow(date: str):
     """Shadow-only strong-index lane (CE near day high / PE mirror, after 11:30): no orders."""

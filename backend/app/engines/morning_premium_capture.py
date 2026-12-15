@@ -262,16 +262,53 @@ def counter_trend_entry_allowed(
     # not counter-trend for today. After the hard breadth block on purpose.
     from app.engines.index_lift_turn_guards import index_v_recovery_for_side
 
-    if index_v_recovery_for_side(
+    v_ok, v_meta = index_v_recovery_for_side(
         getattr(snap, "symbol", ""),
         side,
         snap,
         enabled_key="counter_trend_v_recovery_bypass_enabled",
-    )[0]:
+    )
+    elite_ok = explosion_event is not None and _elite_counter_breadth_ok(
+        explosion_event, get_settings(),
+    )
+    if (v_ok or v_meta.get("vRecoveryWouldWaive")) and not elite_ok:
+        _note_counter_trend_lift_shadow(explosion_event, v_ok, v_meta)
+    if v_ok:
         return True
+    return elite_ok
+
+
+def _note_counter_trend_lift_shadow(
+    explosion_event: Optional[ExplosionEvent],
+    lifted: bool,
+    v_meta: dict[str, Any],
+) -> None:
+    """Filter-lift shadow for counter-trend: top-tier events only (called per candidate)."""
     if explosion_event is None:
-        return False
-    return _elite_counter_breadth_ok(explosion_event, get_settings())
+        return
+    try:
+        from app.engines.index_turn_lift_shadow import note_candidate
+
+        tiers = {
+            t.strip().upper()
+            for t in str(
+                getattr(get_settings(), "index_turn_lift_shadow_counter_trend_tiers_csv", "ELITE,EXPLODING")
+                or ""
+            ).split(",")
+            if t.strip()
+        }
+        if tiers and str(getattr(explosion_event, "tier", "") or "").upper() not in tiers:
+            return
+        note_candidate(
+            "counter_trend",
+            explosion_event,
+            lifted=lifted,
+            would_lift=not lifted,
+            meta=v_meta,
+            blocked_reason="counter_trend_blocked",
+        )
+    except Exception:  # pragma: no cover - shadow must never break trading
+        pass
 
 
 def premium_led_entry_allowed(

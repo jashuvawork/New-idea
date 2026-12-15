@@ -163,6 +163,18 @@ def shadow_strong_index_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_strong_index.jsonl"
 
 
+def shadow_index_turn_lift_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_index_turn_lift.jsonl"
+
+
+def shadow_chase_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_chase.jsonl"
+
+
 def depth_tape_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -186,6 +198,8 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_opening_drive_path(date),
         shadow_open_setup_v2_path(date),
         shadow_strong_index_path(date),
+        shadow_index_turn_lift_path(date),
+        shadow_chase_path(date),
         depth_tape_path(date),
     ]
 
@@ -765,6 +779,61 @@ def record_early_window_shadow(
     )
 
 
+def _append_shadow_rows(
+    path: Path,
+    events: list[dict[str, Any]],
+    current: datetime | None = None,
+) -> None:
+    if not events:
+        return
+    stamp = (current or datetime.now(IST)).isoformat()
+    _append_jsonl_lines(
+        path,
+        [
+            json.dumps({"ts": stamp, **ev}, default=str, separators=(",", ":"))
+            for ev in events
+        ],
+    )
+
+
+def record_index_turn_lift_shadow(
+    date: str,
+    events: list[dict[str, Any]],
+    current: datetime | None = None,
+) -> None:
+    """Append INDEX_TURN_LIFT_SHADOW rows (V-recovery filter lifts followed on the tape)."""
+    _append_shadow_rows(shadow_index_turn_lift_path(date), events, current)
+
+
+def record_chase_shadow(
+    date: str,
+    events: list[dict[str, Any]],
+    current: datetime | None = None,
+) -> None:
+    """Append CHASE_SHADOW rows (picks only blocked by a chase gate, followed on the tape)."""
+    _append_shadow_rows(shadow_chase_path(date), events, current)
+
+
+def _observe_index_turn_lift_and_chase_shadows(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+) -> None:
+    """Fill / exit the filter-lift and chase shadow books on each tape batch. Never orders."""
+    try:
+        from app.engines.index_turn_lift_shadow import observe_tape_batch as lift_observe
+
+        record_index_turn_lift_shadow(date, lift_observe(current, contracts), current)
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("index-turn lift shadow skipped: %s", exc)
+    try:
+        from app.engines.chase_shadow import observe_tape_batch as chase_observe
+
+        record_chase_shadow(date, chase_observe(current, contracts), current)
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("chase shadow skipped: %s", exc)
+
+
 def _observe_opening_drive_shadow(
     current: datetime,
     date: str,
@@ -900,6 +969,7 @@ def record_market_observations(
     _observe_opening_drive_shadow(current, date, contracts)
     _observe_open_setup_v2_shadow(current, date, contracts)
     _observe_strong_index_shadow(current, date, contracts)
+    _observe_index_turn_lift_and_chase_shadows(current, date, contracts)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
             from app.services.depth_recorder import note_contracts
@@ -1019,6 +1089,18 @@ def read_early_window_shadow(date: str) -> list[dict[str, Any]]:
     return _read_shadow_jsonl(
         shadow_early_window_path(date), date, "shadow_early_window.jsonl",
     )
+
+
+def read_index_turn_lift_shadow(date: str) -> list[dict[str, Any]]:
+    """Shadow index-turn filter-lift rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(
+        shadow_index_turn_lift_path(date), date, "shadow_index_turn_lift.jsonl",
+    )
+
+
+def read_chase_shadow(date: str) -> list[dict[str, Any]]:
+    """Shadow chase-gate rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(shadow_chase_path(date), date, "shadow_chase.jsonl")
 
 
 def _read_premium_tape_from_zip(date: str) -> list[dict[str, Any]]:
@@ -1756,6 +1838,10 @@ def record_funnel_gate_block(
     dedupe_seconds: int | None = None,
 ) -> bool:
     """Persist one contract-level gate block for funnel RCA (selector/pretrade rejects)."""
+    from app.engines.shadow_context import quiet as _shadow_quiet
+
+    if _shadow_quiet():  # a shadow re-run of the selector must not add funnel rows
+        return False
     settings = get_settings()
     if not settings.radar_learning_enabled:
         return False
@@ -1808,6 +1894,10 @@ def record_funnel_event(
     date: str | None = None,
 ) -> bool:
     """Append one exact funnel transition such as DETECTED/SELECTED/ENTERED/CLOSED."""
+    from app.engines.shadow_context import quiet as _shadow_quiet
+
+    if _shadow_quiet():  # a shadow re-run of the selector must not add funnel rows
+        return False
     current = _aware(now)
     target_date = date or current.strftime("%Y-%m-%d")
     row = dict(event)
@@ -2170,6 +2260,12 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     early_window_file = shadow_early_window_path(date)
     if early_window_file.exists():
         artifacts["shadow_early_window.jsonl"] = _read_bytes_locked(early_window_file)
+    lift_file = shadow_index_turn_lift_path(date)
+    if lift_file.exists():
+        artifacts["shadow_index_turn_lift.jsonl"] = _read_bytes_locked(lift_file)
+    chase_file = shadow_chase_path(date)
+    if chase_file.exists():
+        artifacts["shadow_chase.jsonl"] = _read_bytes_locked(chase_file)
     opening_drive_file = shadow_opening_drive_path(date)
     if opening_drive_file.exists():
         artifacts["shadow_opening_drive.jsonl"] = _read_bytes_locked(opening_drive_file)
