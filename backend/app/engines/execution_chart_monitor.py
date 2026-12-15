@@ -253,6 +253,7 @@ def validate_execution_charts(
     nifty_expiry_1m_relief: bool = False,
     nifty_expiry_flip_bypass: bool = False,
     index_turn_fade_bypass: bool = False,
+    index_v_recovery_bypass: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Final chart gate — 1m index + MTF scalp pre-test + premium."""
     mtf_meta: dict[str, Any] = {}
@@ -266,6 +267,9 @@ def validate_execution_charts(
         or chart_turn_bypass
     )
 
+    # Index already turned for this side (high→low→back past mid for CE; mirror for PE):
+    # lifts only the 5m direction blocks below, not the premium / MTF fade checks.
+    direction_turn_bypass = bool(chart_turn_bypass or index_v_recovery_bypass)
     blocked, reason = live_direction_blocks_side(
         side,
         index_chart,
@@ -274,7 +278,7 @@ def validate_execution_charts(
         expiry_explosion_bypass=expiry_explosion_bypass,
         strict_first_lift_bypass=first_lift_bypass,
         index_trough_bypass=index_trough_bypass,
-        index_turn_bypass=chart_turn_bypass,
+        index_turn_bypass=direction_turn_bypass,
         scalp_mode=scalp_mode,
     )
     if blocked:
@@ -287,7 +291,7 @@ def validate_execution_charts(
         expiry_explosion_bypass=expiry_explosion_bypass,
         strict_first_lift_bypass=first_lift_bypass,
         index_trough_bypass=index_trough_bypass,
-        index_turn_bypass=chart_turn_bypass,
+        index_turn_bypass=direction_turn_bypass,
         scalp_mode=scalp_mode,
     )
     if blocked:
@@ -779,6 +783,15 @@ async def monitor_trade_chart_before_execution(
         explosion_event=explosion_event,
         settings=settings,
     )
+    from app.engines.index_lift_turn_guards import index_v_recovery_for_side
+
+    index_v_recovery_bypass, index_v_recovery_meta = index_v_recovery_for_side(
+        symbol,
+        side,
+        live_snap,
+        enabled_key="chart_live_v_recovery_bypass_enabled",
+        settings=settings,
+    )
 
     passed, reason, mtf_meta = validate_execution_charts(
         side,
@@ -806,7 +819,10 @@ async def monitor_trade_chart_before_execution(
         nifty_expiry_1m_relief=nifty_expiry_1m_relief,
         nifty_expiry_flip_bypass=nifty_expiry_flip_bypass,
         index_turn_fade_bypass=index_turn_fade_bypass,
+        index_v_recovery_bypass=index_v_recovery_bypass,
     )
+    if index_v_recovery_bypass:
+        meta["indexVRecoveryChartBypass"] = index_v_recovery_meta
     if mtf_meta:
         meta["mtfPreTest"] = mtf_meta
     meta["firstLiftBypass"] = first_lift_bypass
