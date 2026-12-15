@@ -81,6 +81,7 @@ def test_all_day_post_win_blocks_different_strike_outside_midday(
     mock_gs.return_value = settings_mock(
         session_post_win_different_strike_block_enabled=True,
         chop_midday_post_win_different_strike_block_enabled=True,
+        session_post_win_different_strike_window_minutes=0.0,
     )
     blocked, reason, _ = post_win_different_strike_explosion_blocked(
         _candidate(strike=23150.0),

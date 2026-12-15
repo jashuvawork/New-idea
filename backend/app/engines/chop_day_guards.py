@@ -1125,9 +1125,11 @@ def _last_closed_same_side_win(
     sym = str(symbol or "").upper()
     side_u = _side_key(side)
     for trade in reversed(trades):
+        # collect_session_trades returns closed TradeRecords, which carry no status field —
+        # requiring status == CLOSED skipped every real trade, so the guard never fired.
         status = str(
             getattr(trade, "status", trade.get("status") if isinstance(trade, dict) else "")
-            or ""
+            or "CLOSED"
         ).upper()
         if status != "CLOSED":
             continue
@@ -1158,6 +1160,12 @@ def _last_closed_same_side_win(
         )
         meta["lastWinStrike"] = strike
         meta["lastWinPnlInr"] = round(pnl, 2)
+        meta["lastWinClosedAt"] = str(
+            getattr(trade, "closed_at", None)
+            or getattr(trade, "closedAt", None)
+            or (trade.get("closedAt") if isinstance(trade, dict) else "")
+            or ""
+        )
         return trade, meta
     return None, meta
 
@@ -1236,6 +1244,48 @@ def _post_win_different_strike_block_window_active(
     return False, "outside_post_win_block_windows"
 
 
+def post_win_min_win_inr(settings: Any = None) -> float:
+    """Smallest closed win that arms the post-win ladder guard — % of sizing book when set."""
+    settings = settings or get_settings()
+    pct = float(getattr(settings, "session_post_win_different_strike_min_win_capital_pct", 0) or 0)
+    if pct > 0:
+        base = float(
+            getattr(settings, "max_sizing_capital_inr", 0)
+            or getattr(settings, "fallback_capital_inr", 0)
+            or 0
+        )
+        if base > 0:
+            return round(base * pct, 2)
+    return float(
+        getattr(settings, "session_post_win_different_strike_min_win_inr", None)
+        or getattr(settings, "chop_midday_post_win_min_win_inr", 2000.0)
+        or 2000.0
+    )
+
+
+def _post_win_window_elapsed(
+    closed_raw: Any,
+    settings: Any,
+    now: Optional[datetime] = None,
+) -> tuple[bool, Optional[float]]:
+    """(elapsed, minutes since the win closed). Unknown exit time counts as elapsed."""
+    window = float(getattr(settings, "session_post_win_different_strike_window_minutes", 0) or 0)
+    if window <= 0:
+        return False, None
+    if isinstance(closed_raw, datetime):
+        closed = closed_raw
+    else:
+        try:
+            closed = datetime.fromisoformat(str(closed_raw))
+        except (TypeError, ValueError):
+            return True, None
+    if closed.tzinfo is None:
+        closed = closed.replace(tzinfo=IST)
+    current = now or datetime.now(IST)
+    minutes = (current - closed).total_seconds() / 60.0
+    return minutes >= window, round(minutes, 2)
+
+
 def post_win_different_strike_explosion_blocked(
     candidate: Any,
     snap: SymbolSnapshot,
@@ -1271,11 +1321,8 @@ def post_win_different_strike_explosion_blocked(
         meta["reason"] = "no_post_session_win"
         return False, "", meta
 
-    min_win = float(
-        getattr(settings, "session_post_win_different_strike_min_win_inr", None)
-        or getattr(settings, "chop_midday_post_win_min_win_inr", 2000.0)
-        or 2000.0
-    )
+    min_win = post_win_min_win_inr(settings)
+    meta["minWinInr"] = min_win
     if float(post_meta.get("lastPnlInr") or 0) < min_win - 1e-6:
         meta["reason"] = "win_below_min_inr"
         return False, "", meta
@@ -1299,6 +1346,11 @@ def post_win_different_strike_explosion_blocked(
         return False, "", meta
     if abs(strike - win_strike) < 1e-6:
         meta["reason"] = "same_strike_as_last_win"
+        return False, "", meta
+    elapsed, since = _post_win_window_elapsed(win_meta.get("lastWinClosedAt"), settings)
+    meta["minutesSinceWin"] = since
+    if elapsed:
+        meta["reason"] = "post_win_window_elapsed"
         return False, "", meta
 
     event = getattr(candidate, "explosion_event", None)

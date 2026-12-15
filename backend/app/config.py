@@ -539,6 +539,14 @@ class Settings(BaseSettings):
     # All session after a win: block different-strike explosion ladder (Oct30 23150/23050); same waivers as midday guard.
     session_post_win_different_strike_block_enabled: bool = True
     session_post_win_different_strike_min_win_inr: float = 2000.0
+    # Scale "a win" to the sizing book: > 0 replaces the fixed INR floor (2% of Rs 20k = Rs 400).
+    # Dec 15: SENSEX 84500 PE +Rs 614 at 1 lot never reached Rs 2,000, so 46 s later the
+    # 84200 PE ladder went through (-Rs 804). CE/PE symmetric.
+    session_post_win_different_strike_min_win_capital_pct: float = 0.02
+    # Block only within this many minutes of the winning exit (0 = rest of session, legacy).
+    # Tape Nov 02-Dec 11 (257 rule-passing picks): 10 min = +Rs 2.4k, 1 day better / 0 worse;
+    # whole session = +Rs 2.7k, 3 better / 2 worse.
+    session_post_win_different_strike_window_minutes: float = 10.0
     # Same strike re-entry after win only when premium is not far above the winning entry (Oct30 22950 @ ~168 vs ~94).
     same_strike_post_win_premium_blowout_block_enabled: bool = True
     same_strike_post_win_max_premium_above_win_entry_pct: float = 28.0
