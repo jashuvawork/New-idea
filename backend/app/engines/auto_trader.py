@@ -1286,10 +1286,15 @@ async def _open_from_candidate(
         steady_climb_ok, steady_climb_meta = call_steady_climb_chase_waiver(
             candidate.explosion_event, snap,
         )
+        from app.engines.with_day_waivers import with_day_chase_waiver
+
         if st_blocked:
-            if not steady_climb_ok:
+            if steady_climb_ok:
+                mark_event_chase_waived(candidate.explosion_event, steady_climb_meta, st_reason)
+            elif not with_day_chase_waiver(
+                candidate.symbol, candidate.side, snap, reason=st_reason or "",
+            )[0]:
                 return False, st_reason
-            mark_event_chase_waived(candidate.explosion_event, steady_climb_meta, st_reason)
 
         from app.engines.explosion_entry_guards import (
             _post_session_win,
@@ -1319,7 +1324,9 @@ async def _open_from_candidate(
             return False, late_reason
 
         peak_chase, peak_reason = post_peak_chase_blocked(candidate.explosion_event)
-        if peak_chase:
+        if peak_chase and not with_day_chase_waiver(
+            candidate.symbol, candidate.side, snap, reason=peak_reason or "",
+        )[0]:
             return False, peak_reason
 
         from app.engines.explosion_entry_guards import (

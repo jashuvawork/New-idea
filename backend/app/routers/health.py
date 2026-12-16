@@ -124,6 +124,15 @@ def _index_with_day_entry_gate_status(settings) -> dict:
         return {"error": str(exc)[:120]}
 
 
+def _with_day_waivers_status(settings) -> dict:
+    try:
+        from app.engines.with_day_waivers import with_day_waivers_summary
+
+        return with_day_waivers_summary(settings)
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"error": str(exc)[:120]}
+
+
 def _wide_trail_exit_status(settings) -> dict:
     try:
         from app.engines.wide_trail_exit import wide_trail_exit_summary
@@ -254,6 +263,7 @@ async def deployment_status():
             "putHigherLowRearm": _put_higher_low_rearm_status(settings),
             "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
             "indexWithDayEntryGate": _index_with_day_entry_gate_status(settings),
+            "withDayWaivers": _with_day_waivers_status(settings),
             "wideTrailExit": _wide_trail_exit_status(settings),
             "dipEntryShadow": _dip_entry_shadow_status(),
             "againstTrendShadow": _against_trend_shadow_status(),

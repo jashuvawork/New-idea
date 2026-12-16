@@ -999,6 +999,7 @@ def premium_blocks_entry(
     open_caution_bypass: bool = False,
     nifty_expiry_flip_bypass: bool = False,
     index_turn_fade_bypass: bool = False,
+    with_day_fade_bypass: bool = False,
 ) -> tuple[bool, str]:
     """Block when option premium is fading at execution — bad fill timing."""
     settings = get_settings()
@@ -1025,6 +1026,7 @@ def premium_blocks_entry(
         open_caution_bypass=open_caution_bypass,
         nifty_expiry_flip_bypass=nifty_expiry_flip_bypass,
         index_turn_fade_bypass=index_turn_fade_bypass,
+        with_day_fade_bypass=with_day_fade_bypass,
     )
 
 

@@ -384,6 +384,7 @@ def validate_mtf_scalp(
     index_turn_fade_bypass: bool = False,
     scalp_mode: bool = False,
     when: Optional[datetime] = None,
+    with_day_fade_bypass: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
     """
     Pre-trade MTF gate for scalping:
@@ -428,6 +429,8 @@ def validate_mtf_scalp(
             def _fade_bad_bypass(req: str, pt: Optional[TimeframeChartRead]) -> tuple[bool, str]:
                 if not pt:
                     return False, ""
+                if with_day_fade_bypass:
+                    return False, ""
                 thresh = _premium_mtf_fade_threshold(
                     settings,
                     timeframe=req,
@@ -456,7 +459,7 @@ def validate_mtf_scalp(
                 meta["passed"] = False
                 meta.update(morning_fade_meta(when))
                 return False, fade_reason, meta
-        if premium_mtf and settings.execution_chart_premium_check_enabled and (
+        if premium_mtf and settings.execution_chart_premium_check_enabled and not with_day_fade_bypass and (
             pad_lane_bypass or first_lift_bypass or open_setup_fade_bypass
         ):
             if open_setup_fade_bypass:
@@ -550,6 +553,8 @@ def validate_mtf_scalp(
     if premium_mtf and settings.execution_chart_premium_check_enabled:
         def _fade_bad(req: str, pt: Optional[TimeframeChartRead]) -> tuple[bool, str]:
             if not pt:
+                return False, ""
+            if with_day_fade_bypass:
                 return False, ""
             thresh = _premium_mtf_fade_threshold(
                 settings,

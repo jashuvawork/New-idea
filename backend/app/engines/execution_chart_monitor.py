@@ -254,6 +254,7 @@ def validate_execution_charts(
     nifty_expiry_flip_bypass: bool = False,
     index_turn_fade_bypass: bool = False,
     index_v_recovery_bypass: bool = False,
+    with_day_fade_bypass: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Final chart gate — 1m index + MTF scalp pre-test + premium."""
     mtf_meta: dict[str, Any] = {}
@@ -314,9 +315,12 @@ def validate_execution_charts(
         open_caution_bypass=open_caution_bypass,
         nifty_expiry_flip_bypass=nifty_expiry_flip_bypass,
         index_turn_fade_bypass=index_turn_fade_bypass,
+        with_day_fade_bypass=with_day_fade_bypass,
     )
     if blocked:
         return False, f"exec_{reason}", mtf_meta
+    if str(reason or "").startswith("with_day_fade_waived"):
+        mtf_meta["withDayFadeWaived"] = reason
 
     # Trough/peak turn bypass applies only when momentum turn matches entry side.
     from app.engines.spot_direction import index_trough_momentum_turn
@@ -342,6 +346,7 @@ def validate_execution_charts(
             nifty_expiry_1m_relief=nifty_expiry_1m_relief,
             index_turn_fade_bypass=index_turn_fade_bypass,
             scalp_mode=scalp_mode,
+            with_day_fade_bypass=with_day_fade_bypass,
         )
         if not passed:
             return False, reason, mtf_meta
@@ -855,6 +860,11 @@ async def monitor_trade_chart_before_execution(
         explosion_event=explosion_event,
         settings=settings,
     )
+    from app.engines.with_day_waivers import with_day_premium_fade_waiver
+
+    with_day_fade_bypass, with_day_fade_meta = with_day_premium_fade_waiver(
+        symbol, side, live_snap, settings=settings,
+    )
     from app.engines.index_lift_turn_guards import index_v_recovery_for_side
 
     index_v_recovery_bypass, index_v_recovery_meta = index_v_recovery_for_side(
@@ -890,8 +900,15 @@ async def monitor_trade_chart_before_execution(
         nifty_expiry_flip_bypass=nifty_expiry_flip_bypass,
         index_turn_fade_bypass=index_turn_fade_bypass,
         index_v_recovery_bypass=index_v_recovery_bypass,
+        with_day_fade_bypass=with_day_fade_bypass,
     )
     passed, reason, mtf_meta = validate_execution_charts(side, index_chart, **vec_kwargs)
+    if with_day_fade_bypass:
+        meta["withDayFadeWaiver"] = with_day_fade_meta
+        if passed and (mtf_meta or {}).get("withDayFadeWaived"):
+            from app.engines.with_day_waivers import note_fade_waiver_used
+
+            note_fade_waiver_used({**with_day_fade_meta, "waived": mtf_meta.get("withDayFadeWaived")})
     _note_chart_live_lift_shadow(
         symbol, side, strike, explosion_event, index_chart, vec_kwargs,
         passed=passed, reason=reason, v_meta=index_v_recovery_meta,

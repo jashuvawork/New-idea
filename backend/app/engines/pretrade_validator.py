@@ -1263,7 +1263,14 @@ def validate_candidate(
 
         peak_chase, peak_reason = post_peak_chase_blocked(explosion_event)
         if peak_chase:
-            return False, peak_reason, meta
+            from app.engines.with_day_waivers import with_day_chase_waiver
+
+            wd_ok, wd_meta = with_day_chase_waiver(
+                sym, candidate.side, snap, reason=peak_reason or "",
+            )
+            if not wd_ok:
+                return False, peak_reason, meta
+            meta["withDayChaseWaiver"] = wd_meta
 
         from app.engines.premium_spike_dump_guard import post_spike_premium_dump_blocked
 
