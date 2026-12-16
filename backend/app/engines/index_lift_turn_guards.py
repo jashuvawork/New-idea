@@ -459,6 +459,38 @@ def _with_day_now() -> datetime:
     return datetime.now(IST)
 
 
+def index_with_day_position(
+    symbol: str,
+    side: Side | str,
+    snap: SymbolSnapshot,
+) -> Optional[dict[str, Any]]:
+    """Where the index sits in today's range, measured in the trade's direction (no clock, no gate).
+
+    CALL: (spot − day low) / (day high − day low); PUT mirror: (day high − spot) / range.
+    1.0 = at the day extreme the trade is betting on. None when high/low/spot are unknown.
+    """
+    side_v = _side_val(side)
+    if side_v not in ("CALL", "PUT"):
+        return None
+    from app.engines.index_tick_helpers import resolve_index_session
+
+    sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
+    sess = resolve_index_session(sym, snap)
+    hi = float(sess.get("hi") or 0)
+    lo = float(sess.get("lo") or 0)
+    spot = float(sess.get("last") or 0)
+    if spot <= 0 or hi <= lo:
+        return None
+    pos = (spot - lo) / (hi - lo) if side_v == "CALL" else (hi - spot) / (hi - lo)
+    return {
+        "positionInDirection": pos,
+        "spot": round(spot, 2),
+        "dayHigh": round(hi, 2),
+        "dayLow": round(lo, 2),
+        "dayRangePct": round((hi - lo) / spot * 100.0, 4),
+    }
+
+
 def index_with_day_entry_blocked(
     symbol: str,
     side: Side | str,
@@ -496,28 +528,19 @@ def index_with_day_entry_blocked(
     if not (start <= minute < end):
         return False, "ok", {}
 
-    from app.engines.index_tick_helpers import resolve_index_session
-
-    sess = resolve_index_session(sym, snap)
-    hi = float(sess.get("hi") or 0)
-    lo = float(sess.get("lo") or 0)
-    spot = float(sess.get("last") or 0)
-    if spot <= 0 or hi <= lo:
+    read = index_with_day_position(sym, side_v, snap)
+    if read is None:
         return False, "ok", {}
+    pos = float(read["positionInDirection"])
     min_pos = float(getattr(settings, "index_with_day_entry_min_position", 0.70) or 0.0)
-    if side_v == "CALL":
-        pos = (spot - lo) / (hi - lo)
-        reason = "index_not_with_day_blocks_call"
-    else:
-        pos = (hi - spot) / (hi - lo)
-        reason = "index_not_with_day_blocks_put"
+    reason = "index_not_with_day_blocks_call" if side_v == "CALL" else "index_not_with_day_blocks_put"
     meta = {
         "mode": "index_with_day_entry_gate",
         "symbol": sym,
         "side": side_v,
-        "spot": round(spot, 2),
-        "dayHigh": round(hi, 2),
-        "dayLow": round(lo, 2),
+        "spot": read["spot"],
+        "dayHigh": read["dayHigh"],
+        "dayLow": read["dayLow"],
         "positionInDirection": round(pos, 3),
         "minPosition": min_pos,
     }
