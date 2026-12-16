@@ -185,6 +185,37 @@ def test_forward_outcomes_capture_horizons_mfe_mae_and_order(tmp_path):
     assert len(tape_rows) == 2
 
 
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_forward_outcome_base_stays_frozen_when_milestones_roll(tmp_path, side):
+    """Dec 16: milestones keep only the last 20, so milestones[0] drifted later in the day and
+    lastMovePct/mfePct/maePct were measured from that moving price instead of the entry."""
+    settings = _settings(tmp_path)
+    start = datetime(2026, 8, 15, 10, 0, tzinfo=IST)
+    snap_kw = (lambda v: {"call": v}) if side == "CALL" else (lambda v: {"put": v})
+    with _patch_settings(settings):
+        record_top_radars({"NIFTY": _snap(alerts=[_alert(side=side)])}, now=start, source="rest_snapshot")
+        record_market_observations({"NIFTY": _snap(**snap_kw(110.0))}, source="ws_entry_scan",
+                                   now=start + timedelta(seconds=60), force=True)
+        real_read = radar_learning.read_archive_entries
+
+        def rolled(date):  # simulate the trim: oldest kept milestone is now a much later, higher price
+            rows = real_read(date)
+            for r in rows:
+                r["milestones"] = [{"seenAt": (start + timedelta(hours=3)).isoformat(), "premium": 200.0}]
+            return rows
+
+        with patch.object(radar_learning, "read_archive_entries", rolled):
+            record_market_observations({"NIFTY": _snap(**snap_kw(150.0))}, source="ws_entry_scan",
+                                       now=start + timedelta(seconds=120), force=True)
+        row = next(r for r in read_archive_entries("2026-08-15") if r["side"] == side)
+
+    o = row["outcome"]
+    assert o["entryPremium"] == 100.0
+    assert o["lastPremium"] == 150.0
+    assert o["lastMovePct"] == 50.0  # (150 - 100) / 100, not (150 - 200) / 200 = -25
+    assert o["mfePct"] == 50.0 and o["maePct"] == 0.0
+
+
 def test_read_premium_tape_falls_back_to_finalized_zip_after_purge(tmp_path):
     """After the 16:00 finalize purges the intraday JSONL, read_premium_tape must read the
     tape from radar-<date>.zip — else the just-closed day's EOD report reads no_tape (Sep 1)."""

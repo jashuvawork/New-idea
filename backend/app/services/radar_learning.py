@@ -597,8 +597,12 @@ def _forward_outcomes(
         first_seen = _parse_ts(row.get("firstSeenAt"))
         if first_seen is None or current < first_seen:
             continue
+        outcome = dict(row.get("outcome") or {})
+        # Measure every update from the price frozen at the first update (outcome.entryPremium).
+        # Milestones are trimmed to the last 20, so milestones[0] moves later in the day; using it
+        # as the base made lastMovePct / mfePct / maePct drift (Dec 16: 53 of 68 rows wrong).
         milestones = list(row.get("milestones") or [])
-        entry_premium = _number(
+        entry_premium = _number(outcome.get("entryPremium")) or _number(
             (milestones[0].get("premium") if milestones else None)
             or (row.get("alert") or {}).get("premium")
         )
@@ -607,7 +611,6 @@ def _forward_outcomes(
             continue
         elapsed = int((current - first_seen).total_seconds())
         move_pct = (premium - entry_premium) / entry_premium * 100.0
-        outcome = dict(row.get("outcome") or {})
         outcome.setdefault("entryAt", first_seen.isoformat())
         outcome.setdefault("entryPremium", round(entry_premium, 4))
         outcome.setdefault("targetPct", target_pct)
