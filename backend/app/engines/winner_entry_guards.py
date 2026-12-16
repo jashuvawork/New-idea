@@ -25,6 +25,7 @@ def premium_fading_blocks_entry(
     open_caution_bypass: bool = False,
     nifty_expiry_flip_bypass: bool = False,
     index_turn_fade_bypass: bool = False,
+    with_day_fade_bypass: bool = False,
 ) -> tuple[bool, str]:
     """
     Block entries when option premium is fading at execution.
@@ -159,14 +160,20 @@ def premium_fading_blocks_entry(
     ):
         if open_caution_bypass and premium_momentum_3s >= -0.08 and premium_momentum_5s >= min_mom - 0.35:
             return False, "open_caution_flat_momentum_ok"
+        if with_day_fade_bypass:
+            return False, "with_day_fade_waived_premium_fading_at_execution"
         return True, "premium_fading_at_execution"
     if premium_direction.upper() == "BEARISH" and premium_momentum_5s < -0.12:
         if open_caution_bypass and premium_momentum_5s >= -0.35:
             return False, "open_caution_chart_fade_ok"
+        if with_day_fade_bypass:
+            return False, "with_day_fade_waived_premium_chart_fading"
         return True, "premium_chart_fading"
     if trade_score >= 90 and premium_momentum_3s < -0.25:
         if open_caution_bypass and premium_momentum_3s >= -0.55:
             return False, "open_caution_high_score_fade_ok"
+        if with_day_fade_bypass:
+            return False, "with_day_fade_waived_premium_fading_high_score"
         return True, "premium_fading_high_score"
     return False, "ok"
 

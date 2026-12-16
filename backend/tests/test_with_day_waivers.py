@@ -1,0 +1,220 @@
+"""With-the-day waivers: chase + premium-fade blocks step aside when the index agrees with the
+trade. Paired CE + PE tests (mirrored by construction)."""
+
+from datetime import datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from app.config import Settings
+from app.engines import index_tick_helpers
+from app.engines import with_day_waivers as wd
+from app.engines.with_day_waivers import (
+    with_day_chase_waiver,
+    with_day_premium_fade_waiver,
+    with_day_waivers_summary,
+)
+from app.engines.winner_entry_guards import premium_fading_blocks_entry
+from app.models.schemas import Side
+
+IST = ZoneInfo("Asia/Kolkata")
+AT_11 = datetime(2026, 12, 16, 11, 0, tzinfo=IST)
+AT_14 = datetime(2026, 12, 16, 14, 0, tzinfo=IST)
+AT_0955 = datetime(2026, 12, 16, 9, 55, tzinfo=IST)
+SNAP = SimpleNamespace(symbol="NIFTY", spot=0.0, spotChart=None)
+CHASE = "explosion_post_peak_chase_session"
+
+
+@pytest.fixture(autouse=True)
+def _reset():
+    wd.reset_with_day_waivers_state()
+    yield
+    wd.reset_with_day_waivers_state()
+
+
+@pytest.fixture
+def session(monkeypatch):
+    holder = {}
+    monkeypatch.setattr(index_tick_helpers, "resolve_index_session", lambda symbol, snap=None: dict(holder))
+
+    def set_session(open_, hi, lo, last):
+        holder.clear()
+        holder.update({"open": open_, "hi": hi, "lo": lo, "last": last})
+
+    return set_session
+
+
+def _s(**kw):
+    return Settings(**kw)
+
+
+# Range 25800–26000, open 25900. CALL early: last 25950 -> pos 0.75, +0.19 % from open.
+CALL_EARLY = (25900.0, 26000.0, 25800.0, 25950.0)
+PUT_EARLY = (25900.0, 26000.0, 25800.0, 25850.0)      # mirror: pos 0.75, +0.19 % (down)
+# Index already far from open in the trade's direction: CALL last 25990 (+0.35 %, pos 0.95).
+CALL_LATE = (25900.0, 26000.0, 25800.0, 25990.0)
+PUT_LATE = (25900.0, 26000.0, 25800.0, 25810.0)
+# Mid-range (with-day gate would block): CALL pos 0.40 / PUT mirror.
+CALL_MID = (25900.0, 26000.0, 25800.0, 25880.0)
+PUT_MID = (25900.0, 26000.0, 25800.0, 25920.0)
+# Strongly with the day (fade waiver bar 0.80): CALL pos 0.90 / PUT mirror.
+CALL_HIGH = (25900.0, 26000.0, 25800.0, 25980.0)
+PUT_LOW = (25900.0, 26000.0, 25800.0, 25820.0)
+
+
+def test_defaults():
+    s = _s()
+    assert s.with_day_chase_waiver_enabled is True
+    assert s.with_day_chase_waiver_min_position == 0.70
+    assert (s.with_day_chase_waiver_min_index_move_pct, s.with_day_chase_waiver_max_index_move_pct) == (0.0, 0.30)
+    assert (s.with_day_chase_waiver_start_hm, s.with_day_chase_waiver_end_hm) == ("10:00", "13:30")
+    assert s.with_day_fade_waiver_enabled is True
+    assert s.with_day_fade_waiver_min_position == 0.80
+    assert (s.with_day_fade_waiver_start_hm, s.with_day_fade_waiver_end_hm) == ("10:00", "15:05")
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_chase_waived_when_with_day_and_early(session, side, sess):
+    session(*sess)
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is True
+    assert meta["positionInDirection"] == pytest.approx(0.75)
+    assert meta["indexMoveFromOpenPct"] == pytest.approx(0.193, abs=1e-3)
+    assert with_day_waivers_summary(_s(), now=AT_11)["chase"]["waivedToday"] == 1
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_LATE), (Side.PUT, PUT_LATE)])
+def test_chase_kept_when_index_already_moved(session, side, sess):
+    session(*sess)
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is False
+    assert meta["indexMoveFromOpenPct"] >= 0.30
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_MID), (Side.PUT, PUT_MID)])
+def test_chase_kept_when_not_with_day(session, side, sess):
+    session(*sess)
+    ok, _ = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is False
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_chase_kept_when_index_against_open(session, side, sess):
+    # Same position but the index is on the wrong side of today's open for this trade.
+    open_, hi, lo, last = sess
+    flipped_open = last + (60.0 if side == Side.CALL else -60.0)
+    session(flipped_open, hi, lo, last)
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is False
+    assert meta["indexMoveFromOpenPct"] < 0
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+@pytest.mark.parametrize("now", [AT_0955, AT_14])
+def test_chase_kept_outside_window(session, side, sess, now):
+    session(*sess)
+    ok, _ = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=now)
+    assert ok is False
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+@pytest.mark.parametrize(
+    "reason",
+    ["chase_blocked", "explosion_session_rip_fall_entry", "exhausted_post_peak_reentry", "chop_live_extended_chase_pad_14%"],
+)
+def test_unlisted_chase_reasons_never_waived(session, side, sess, reason):
+    session(*sess)
+    ok, _ = with_day_chase_waiver("NIFTY", side, SNAP, reason=reason, settings=_s(), now=AT_11)
+    assert ok is False
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "explosion_post_peak_chase",
+        "explosion_session_trough_late_chase_55%",
+        "explosion_extended_chase_local_70%",
+        "elite_explosive_chase_local_42pct",
+        "elite_chase_past_local_base_window",
+        "elite_fvq_chase_above_ceiling",
+    ],
+)
+def test_listed_chase_reasons_waived(session, side, sess, reason):
+    session(*sess)
+    ok, _ = with_day_chase_waiver("NIFTY", side, SNAP, reason=reason, settings=_s(), now=AT_11)
+    assert ok is True
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_chase_waiver_switch_off(session, side, sess):
+    session(*sess)
+    ok, _ = with_day_chase_waiver(
+        "NIFTY", side, SNAP, reason=CHASE, settings=_s(with_day_chase_waiver_enabled=False), now=AT_11,
+    )
+    assert ok is False
+
+
+def test_chase_waiver_fails_closed_without_open(session):
+    session(0.0, 26000.0, 25800.0, 25950.0)
+    ok, _ = with_day_chase_waiver("NIFTY", Side.CALL, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is False
+
+
+def test_chase_waiver_other_symbols_untouched(session):
+    session(*CALL_EARLY)
+    ok, _ = with_day_chase_waiver("BANKNIFTY", Side.CALL, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is False
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_HIGH), (Side.PUT, PUT_LOW)])
+def test_fade_waived_when_strongly_with_day(session, side, sess):
+    session(*sess)
+    ok, meta = with_day_premium_fade_waiver("SENSEX", side, SNAP, settings=_s(), now=AT_14)
+    assert ok is True
+    assert meta["positionInDirection"] == pytest.approx(0.90)
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_fade_kept_below_080(session, side, sess):
+    session(*sess)  # position 0.75
+    ok, _ = with_day_premium_fade_waiver("SENSEX", side, SNAP, settings=_s(), now=AT_14)
+    assert ok is False
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_HIGH), (Side.PUT, PUT_LOW)])
+def test_fade_kept_after_entry_cutoff_and_switch_off(session, side, sess):
+    session(*sess)
+    late = datetime(2026, 12, 16, 15, 6, tzinfo=IST)
+    assert with_day_premium_fade_waiver("NIFTY", side, SNAP, settings=_s(), now=late)[0] is False
+    assert with_day_premium_fade_waiver(
+        "NIFTY", side, SNAP, settings=_s(with_day_fade_waiver_enabled=False), now=AT_14,
+    )[0] is False
+
+
+@pytest.mark.parametrize(
+    "mom3,mom5,direction,score,reason",
+    [
+        (-0.5, -0.4, "BEARISH", 50.0, "premium_fading_at_execution"),
+        (0.05, -0.2, "BEARISH", 50.0, "premium_chart_fading"),
+        (-0.3, 0.1, "NEUTRAL", 95.0, "premium_fading_high_score"),
+    ],
+)
+def test_premium_fading_guard_respects_bypass(mom3, mom5, direction, score, reason):
+    kw = dict(
+        trade_score=score, premium_momentum_3s=mom3, premium_momentum_5s=mom5, premium_direction=direction,
+    )
+    blocked, why = premium_fading_blocks_entry(**kw)
+    assert (blocked, why) == (True, reason)
+    blocked, why = premium_fading_blocks_entry(**kw, with_day_fade_bypass=True)
+    assert blocked is False
+    assert why == f"with_day_fade_waived_{reason}"
+
+
+def test_premium_not_fading_untouched_by_bypass():
+    blocked, why = premium_fading_blocks_entry(
+        trade_score=50.0, premium_momentum_3s=0.4, premium_momentum_5s=0.6,
+        premium_direction="BULLISH", with_day_fade_bypass=True,
+    )
+    assert (blocked, why) == (False, "ok")

@@ -2488,6 +2488,30 @@ class Settings(BaseSettings):
     index_with_day_entry_min_position: float = 0.70
     index_with_day_entry_start_hm: str = "09:45"
     index_with_day_entry_end_hm: str = "15:45"
+    # With-the-day waivers (CE + PE mirrored) — the other half of the gate above: when the index
+    # agrees with the trade, two older blocks step aside (engines/with_day_waivers.py).
+    # Chase: position ≥0.70 AND index moved only 0–0.30 % from today's open in the trade's
+    # direction, 10:00–13:30. 31-session replay (chase check the only blocker): Nov +₹66k PF 2.65,
+    # Dec +₹61k PF 2.92; once the index moved ≥0.30 % the same blocks were right (Dec −₹50k).
+    # Premium fade (exec_premium_fading_* / exec_mtf_premium_*_fading): position ≥0.80, 10:00–15:05.
+    # Order-stage fade rejects replayed one-at-a-time: Nov +₹50k, Nov25–Dec16 +₹45k, Dec +₹39k.
+    with_day_waiver_symbols_csv: str = "NIFTY,SENSEX"
+    with_day_chase_waiver_enabled: bool = True
+    with_day_chase_waiver_min_position: float = 0.70
+    with_day_chase_waiver_min_index_move_pct: float = 0.0
+    with_day_chase_waiver_max_index_move_pct: float = 0.30
+    with_day_chase_waiver_start_hm: str = "10:00"
+    with_day_chase_waiver_end_hm: str = "13:30"
+    with_day_chase_waiver_reasons_csv: str = (
+        "explosion_post_peak_chase,explosion_session_trough_late_chase,"
+        "explosion_extended_chase_local,elite_explosive_chase_local,"
+        "elite_chase_past_local_base_window,elite_call_chase_past_local_base_window,"
+        "elite_put_chase_past_local_base_window,elite_fvq_chase_above_ceiling"
+    )
+    with_day_fade_waiver_enabled: bool = True
+    with_day_fade_waiver_min_position: float = 0.80
+    with_day_fade_waiver_start_hm: str = "10:00"
+    with_day_fade_waiver_end_hm: str = "15:05"
     # Wide trailing exit for post-open EXPLOSIVE trades (CE + PE alike). Profit-taking exits
     # (profit ladder, TP rungs, runner guards, trail-SL, peak-keep, profit locks, edge exits)
     # are held back while the trade is in profit until its peak reaches entry × (1 + arm_pct);

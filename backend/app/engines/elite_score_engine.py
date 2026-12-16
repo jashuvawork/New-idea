@@ -1348,6 +1348,15 @@ def _chase_gate_shadow_bypass(reason: str, evidence: Mapping[str, Any], side: st
     return chase_bypass(reason, f"{sym}:{str(side or '').upper()}")
 
 
+def _with_day_chase_waive(reason: str, evidence: Mapping[str, Any], side: str, snap: Any) -> bool:
+    """Index positioned for the trade and barely off its open: this chase block steps aside."""
+    from app.engines.with_day_waivers import with_day_chase_waiver
+
+    sym = str(evidence.get("symbol") or getattr(snap, "symbol", "") or "").upper()
+    ok, _meta = with_day_chase_waiver(sym, side, snap, reason=reason)
+    return ok
+
+
 def _note_live_chase_block(reason: str, evidence: Mapping[str, Any], side: str) -> None:
     """Arm the chase shadow when a live (non-shadow) chase gate blocks a top-tier pick."""
     try:
@@ -1888,8 +1897,10 @@ def elite_entry_allowed(
             return False, "elite_v_rip_only", assessment
         else:
             local = _number(assessment.get("localBasePct"))
-            assessment = {**assessment, "side": resolved_side}
-            return False, f"elite_explosive_chase_local_{local:.0f}pct", assessment
+            explosive_reason = f"elite_explosive_chase_local_{local:.0f}pct"
+            if not _with_day_chase_waive(explosive_reason, evidence, resolved_side, mirror_snap):
+                assessment = {**assessment, "side": resolved_side}
+                return False, explosive_reason, assessment
 
     milestone_blocked, milestone_reason = elite_milestone_depth_blocked(
         evidence, settings=settings,
@@ -1949,6 +1960,8 @@ def elite_entry_allowed(
     )
     if fvq_blocked and not continuation_waive and not flip_capture_waive and not fresh_chase_waive:
         if _chase_gate_shadow_bypass(fvq_reason, evidence, resolved_side):
+            fvq_blocked = False
+        elif _with_day_chase_waive(fvq_reason, evidence, resolved_side, mirror_snap):
             fvq_blocked = False
     if fvq_blocked and not continuation_waive and not flip_capture_waive and not fresh_chase_waive:
         assessment = {**assessment, "side": resolved_side, "mustTake": must_take}
@@ -2080,7 +2093,10 @@ def elite_entry_allowed(
                 local_reason = "elite_call_chase_past_local_base_window"
             elif resolved_side == "PUT" and max_local < general_cap:
                 local_reason = "elite_put_chase_past_local_base_window"
-        if not _chase_gate_shadow_bypass(local_reason, evidence, resolved_side):
+        if not (
+            _chase_gate_shadow_bypass(local_reason, evidence, resolved_side)
+            or _with_day_chase_waive(local_reason, evidence, resolved_side, mirror_snap)
+        ):
             assessment = {
                 **assessment, "side": resolved_side, "localBaseCapPct": round(max_local, 2),
             }
