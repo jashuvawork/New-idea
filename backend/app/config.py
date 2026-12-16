@@ -4659,9 +4659,13 @@ class Settings(BaseSettings):
     against_trend_shadow_enabled: bool = True
     # Shadow only: while the first-order clock (10:00) blocks entries, from this time the live
     # selector's pick is followed on the premium tape with the normal stop/trail proxy
-    # (telemetry/{date}.shadow_early_window.jsonl). Evidence for/against reopening 09:45.
+    # (telemetry/{date}.shadow_early_window.jsonl). Evidence for/against trading before 10:00;
+    # from 09:15 since Dec 16, tagged with the with-the-day position.
     early_window_shadow_enabled: bool = True
-    early_window_shadow_start_hm: str = "09:45"
+    early_window_shadow_start_hm: str = "09:15"
+    # Follow only pre-clock picks that clear the with-the-day rule (index_with_day_entry_min_position);
+    # the rest are logged as not_with_day rows. Shadow only — never orders.
+    early_window_shadow_with_day_only: bool = True
     # Opening-drive lane — SHADOW ONLY (app/engines/opening_drive_shadow.py). At 09:25, if the
     # index is ≥ 0.25 % from its open, records a simulated ATM/1-ITM buy in that direction
     # (telemetry/{date}.shadow_opening_drive.jsonl, bundled into the daily ZIP). No orders;

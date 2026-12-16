@@ -1,4 +1,4 @@
-"""09:45–10:00 entry window — shadow only (CE + PE paired, live-loop and tape hook isolation)."""
+"""Pre-clock entry window (09:15 → 10:00) — shadow only (CE + PE paired, live-loop and tape hook isolation)."""
 
 from __future__ import annotations
 
@@ -98,10 +98,10 @@ def test_pick_missing_from_tape_is_dropped_as_no_tape(side):
 def test_scan_window_and_throttle():
     sh = EarlyWindowShadow()
     at = lambda h, m, s=0: datetime(2026, 12, 15, h, m, s, tzinfo=IST)  # noqa: E731
-    assert not sh.want_scan(at(9, 44, 59), "10:00")
-    assert sh.want_scan(at(9, 45), "10:00")
-    assert not sh.want_scan(at(9, 45, 5), "10:00")  # throttled
-    assert sh.want_scan(at(9, 45, 11), "10:00")
+    assert not sh.want_scan(at(9, 14, 59), "10:00")
+    assert sh.want_scan(at(9, 15), "10:00")
+    assert not sh.want_scan(at(9, 15, 5), "10:00")  # throttled
+    assert sh.want_scan(at(9, 15, 11), "10:00")
     assert not sh.want_scan(at(10, 0), "10:00")  # clock open: real book trades
     sh.note_pick(at(9, 50), _pick("CALL"))
     assert not sh.want_scan(at(9, 51), "10:00")  # one position at a time
@@ -298,6 +298,144 @@ def test_default_settings_enable_shadow_and_status_flag():
     from app.routers.health import _early_window_shadow_status
 
     assert Settings().early_window_shadow_enabled is True
-    assert Settings().early_window_shadow_start_hm == "09:45"
+    assert Settings().early_window_shadow_start_hm == "09:15"
+    assert Settings().early_window_shadow_with_day_only is True
     s = _early_window_shadow_status()
-    assert s["enabled"] is True and s["shadowOnly"] is True and s["windowStart"] == "09:45"
+    assert s["enabled"] is True and s["shadowOnly"] is True and s["windowStart"] == "09:15"
+    assert s["withDayOnly"] is True and s["withDayMinPosition"] == 0.70
+    assert s["exitModel"] == "wide"  # follows the live wide trailing exit (on by default)
+
+
+# ---------------------------------------------------------------- Dec 16: 09:15 start, with-the-day tag, wide exit
+
+
+def test_legacy_start_still_configurable():
+    sh = EarlyWindowShadow(ew.EarlyWindowParams(start_hm="09:45"))
+    at = lambda h, m: datetime(2026, 12, 15, h, m, tzinfo=IST)  # noqa: E731
+    assert not sh.want_scan(at(9, 44), "10:00") and sh.want_scan(at(9, 45), "10:00")
+
+
+def test_params_follow_live_wide_trail_and_with_day_settings():
+    from app.config import Settings
+
+    p = ew.params_from_settings(Settings())
+    assert (p.start_hm, p.trail_mode, p.wide_arm_pct, p.wide_giveback_pct, p.with_day_only) == (
+        "09:15", "wide", 30.0, 25.0, True)
+    p2 = ew.params_from_settings(Settings(wide_trail_exit_enabled=False, early_window_shadow_with_day_only=False))
+    assert p2.trail_mode == "legacy" and p2.with_day_only is False
+
+
+WIDE = ew.EarlyWindowParams(trail_mode="wide")
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_wide_exit_holds_through_legacy_trail_and_exits_25pct_off_peak(side):
+    # +25% (150) would arm the legacy trail; the wide trail waits for +30%, then exits 25% off the peak
+    sh = EarlyWindowShadow(WIDE)
+    sh.note_pick(PICK_AT, _pick(side))
+    rows = _run(sh, side, [(5, 120.0), (60, 150.0), (120, 125.0), (180, 200.0), (240, 155.0), (300, 149.0)])
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["exit"]["reason"] == "trail" and r["exitModel"] == "wide"
+    assert r["exit"]["premium"] == 149.0  # first print at/below 200 * 0.75 = 150
+    assert r["window"] == "09:45-clock"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_wide_exit_keeps_planned_stop_before_arming(side):
+    sh = EarlyWindowShadow(WIDE)
+    sh.note_pick(PICK_AT, _pick(side))
+    rows = _run(sh, side, [(5, 120.0), (60, 140.0), (120, 98.0)])  # stop = 21.6 pts → 98.4
+    assert rows[0]["exit"]["reason"] == "planned_stop"
+
+
+def _scan_with_day(side, position, *, settings=None, now=PICK_AT):
+    read = None if position is None else {
+        "positionInDirection": position, "spot": 25800.0, "dayHigh": 25900.0, "dayLow": 25700.0,
+        "dayRangePct": 0.775,
+    }
+    with patch("app.engines.index_lift_turn_guards.index_with_day_position", return_value=read):
+        return _scan(settings or _settings(), side, now=now)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_scan_follows_with_the_day_pick_and_tags_it(side):
+    ew.reset_for_tests()
+    early = datetime(2026, 12, 15, 9, 20, tzinfo=IST)
+    rows, _ = _scan_with_day(side, 0.9, settings=_settings(early_window_shadow_start_hm="09:15"), now=early)
+    assert rows == []
+    pend = ew._instance()._pending
+    assert pend["side"] == side
+    assert pend["withDay"]["passes"] is True and pend["withDay"]["positionInDirection"] == 0.9
+    assert pend["withDay"]["dayRangePct"] == 0.775
+    ew.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_scan_logs_not_with_day_pick_throttled_and_never_holds(side):
+    ew.reset_for_tests()
+    rows, _ = _scan_with_day(side, 0.4)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["status"] == "not_with_day" and r["side"] == side and r["lots"] == 0
+    assert r["withDay"]["passes"] is False and r["withDay"]["positionInDirection"] == 0.4
+    assert not ew._instance().busy
+    rows2, _ = _scan_with_day(side, 0.4, now=PICK_AT + timedelta(seconds=30))
+    assert rows2 == []  # same contract within 5 minutes: not logged again
+    rows3, _ = _scan_with_day(side, 0.4, now=PICK_AT + timedelta(seconds=301))
+    assert len(rows3) == 1
+    ew.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_scan_follows_any_pick_when_with_day_only_off(side):
+    ew.reset_for_tests()
+    rows, _ = _scan_with_day(side, 0.4, settings=_settings(early_window_shadow_with_day_only=False))
+    assert rows == [] and ew._instance()._pending["withDay"]["passes"] is False
+    ew.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_scan_unknown_position_fails_open_like_live_gate(side):
+    ew.reset_for_tests()
+    rows, _ = _scan_with_day(side, None)
+    assert rows == []
+    tag = ew._instance()._pending["withDay"]
+    assert tag["passes"] is True and tag["known"] is False
+    ew.reset_for_tests()
+
+
+def test_summary_splits_open_window_and_counts_not_with_day():
+    rows = [
+        {"event": "EARLY_WINDOW_SHADOW", "status": "closed", "side": "CALL", "pnlInr": 3000.0, "window": "09:15-09:45"},
+        {"event": "EARLY_WINDOW_SHADOW", "status": "closed", "side": "PUT", "pnlInr": -1000.0, "window": "09:45-clock"},
+        {"event": "EARLY_WINDOW_SHADOW", "status": "not_with_day", "side": "PUT", "pnlInr": 0.0, "window": "09:15-09:45"},
+    ]
+    s = summarize(rows)
+    assert s["notWithDay"] == 1 and s["traded"] == 2
+    assert s["byWindow"]["09:15-09:45"] == {"traded": 1, "wins": 1, "pnlInr": 3000.0}
+    assert s["byWindow"]["09:45-clock"] == {"traded": 1, "wins": 0, "pnlInr": -1000.0}
+
+
+@pytest.mark.parametrize(
+    "side,last,expected",
+    [("CALL", 25980.0, 0.9), ("PUT", 25820.0, 0.9), ("CALL", 25870.0, 0.35), ("PUT", 25930.0, 0.35)],
+)
+def test_index_with_day_position_ce_pe_mirror(monkeypatch, side, last, expected):
+    from app.engines import index_tick_helpers
+    from app.engines.index_lift_turn_guards import index_with_day_position
+
+    monkeypatch.setattr(index_tick_helpers, "resolve_index_session",
+                        lambda symbol, snap=None: {"hi": 26000.0, "lo": 25800.0, "last": last})
+    r = index_with_day_position("NIFTY", side, SimpleNamespace(symbol="NIFTY"))
+    assert r["positionInDirection"] == pytest.approx(expected)
+    assert r["dayRangePct"] == pytest.approx(200 / last * 100, abs=1e-3)
+
+
+def test_index_with_day_position_unknown_session_is_none(monkeypatch):
+    from app.engines import index_tick_helpers
+    from app.engines.index_lift_turn_guards import index_with_day_position
+
+    monkeypatch.setattr(index_tick_helpers, "resolve_index_session",
+                        lambda symbol, snap=None: {"hi": 0.0, "lo": 0.0, "last": 0.0})
+    assert index_with_day_position("NIFTY", "CALL", SimpleNamespace(symbol="NIFTY")) is None
