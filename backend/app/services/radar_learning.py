@@ -181,6 +181,12 @@ def shadow_with_day_gate_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_with_day_gate.jsonl"
 
 
+def shadow_base_depth_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_base_depth.jsonl"
+
+
 def depth_tape_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -207,6 +213,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_index_turn_lift_path(date),
         shadow_chase_path(date),
         shadow_with_day_gate_path(date),
+        shadow_base_depth_path(date),
         depth_tape_path(date),
     ]
 
@@ -833,6 +840,30 @@ def record_with_day_gate_shadow(
     _append_shadow_rows(shadow_with_day_gate_path(date), events, current)
 
 
+def record_base_depth_shadow(
+    date: str,
+    events: list[dict[str, Any]],
+    current: datetime | None = None,
+) -> None:
+    """Append BASE_DEPTH_SHADOW rows (base picks with order-book readings, and their follow-ups)."""
+    _append_shadow_rows(shadow_base_depth_path(date), events, current)
+
+
+def _observe_base_depth_shadow(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+    snapshots: Mapping[str, Any] | None = None,
+) -> None:
+    """Log top-tier base picks with depth readings and follow them on the tape. Never orders."""
+    try:
+        from app.engines.base_depth_shadow import observe_tape_batch
+
+        record_base_depth_shadow(date, observe_tape_batch(current, contracts, snapshots), current)
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("base-depth shadow skipped: %s", exc)
+
+
 def _observe_index_turn_lift_and_chase_shadows(
     current: datetime,
     date: str,
@@ -989,6 +1020,7 @@ def record_market_observations(
     _observe_open_setup_v2_shadow(current, date, contracts)
     _observe_strong_index_shadow(current, date, contracts)
     _observe_index_turn_lift_and_chase_shadows(current, date, contracts)
+    _observe_base_depth_shadow(current, date, contracts, snapshots)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
             from app.services.depth_recorder import note_contracts
@@ -1120,6 +1152,13 @@ def read_index_turn_lift_shadow(date: str) -> list[dict[str, Any]]:
 def read_chase_shadow(date: str) -> list[dict[str, Any]]:
     """Shadow chase-gate rows for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(shadow_chase_path(date), date, "shadow_chase.jsonl")
+
+
+def read_base_depth_shadow(date: str) -> list[dict[str, Any]]:
+    """Base-depth shadow rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(
+        shadow_base_depth_path(date), date, "shadow_base_depth.jsonl",
+    )
 
 
 def read_with_day_gate_shadow(date: str) -> list[dict[str, Any]]:
@@ -2304,6 +2343,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     strong_index_file = shadow_strong_index_path(date)
     if strong_index_file.exists():
         artifacts["shadow_strong_index.jsonl"] = _read_bytes_locked(strong_index_file)
+    base_depth_file = shadow_base_depth_path(date)
+    if base_depth_file.exists():
+        artifacts["shadow_base_depth.jsonl"] = _read_bytes_locked(base_depth_file)
     depth_file = depth_tape_path(date)
     if depth_file.exists():
         artifacts["depth_tape.jsonl"] = _read_bytes_locked(depth_file)

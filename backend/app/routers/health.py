@@ -97,6 +97,15 @@ def _index_turn_lift_shadow_status(settings) -> dict:
     }
 
 
+def _base_depth_shadow_status(settings) -> dict:
+    try:
+        from app.engines.base_depth_shadow import status_summary
+
+        return status_summary(settings)
+    except Exception as exc:  # status page must never fail on a shadow lane
+        return {"enabled": False, "error": str(exc)[:120]}
+
+
 def _chase_shadow_status() -> dict:
     try:
         from app.engines.chase_shadow import status_summary
@@ -291,6 +300,7 @@ async def deployment_status():
             "indexTurnLiftShadow": _index_turn_lift_shadow_status(settings),
             "chaseShadow": _chase_shadow_status(),
             "withDayGateShadow": _with_day_gate_shadow_status(settings),
+            "baseDepthShadow": _base_depth_shadow_status(settings),
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
             "livePaperParity": parity,

@@ -129,6 +129,12 @@ async def sample_once(client: Any, settings: Any, *, now: Optional[datetime] = N
     if not row:
         return 0
     _append_jsonl(depth_tape_path(current.strftime("%Y-%m-%d")), row)
+    try:
+        from app.engines.base_depth_shadow import observe_depth_row
+
+        observe_depth_row(current, row)
+    except Exception as exc:  # research only
+        logger.debug("base-depth shadow depth hook skipped: %s", exc)
     return len(row["contracts"])
 
 

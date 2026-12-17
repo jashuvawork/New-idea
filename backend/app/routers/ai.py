@@ -593,6 +593,22 @@ async def with_day_gate_shadow(date: str):
     }
 
 
+@router.get("/base-depth-shadow/{date}")
+async def base_depth_shadow(date: str):
+    """Shadow-only: top-tier picks at their base with order-book readings, followed for an hour."""
+    from app.engines.base_depth_shadow import status_summary, summarize
+    from app.services.radar_learning import read_base_depth_shadow
+
+    try:
+        events = await asyncio.to_thread(read_base_depth_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "date": date, "shadowOnly": True, "params": status_summary(),
+        "summary": summarize(events), "events": events,
+    }
+
+
 @router.get("/chase-shadow/{date}")
 async def chase_shadow(date: str):
     """Shadow-only: top picks blocked only by a chase gate, re-checked and followed on the tape."""
