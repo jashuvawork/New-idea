@@ -16,6 +16,10 @@ blocks that were *wrong* in that context step aside. Mirrored CE/PE by construct
    exit, moments where a chase check was the ONLY real blocker): Nov n=39 +₹66k PF 2.65,
    Dec n=32 +₹61k PF 2.92 (CE and PE both positive). The same chase blocks once the index
    had already moved ≥ 0.30 % lost −₹50k in December — those stay blocked.
+   Which chase checks (Dec 17, owner's call): elite-lane checks (``with_day_chase_waiver_reasons_csv``)
+   on every day type; explosion-lane checks (``with_day_chase_waiver_explosion_reasons_csv``) only
+   when the session day type is GOOD or ELITE (trend / good day). WORST, CHOP, NORMAL or an unknown
+   day type → explosion chase checks stay on. Side-neutral: CE and PE read the same day type.
 
 2. Premium-fade waiver (execution chart: ``exec_premium_fading_*`` / ``exec_mtf_premium_*_fading``)
    Waive when with-day position ≥ ``with_day_fade_waiver_min_position`` (0.80), 10:00–15:05.
@@ -47,7 +51,7 @@ from app.config import get_settings
 
 IST = ZoneInfo("Asia/Kolkata")
 
-_counts: dict[str, int] = {"chase": 0, "fade": 0}
+_counts: dict[str, int] = {"chase": 0, "fade": 0, "chaseDayTypeHeld": 0}
 _counts_day: Optional[str] = None
 _last: dict[str, dict[str, Any]] = {}
 
@@ -80,8 +84,8 @@ def _roll(now: datetime) -> None:
     day = now.date().isoformat()
     if _counts_day != day:
         _counts_day = day
-        _counts["chase"] = 0
-        _counts["fade"] = 0
+        for key in list(_counts):
+            _counts[key] = 0
         _last.clear()
 
 
@@ -153,8 +157,12 @@ def with_day_chase_waiver(
     settings = settings or get_settings()
     if not bool(getattr(settings, "with_day_chase_waiver_enabled", True)):
         return False, {}
+    explosion_lane = False
     if not _reason_ok(reason, getattr(settings, "with_day_chase_waiver_reasons_csv", "")):
-        return False, {}
+        # Explosion-lane chase checks: same waiver, but only on trend / good days (below).
+        if not _reason_ok(reason, getattr(settings, "with_day_chase_waiver_explosion_reasons_csv", "")):
+            return False, {}
+        explosion_lane = True
     sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
     if not _symbol_ok(sym, settings):
         return False, {}
@@ -187,9 +195,49 @@ def with_day_chase_waiver(
             return False, meta
         if mom + 1e-9 < min_mom:
             return False, meta
+    if explosion_lane:
+        allowed = _explosion_day_types(settings)
+        day_type = session_day_type(sym, snap, settings=settings)
+        meta.update({"lane": "explosion", "dayType": day_type or None,
+                     "explosionDayTypes": sorted(allowed)})
+        if not day_type or day_type not in allowed:
+            # WORST / CHOP / NORMAL (or unknown) day: explosion chase checks stay on.
+            meta["dayTypeHeld"] = True
+            if record:
+                _note("chaseDayTypeHeld", meta, current)
+            return False, meta
+    else:
+        meta["lane"] = "elite"
     if record:
         _note("chase", meta, current)
     return True, meta
+
+
+def _explosion_day_types(settings: Any) -> set[str]:
+    """Day types on which explosion-lane chase checks may be waived (GOOD, ELITE by default)."""
+    return {s.upper() for s in _csv(getattr(settings, "with_day_chase_waiver_explosion_day_types_csv", "GOOD,ELITE"))}
+
+
+def session_day_type(symbol: str, snap: Any, *, settings: Any = None) -> str:
+    """Session day type (WORST | CHOP | NORMAL | GOOD | ELITE) as the entry day policy reads it.
+
+    Same classifier the trade journal stamps as ``entryDayPolicy.dayType``, read with the live
+    auto-trader state (adds the predicted-worst-expiry check, so it can only be stricter) and this
+    index's snapshot. '' when it cannot be read — callers treat that as "not a good day".
+    """
+    try:
+        from app.engines.auto_trader import get_state
+        from app.engines.entry_day_adaptive import resolve_entry_day_policy
+
+        sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
+        policy = resolve_entry_day_policy(
+            snapshots={sym: snap} if snap is not None and sym else {},
+            state=get_state(),
+            settings=settings or get_settings(),
+        )
+        return str(getattr(policy, "day_type", "") or "").upper()
+    except Exception:
+        return ""
 
 
 def _momentum_seconds(settings: Any) -> float:
@@ -265,9 +313,13 @@ def with_day_waivers_summary(settings: Any = None, *, now: Optional[datetime] = 
             "window": f"{getattr(settings, 'with_day_chase_waiver_start_hm', '10:00')}–"
                       f"{getattr(settings, 'with_day_chase_waiver_end_hm', '13:30')} IST",
             "reasons": _csv(getattr(settings, "with_day_chase_waiver_reasons_csv", "")),
+            "explosionReasons": _csv(getattr(settings, "with_day_chase_waiver_explosion_reasons_csv", "")),
+            "explosionDayTypes": sorted(_explosion_day_types(settings)),
             "momentum": _momentum_summary(settings),
             "waivedToday": _counts.get("chase", 0),
             "last": _last.get("chase"),
+            "explosionHeldByDayTypeToday": _counts.get("chaseDayTypeHeld", 0),
+            "lastExplosionHeldByDayType": _last.get("chaseDayTypeHeld"),
         },
         "premiumFade": {
             "enabled": bool(getattr(settings, "with_day_fade_waiver_enabled", True)),
@@ -304,6 +356,6 @@ def _momentum_summary(settings: Any) -> dict[str, Any]:
 def reset_with_day_waivers_state() -> None:
     global _counts_day
     _counts_day = None
-    _counts["chase"] = 0
-    _counts["fade"] = 0
+    for key in list(_counts):
+        _counts[key] = 0
     _last.clear()
