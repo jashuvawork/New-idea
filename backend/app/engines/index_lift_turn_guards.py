@@ -508,6 +508,42 @@ def index_with_day_entry_blocked(
     settings = settings or get_settings()
     if not bool(getattr(settings, "index_with_day_entry_gate_enabled", False)):
         return False, "ok", {}
+    return _with_day_evaluate(symbol, side, snap, settings=settings, now=now)
+
+
+def index_with_day_entry_shadow(
+    symbol: str,
+    side: Side | str,
+    snap: SymbolSnapshot,
+    *,
+    settings: Any = None,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Shadow of the with-the-day gate: same check, never blocks.
+
+    Only runs while the live gate is OFF and ``index_with_day_entry_shadow_enabled`` is on.
+    Returns ``{}`` when it does not apply (window, symbol, unknown range), else the gate meta
+    plus ``wouldBlock`` and ``reason``. CE and PE mirrored, exactly as the live gate.
+    """
+    settings = settings or get_settings()
+    if bool(getattr(settings, "index_with_day_entry_gate_enabled", False)):
+        return {}
+    if not bool(getattr(settings, "index_with_day_entry_shadow_enabled", True)):
+        return {}
+    blocked, reason, meta = _with_day_evaluate(symbol, side, snap, settings=settings, now=now)
+    if not meta:
+        return {}
+    return {**meta, "shadowOnly": True, "wouldBlock": bool(blocked), "reason": reason if blocked else "ok"}
+
+
+def _with_day_evaluate(
+    symbol: str,
+    side: Side | str,
+    snap: SymbolSnapshot,
+    *,
+    settings: Any,
+    now: Optional[datetime] = None,
+) -> tuple[bool, str, dict[str, Any]]:
     side_v = _side_val(side)
     if side_v not in ("CALL", "PUT"):
         return False, "ok", {}
@@ -553,6 +589,10 @@ def index_with_day_entry_gate_summary(settings: Any = None) -> dict[str, Any]:
     settings = settings or get_settings()
     return {
         "enabled": bool(getattr(settings, "index_with_day_entry_gate_enabled", False)),
+        "shadowEnabled": bool(
+            not getattr(settings, "index_with_day_entry_gate_enabled", False)
+            and getattr(settings, "index_with_day_entry_shadow_enabled", True)
+        ),
         "minPosition": float(getattr(settings, "index_with_day_entry_min_position", 0.70) or 0.0),
         "window": (
             f"{getattr(settings, 'index_with_day_entry_start_hm', '09:45')}–"

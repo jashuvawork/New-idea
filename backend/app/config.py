@@ -2484,9 +2484,14 @@ class Settings(BaseSettings):
     # −₹17.2k → +₹199k; better for CE and PE, NIFTY and SENSEX, Nov and Dec, AM and PM.
     # Real trades since 09:45: blocks 9 losers (−₹67.5k) / 1 winner (+₹19.0k). Runs before the
     # option-rip and V-recovery waivers. 09:45 start — the 09:15–09:45 open book is untouched.
-    # OFF since Dec 17 (owner's call): on Dec 16 it blocked the PE pullback entries 10:40–12:04
-    # that the old rules let through. The with-day waivers below stay on.
+    # LIVE OFF since Dec 17 (owner's call): on Dec 16 it blocked the PE pullback entries
+    # 10:40–12:04 that the old rules let through. Runs as a shadow log instead (below).
+    # The with-day waivers stay on.
     index_with_day_entry_gate_enabled: bool = False
+    # Shadow while the gate is off: same check, never blocks. Would-block picks go to
+    # telemetry/{date}.shadow_with_day_gate.jsonl (/api/ai/with-day-gate-shadow/{date}) and
+    # real trades carry entryContext.pretrade.withDayShadow.
+    index_with_day_entry_shadow_enabled: bool = True
     index_with_day_entry_min_position: float = 0.70
     index_with_day_entry_start_hm: str = "09:45"
     index_with_day_entry_end_hm: str = "15:45"

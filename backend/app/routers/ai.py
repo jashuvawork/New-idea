@@ -577,6 +577,22 @@ async def index_turn_lift_shadow(date: str):
     return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
 
 
+@router.get("/with-day-gate-shadow/{date}")
+async def with_day_gate_shadow(date: str):
+    """Shadow-only: picks the switched-off with-the-day gate would have blocked (never blocks)."""
+    from app.engines.with_day_gate_shadow import status_summary, summarize
+    from app.services.radar_learning import read_with_day_gate_shadow
+
+    try:
+        events = await asyncio.to_thread(read_with_day_gate_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "date": date, "shadowOnly": True, "params": status_summary(),
+        "summary": summarize(events), "events": events,
+    }
+
+
 @router.get("/chase-shadow/{date}")
 async def chase_shadow(date: str):
     """Shadow-only: top picks blocked only by a chase gate, re-checked and followed on the tape."""
