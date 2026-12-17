@@ -24,7 +24,13 @@ blocks that were *wrong* in that context step aside. Mirrored CE/PE by construct
    Fade rejects with the index NOT with the day lost −₹63k in December — those stay blocked.
    ``premium_post_spike_dump`` and the premium HTF-oppose check are not waived.
 
-Both fail closed: unknown open/high/low/spot → no waiver.
+   Momentum check (Dec 17, owner's call — tightens, never loosens): the index must also not
+   be moving against the trade over the last 5 minutes (CALL: index now ≥ 5 min ago; PUT
+   mirror: ≤). Same 31 sessions, one trade at a time per index: 19 trades +₹38.6k (Dec −₹1.4k)
+   → 12 trades +₹47.3k (Dec +₹3.4k); removes 6 losers (−₹10.7k) and 2 winners (+₹6.3k).
+   Read from a 1-second index buffer (``index_tick_helpers.index_net_move_pct``).
+
+Both fail closed: unknown open/high/low/spot, or unknown 5-minute index move → no waiver.
 """
 
 from __future__ import annotations
@@ -161,9 +167,41 @@ def with_day_chase_waiver(
             "minPosition": min_pos, "indexMoveBand": [lo_mv, hi_mv]}
     if pos + 1e-9 < min_pos or not (lo_mv - 1e-9 <= move < hi_mv):
         return False, meta
+    if bool(getattr(settings, "with_day_chase_waiver_momentum_enabled", True)):
+        secs = _momentum_seconds(settings)
+        min_mom = float(getattr(settings, "with_day_chase_waiver_min_index_momentum_pct", 0.0) or 0.0)
+        mom = index_momentum_in_direction(sym, read["side"], secs)
+        meta.update({"momentumSeconds": secs, "minIndexMomentumPct": min_mom,
+                     "indexMomentumPct": None if mom is None else round(mom, 4)})
+        if mom is None:
+            meta["momentumUnknown"] = True
+            return False, meta
+        if mom + 1e-9 < min_mom:
+            return False, meta
     if record:
         _note("chase", meta, current)
     return True, meta
+
+
+def _momentum_seconds(settings: Any) -> float:
+    return float(getattr(settings, "with_day_chase_waiver_momentum_seconds", 300.0) or 300.0)
+
+
+def index_momentum_in_direction(symbol: str, side: Any, seconds: float) -> Optional[float]:
+    """Index % move over ``seconds`` signed for the trade (CALL: up is +, PUT: down is +).
+
+    None when the live index tape cannot say (restart < ``seconds`` ago, feed gap/stale).
+    """
+    side_v = _side_val(side)
+    if side_v not in ("CALL", "PUT"):
+        return None
+    from app.engines import index_tick_helpers
+
+    read = index_tick_helpers.index_net_move_pct(symbol, seconds)
+    if not read:
+        return None
+    net = float(read.get("netPct") or 0.0)
+    return net if side_v == "CALL" else -net
 
 
 def with_day_premium_fade_waiver(
@@ -216,6 +254,7 @@ def with_day_waivers_summary(settings: Any = None, *, now: Optional[datetime] = 
             "window": f"{getattr(settings, 'with_day_chase_waiver_start_hm', '10:00')}–"
                       f"{getattr(settings, 'with_day_chase_waiver_end_hm', '13:30')} IST",
             "reasons": _csv(getattr(settings, "with_day_chase_waiver_reasons_csv", "")),
+            "momentum": _momentum_summary(settings),
             "waivedToday": _counts.get("chase", 0),
             "last": _last.get("chase"),
         },
@@ -229,6 +268,25 @@ def with_day_waivers_summary(settings: Any = None, *, now: Optional[datetime] = 
         },
         "symbols": _csv(getattr(settings, "with_day_waiver_symbols_csv", "NIFTY,SENSEX")),
     }
+
+
+def _momentum_summary(settings: Any) -> dict[str, Any]:
+    secs = _momentum_seconds(settings)
+    out: dict[str, Any] = {
+        "enabled": bool(getattr(settings, "with_day_chase_waiver_momentum_enabled", True)),
+        "seconds": secs,
+        "minIndexMomentumPct": float(getattr(settings, "with_day_chase_waiver_min_index_momentum_pct", 0.0) or 0.0),
+    }
+    try:
+        from app.engines import index_tick_helpers
+
+        # Raw index move (+ = up). None = not enough live ticks yet (e.g. < 5 min after a restart).
+        out["indexMoveNow"] = index_tick_helpers.index_net_move_status(
+            secs, tuple(_csv(getattr(settings, "with_day_waiver_symbols_csv", "NIFTY,SENSEX"))),
+        )
+    except Exception:
+        out["indexMoveNow"] = None
+    return out
 
 
 def reset_with_day_waivers_state() -> None:

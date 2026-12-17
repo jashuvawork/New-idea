@@ -38,6 +38,11 @@ _spike_history: dict[str, deque[tuple[float, float]]] = defaultdict(deque)
 # Per-symbol rolling raw LTP history: (monotonic_ts, ltp) — every index tick, so a slow
 # sustained drift (below the sharp 3s spike bar) is still measurable over 30-60s.
 _ltp_history: dict[str, deque[tuple[float, float]]] = defaultdict(deque)
+# Per-symbol index LTP sampled once per second over the last ~7 minutes: the with-day chase
+# waiver's "index not moving against the trade over 5 minutes" read. Kept apart from
+# _ltp_history (trimmed at index_drift_history_seconds = 120 s) so drift reads are untouched.
+_ltp_1s: dict[str, deque[tuple[float, float]]] = defaultdict(deque)
+_LTP_1S_KEEP_SECONDS = 420.0
 # Per-symbol intraday session extremes from the live index tape (no REST lag). Reset daily.
 # {symbol: {"date": date, "open": float, "hi": float, "lo": float, "last": float}}
 _session_extremes: dict[str, dict[str, Any]] = {}
@@ -501,6 +506,65 @@ def _snap_session_extremes(snap: Any) -> tuple[float, float]:
     return 0.0, 0.0
 
 
+def record_index_ltp_1s(symbol: str, ltp: float, *, now_mono: Optional[float] = None) -> None:
+    """Keep one index price per second (the latest tick in that second), ~7 minutes deep."""
+    try:
+        price = float(ltp)
+    except (TypeError, ValueError):
+        return
+    if price <= 0:
+        return
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    buf = _ltp_1s[str(symbol or "").upper()]
+    if buf and now - buf[-1][0] < 1.0:
+        buf[-1] = (buf[-1][0], price)
+        return
+    buf.append((now, price))
+    cutoff = now - _LTP_1S_KEEP_SECONDS
+    while buf and buf[0][0] < cutoff:
+        buf.popleft()
+
+
+def index_net_move_pct(
+    symbol: str,
+    seconds: float,
+    *,
+    now_mono: Optional[float] = None,
+    max_age_seconds: float = 30.0,
+    max_gap_seconds: float = 60.0,
+) -> Optional[dict[str, float]]:
+    """Index % move over the last ``seconds`` (positive = index up), or None when unknown.
+
+    Unknown means: no fresh tick in ``max_age_seconds`` (feed down), or no sample from at
+    least ``seconds`` ago (restart / feed gap), so callers can fail closed.
+    """
+    buf = _ltp_1s.get(str(symbol or "").upper())
+    if not buf or len(buf) < 2:
+        return None
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    last_ts, last = buf[-1]
+    if now - last_ts > float(max_age_seconds):
+        return None
+    cutoff = now - float(seconds)
+    start: Optional[tuple[float, float]] = None
+    for ts, price in reversed(buf):
+        if ts <= cutoff:
+            start = (ts, price)
+            break
+    if start is None or cutoff - start[0] > float(max_gap_seconds) or start[1] <= 0:
+        return None
+    return {
+        "netPct": round((last - start[1]) / start[1] * 100.0, 4),
+        "fromSecondsAgo": round(now - start[0], 1),
+        "ageSeconds": round(now - last_ts, 1),
+    }
+
+
+def index_net_move_status(seconds: float, symbols: tuple[str, ...] = ("NIFTY", "SENSEX")) -> dict[str, Any]:
+    """Status-page read: each index's move over ``seconds`` (None = not enough live ticks yet)."""
+    return {sym: index_net_move_pct(sym, seconds) for sym in symbols}
+
+
 def recent_index_drift(
     symbol: str,
     side: Any,
@@ -626,6 +690,7 @@ def reset_index_tick_helpers_for_tests() -> None:
     _last_spike.clear()
     _spike_history.clear()
     _ltp_history.clear()
+    _ltp_1s.clear()
     _session_extremes.clear()
     _pending_wake_symbols.clear()
     _restored_symbols.clear()
@@ -659,6 +724,7 @@ def _on_index_tick(instrument_key: str, ltp: float) -> None:
     symbol = _INDEX_SYMBOL_BY_KEY.get(_norm_key(instrument_key))
     if not symbol:
         return
+    record_index_ltp_1s(symbol, ltp)
     settings = get_settings()
     if not bool(getattr(settings, "index_tick_helpers_enabled", True)):
         return

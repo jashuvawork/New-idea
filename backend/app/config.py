@@ -2515,6 +2515,19 @@ class Settings(BaseSettings):
         "elite_chase_past_local_base_window,elite_call_chase_past_local_base_window,"
         "elite_put_chase_past_local_base_window,elite_fvq_chase_above_ceiling"
     )
+    # Chase waiver momentum check (Dec 17, owner's call — tightens the waiver, never loosens it):
+    # the index must also NOT be moving against the trade over the last 5 minutes (CALL: index
+    # now ≥ index 5 min ago; PUT mirror: index now ≤ 5 min ago). 31-session replay, chase the
+    # only blocker, one trade at a time per index:
+    #   waiver as before (position ≥0.70)   19 trades, 7 wins, +₹38.6k, Dec −₹1.4k (10 trades)
+    #   + momentum ≥0 over 5 min            12 trades, 6 wins, +₹47.3k, Dec +₹3.4k (7 trades)
+    # It drops 6 losers (−₹10.7k) and 2 winners (+₹6.3k) — a thin signal: most dropped picks had
+    # the index only 0.00–0.05 % against. Dropping the 0.70 instead (+₹91k) was rejected: its
+    # gain is all November and December is flat. Read from a 1-second index tick buffer; unknown
+    # (< 5 min of ticks after a restart, stale feed) → no waiver.
+    with_day_chase_waiver_momentum_enabled: bool = True
+    with_day_chase_waiver_momentum_seconds: float = 300.0
+    with_day_chase_waiver_min_index_momentum_pct: float = 0.0
     with_day_fade_waiver_enabled: bool = True
     with_day_fade_waiver_min_position: float = 0.80
     with_day_fade_waiver_start_hm: str = "10:00"
