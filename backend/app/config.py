@@ -2519,6 +2519,18 @@ class Settings(BaseSettings):
     with_day_fade_waiver_min_position: float = 0.80
     with_day_fade_waiver_start_hm: str = "10:00"
     with_day_fade_waiver_end_hm: str = "15:05"
+    # Sides the premium-fade waiver applies to. CALL only since Dec 17 (owner's call) — a
+    # deliberate CE/PE asymmetry. Same 31-session replay split by side (order-stage fade rejects
+    # at position ≥0.80, one trade at a time per index):
+    #   CALL  Nov02–24 +₹84.8k | Nov25–30 +₹7.6k | Dec +₹33.6k  (21 trades)
+    #   PUT   Nov02–24 −₹10.3k | Nov25–30 −₹3.1k | Dec −₹6.9k   (27 trades, 6 winners)
+    # No momentum filter rescued PUT (5m/15m index move, fresh low, premium mom5, time of day).
+    # Live Dec 14–16 rejects run through this waiver: every waived pick was a PUT (−₹0.7k net).
+    # Market reason: a PUT bought near the day's low with its premium already fading is paying
+    # for a move that has largely happened; the premium bleeds (IV comes off the low, theta on
+    # expiry week) faster than the index extends, so the fade check is right on PUTs.
+    # The PUT path stays mirrored in code: "CALL,PUT" re-enables it. Empty = off for both.
+    with_day_fade_waiver_sides_csv: str = "CALL"
     # Wide trailing exit for post-open EXPLOSIVE trades (CE + PE alike). Profit-taking exits
     # (profit ladder, TP rungs, runner guards, trail-SL, peak-keep, profit locks, edge exits)
     # are held back while the trade is in profit until its peak reaches entry × (1 + arm_pct);

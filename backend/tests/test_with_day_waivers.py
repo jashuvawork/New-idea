@@ -72,6 +72,7 @@ def test_defaults():
     assert s.with_day_fade_waiver_enabled is True
     assert s.with_day_fade_waiver_min_position == 0.80
     assert (s.with_day_fade_waiver_start_hm, s.with_day_fade_waiver_end_hm) == ("10:00", "15:05")
+    assert s.with_day_fade_waiver_sides_csv == "CALL"
 
 
 @pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
@@ -168,18 +169,59 @@ def test_chase_waiver_other_symbols_untouched(session):
     assert ok is False
 
 
+# The PUT path is still mirrored; these logic tests run with both sides switched on.
+BOTH_SIDES = dict(with_day_fade_waiver_sides_csv="CALL,PUT")
+
+
 @pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_HIGH), (Side.PUT, PUT_LOW)])
 def test_fade_waived_when_strongly_with_day(session, side, sess):
     session(*sess)
-    ok, meta = with_day_premium_fade_waiver("SENSEX", side, SNAP, settings=_s(), now=AT_14)
+    ok, meta = with_day_premium_fade_waiver("SENSEX", side, SNAP, settings=_s(**BOTH_SIDES), now=AT_14)
     assert ok is True
     assert meta["positionInDirection"] == pytest.approx(0.90)
+
+
+def test_fade_waiver_default_call_only_ce(session):
+    """Default (CALL only): a strongly-with-the-day CALL still gets the fade waiver."""
+    session(*CALL_HIGH)
+    ok, meta = with_day_premium_fade_waiver("SENSEX", Side.CALL, SNAP, settings=_s(), now=AT_14)
+    assert ok is True
+    assert meta["positionInDirection"] == pytest.approx(0.90)
+
+
+def test_fade_waiver_default_call_only_pe(session):
+    """Default (CALL only): the PUT mirror at the same position keeps its premium-fade block."""
+    session(*PUT_LOW)
+    ok, meta = with_day_premium_fade_waiver("SENSEX", Side.PUT, SNAP, settings=_s(), now=AT_14)
+    assert ok is False
+    assert meta == {}
+
+
+@pytest.mark.parametrize("sides,call_ok,put_ok", [
+    ("CALL", True, False),
+    ("PUT", False, True),
+    ("CALL,PUT", True, True),
+    ("call, put", True, True),
+    ("", False, False),
+])
+def test_fade_waiver_sides_setting(session, sides, call_ok, put_ok):
+    st = _s(with_day_fade_waiver_sides_csv=sides)
+    session(*CALL_HIGH)
+    assert with_day_premium_fade_waiver("NIFTY", Side.CALL, SNAP, settings=st, now=AT_14)[0] is call_ok
+    session(*PUT_LOW)
+    assert with_day_premium_fade_waiver("NIFTY", Side.PUT, SNAP, settings=st, now=AT_14)[0] is put_ok
+
+
+def test_fade_waiver_summary_shows_sides():
+    assert with_day_waivers_summary(_s(), now=AT_11)["premiumFade"]["sides"] == ["CALL"]
+    both = with_day_waivers_summary(_s(**BOTH_SIDES), now=AT_11)["premiumFade"]["sides"]
+    assert both == ["CALL", "PUT"]
 
 
 @pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
 def test_fade_kept_below_080(session, side, sess):
     session(*sess)  # position 0.75
-    ok, _ = with_day_premium_fade_waiver("SENSEX", side, SNAP, settings=_s(), now=AT_14)
+    ok, _ = with_day_premium_fade_waiver("SENSEX", side, SNAP, settings=_s(**BOTH_SIDES), now=AT_14)
     assert ok is False
 
 
@@ -187,9 +229,9 @@ def test_fade_kept_below_080(session, side, sess):
 def test_fade_kept_after_entry_cutoff_and_switch_off(session, side, sess):
     session(*sess)
     late = datetime(2026, 12, 16, 15, 6, tzinfo=IST)
-    assert with_day_premium_fade_waiver("NIFTY", side, SNAP, settings=_s(), now=late)[0] is False
+    assert with_day_premium_fade_waiver("NIFTY", side, SNAP, settings=_s(**BOTH_SIDES), now=late)[0] is False
     assert with_day_premium_fade_waiver(
-        "NIFTY", side, SNAP, settings=_s(with_day_fade_waiver_enabled=False), now=AT_14,
+        "NIFTY", side, SNAP, settings=_s(with_day_fade_waiver_enabled=False, **BOTH_SIDES), now=AT_14,
     )[0] is False
 
 

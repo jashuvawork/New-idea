@@ -23,6 +23,10 @@ blocks that were *wrong* in that context step aside. Mirrored CE/PE by construct
    Nov 02–24 +₹50k PF 2.41, Nov 25–Dec 16 +₹45k PF 2.14, Dec only +₹39k PF 1.99.
    Fade rejects with the index NOT with the day lost −₹63k in December — those stay blocked.
    ``premium_post_spike_dump`` and the premium HTF-oppose check are not waived.
+   CALL only since Dec 17 (``with_day_fade_waiver_sides_csv``): split by side, CALL made
+   +₹126k (21 trades) and PUT lost in every period (−₹20k, 27 trades, 6 winners); every pick
+   it would have waived live on Dec 14–16 was a PUT (net −₹0.7k). Documented CE/PE
+   asymmetry — see the config comment. The PUT path is still mirrored ("CALL,PUT" re-enables it).
 
 Both fail closed: unknown open/high/low/spot → no waiver.
 """
@@ -119,6 +123,11 @@ def _symbol_ok(sym: str, settings: Any) -> bool:
     return not allowed or sym.upper() in allowed
 
 
+def _fade_sides(settings: Any) -> set[str]:
+    """Sides the premium-fade waiver may act on (CALL only by default; empty = none)."""
+    return {s.upper() for s in _csv(getattr(settings, "with_day_fade_waiver_sides_csv", "CALL"))}
+
+
 def _reason_ok(reason: str, csv_text: Any) -> bool:
     r = str(reason or "").lower()
     return bool(r) and any(r.startswith(p.lower()) for p in _csv(csv_text))
@@ -178,6 +187,8 @@ def with_day_premium_fade_waiver(
     settings = settings or get_settings()
     if not bool(getattr(settings, "with_day_fade_waiver_enabled", True)):
         return False, {}
+    if _side_val(side) not in _fade_sides(settings):
+        return False, {}
     sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
     if not _symbol_ok(sym, settings):
         return False, {}
@@ -222,6 +233,7 @@ def with_day_waivers_summary(settings: Any = None, *, now: Optional[datetime] = 
         "premiumFade": {
             "enabled": bool(getattr(settings, "with_day_fade_waiver_enabled", True)),
             "minPosition": float(getattr(settings, "with_day_fade_waiver_min_position", 0.80) or 0.0),
+            "sides": sorted(_fade_sides(settings)),
             "window": f"{getattr(settings, 'with_day_fade_waiver_start_hm', '10:00')}–"
                       f"{getattr(settings, 'with_day_fade_waiver_end_hm', '15:05')} IST",
             "waivedToday": _counts.get("fade", 0),
