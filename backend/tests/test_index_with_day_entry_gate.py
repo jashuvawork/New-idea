@@ -23,6 +23,8 @@ SNAP = SimpleNamespace(symbol="NIFTY", spot=0.0, spotChart=None)
 
 
 def _settings(**kw):
+    # Gate is off by default since Dec 17; behaviour tests switch it on explicitly.
+    kw.setdefault("index_with_day_entry_gate_enabled", True)
     return Settings(**kw)
 
 
@@ -46,8 +48,8 @@ PUT_LOW = (25900.0, 26000.0, 25800.0, 25820.0)    # PUT 0.90 (mirror)
 
 
 def test_defaults():
+    assert Settings().index_with_day_entry_gate_enabled is False
     s = _settings()
-    assert s.index_with_day_entry_gate_enabled is True
     assert s.index_with_day_entry_min_position == 0.70
     assert (s.index_with_day_entry_start_hm, s.index_with_day_entry_end_hm) == ("09:45", "15:45")
 
@@ -204,3 +206,11 @@ def test_summary_for_status_page():
     assert s["enabled"] is True and s["minPosition"] == 0.70
     assert s["window"].startswith("09:45")
     assert set(s["reasons"]) == {"index_not_with_day_blocks_call", "index_not_with_day_blocks_put"}
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_MID), (Side.PUT, PUT_MID)])
+def test_default_settings_do_not_block_mid_range(session, side, sess):
+    """Off by default: neither CE nor PE is blocked mid-range."""
+    session(*sess)
+    blocked, _, _ = index_with_day_entry_blocked("NIFTY", side, SNAP, settings=Settings(), now=AT_12)
+    assert blocked is False
