@@ -23,7 +23,19 @@ AT_11 = datetime(2026, 12, 16, 11, 0, tzinfo=IST)
 AT_14 = datetime(2026, 12, 16, 14, 0, tzinfo=IST)
 AT_0955 = datetime(2026, 12, 16, 9, 55, tzinfo=IST)
 SNAP = SimpleNamespace(symbol="NIFTY", spot=0.0, spotChart=None)
-CHASE = "explosion_post_peak_chase_session"
+CHASE = "elite_chase_past_local_base_window"
+# Explosion-lane chase checks: no longer waived by default (Dec 17, Option A).
+EXPLOSION_CHASE = (
+    "explosion_post_peak_chase",
+    "explosion_post_peak_chase_session",
+    "explosion_session_trough_late_chase_55%",
+    "explosion_extended_chase_local_70%",
+)
+OLD_REASONS = (
+    "explosion_post_peak_chase,explosion_session_trough_late_chase,"
+    "explosion_extended_chase_local,elite_explosive_chase_local,"
+    "elite_chase_past_local_base_window,elite_fvq_chase_above_ceiling"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -152,17 +164,47 @@ def test_unlisted_chase_reasons_never_waived(session, side, sess, reason):
 @pytest.mark.parametrize(
     "reason",
     [
-        "explosion_post_peak_chase",
-        "explosion_session_trough_late_chase_55%",
-        "explosion_extended_chase_local_70%",
         "elite_explosive_chase_local_42pct",
         "elite_chase_past_local_base_window",
+        "elite_call_chase_past_local_base_window",
+        "elite_put_chase_past_local_base_window",
         "elite_fvq_chase_above_ceiling",
     ],
 )
 def test_listed_chase_reasons_waived(session, side, sess, reason):
     session(*sess)
     ok, _ = with_day_chase_waiver("NIFTY", side, SNAP, reason=reason, settings=_s(), now=AT_11)
+    assert ok is True
+
+
+def test_default_reasons_are_elite_only():
+    reasons = [r.strip() for r in _s().with_day_chase_waiver_reasons_csv.split(",") if r.strip()]
+    assert reasons and all(r.startswith("elite_") for r in reasons)
+    assert "elite_call_chase_past_local_base_window" in reasons
+    assert "elite_put_chase_past_local_base_window" in reasons
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+@pytest.mark.parametrize("reason", EXPLOSION_CHASE)
+def test_explosion_chase_not_waived_by_default(session, momentum, side, sess, reason):
+    # Same with-the-day pick that passes for an elite chase check, index moving with the trade:
+    # the explosion-lane post-peak / late / extended checks still block (CE and PE alike).
+    session(*sess)
+    momentum(WITH[side])
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=reason, settings=_s(), now=AT_11)
+    assert ok is False and meta == {}
+    ok, _ = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is True
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+@pytest.mark.parametrize("reason", EXPLOSION_CHASE)
+def test_explosion_chase_waivable_when_listed(session, side, sess, reason):
+    # Restoring the old reason list brings the explosion waivers back (config only).
+    session(*sess)
+    ok, _ = with_day_chase_waiver(
+        "NIFTY", side, SNAP, reason=reason, settings=_s(with_day_chase_waiver_reasons_csv=OLD_REASONS), now=AT_11,
+    )
     assert ok is True
 
 

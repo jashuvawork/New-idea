@@ -2509,9 +2509,17 @@ class Settings(BaseSettings):
     with_day_chase_waiver_max_index_move_pct: float = 0.30
     with_day_chase_waiver_start_hm: str = "10:00"
     with_day_chase_waiver_end_hm: str = "13:30"
+    # Elite-lane chase checks only since Dec 17 (owner's call, "Option A"). The explosion-lane
+    # checks (explosion_post_peak_chase*, explosion_session_trough_late_chase,
+    # explosion_extended_chase_local) exist to stop buying a premium that already peaked; waiving
+    # them was a coin flip. 31-session replay (waiver as live, one trade at a time per index):
+    #   elite checks       5 trades, 3 wins, +₹43.9k
+    #   explosion checks   7 trades, 3 wins, +₹3.4k (all Dec 9–10 SENSEX/NIFTY PE)
+    # Dec 17 live: NIFTY 25600 CE bought at 190.2 after a +57 % premium run (peak 208) — waived on
+    # explosion_post_peak_chase_session. CE + PE alike: the list is side-neutral (elite_call_ and
+    # elite_put_ variants both kept). Add the explosion_* prefixes back here to restore the old list.
     with_day_chase_waiver_reasons_csv: str = (
-        "explosion_post_peak_chase,explosion_session_trough_late_chase,"
-        "explosion_extended_chase_local,elite_explosive_chase_local,"
+        "elite_explosive_chase_local,"
         "elite_chase_past_local_base_window,elite_call_chase_past_local_base_window,"
         "elite_put_chase_past_local_base_window,elite_fvq_chase_above_ceiling"
     )
