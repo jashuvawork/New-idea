@@ -2659,6 +2659,17 @@ class Settings(BaseSettings):
     # Block opposite side on same index after a premium-fade preorder reject (CE↔PE).
     preorder_reject_opposite_side_suppression_enabled: bool = True
     preorder_reject_opposite_side_suppression_seconds: int = 180
+    # Each new reject restarts the 180 s, so the block chains (Dec 17: NIFTY CE locked 10:03–10:45
+    # by 45 PE fade rejects). Chain release (Dec 17, owner's call): once the chain is ≥180 s old,
+    # let the blocked side through when its index is with the day (position in direction ≥0.70).
+    # Replay Nov 10–Dec 17, one trade at a time per index, ₹18k, production exit, index position
+    # read 3 ways: CALL released 28–32 trades +₹60.5k..+₹66.8k (Dec +₹17.7k..+₹22.1k; +₹30k..+₹36k
+    # without the top 2); PUT released −₹32k..−₹34k → CALL only (documented asymmetry; the PUT
+    # path is mirrored — set "CALL,PUT" to enable). The first 180 s of every block is unchanged.
+    preorder_reject_opposite_side_chain_release_enabled: bool = True
+    preorder_reject_opposite_side_chain_release_sides_csv: str = "CALL"
+    preorder_reject_opposite_side_chain_release_after_seconds: float = 180.0
+    preorder_reject_opposite_side_chain_release_min_position: float = 0.70
     # Jul27 scalp churn: tiny win @6 lots → full size @24/25 → stop → repeat same CE.
     # Longer same-strike cooldowns + hard daily cap for scalp only.
     scalp_instrument_win_cooldown_seconds: int = 600
