@@ -1062,6 +1062,15 @@ def validate_candidate(
     sym = candidate.symbol.upper()
     snap = snap_map.get(sym) or candidate.snap
 
+    from app.engines.with_day_gate_shadow import check_candidate as _with_day_shadow_check
+
+    # Shadow only (live gate off): records picks the with-day gate would block; never blocks.
+    wd_shadow = _with_day_shadow_check(candidate, snap)
+    if wd_shadow:
+        meta["withDayShadow"] = {
+            k: wd_shadow.get(k) for k in ("wouldBlock", "reason", "positionInDirection", "minPosition")
+        }
+
     from app.engines.index_lift_turn_guards import index_lift_turn_blocks_side
     from app.engines.preorder_rejection_suppression import (
         symbol_opposite_side_preorder_blocked,

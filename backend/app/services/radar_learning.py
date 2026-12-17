@@ -175,6 +175,12 @@ def shadow_chase_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_chase.jsonl"
 
 
+def shadow_with_day_gate_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_with_day_gate.jsonl"
+
+
 def depth_tape_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -200,6 +206,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_strong_index_path(date),
         shadow_index_turn_lift_path(date),
         shadow_chase_path(date),
+        shadow_with_day_gate_path(date),
         depth_tape_path(date),
     ]
 
@@ -817,6 +824,15 @@ def record_chase_shadow(
     _append_shadow_rows(shadow_chase_path(date), events, current)
 
 
+def record_with_day_gate_shadow(
+    date: str,
+    events: list[dict[str, Any]],
+    current: datetime | None = None,
+) -> None:
+    """Append WITH_DAY_GATE_SHADOW rows (picks the switched-off with-day gate would block)."""
+    _append_shadow_rows(shadow_with_day_gate_path(date), events, current)
+
+
 def _observe_index_turn_lift_and_chase_shadows(
     current: datetime,
     date: str,
@@ -1104,6 +1120,13 @@ def read_index_turn_lift_shadow(date: str) -> list[dict[str, Any]]:
 def read_chase_shadow(date: str) -> list[dict[str, Any]]:
     """Shadow chase-gate rows for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(shadow_chase_path(date), date, "shadow_chase.jsonl")
+
+
+def read_with_day_gate_shadow(date: str) -> list[dict[str, Any]]:
+    """Shadow with-day gate rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(
+        shadow_with_day_gate_path(date), date, "shadow_with_day_gate.jsonl",
+    )
 
 
 def _read_premium_tape_from_zip(date: str) -> list[dict[str, Any]]:
@@ -2269,6 +2292,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     chase_file = shadow_chase_path(date)
     if chase_file.exists():
         artifacts["shadow_chase.jsonl"] = _read_bytes_locked(chase_file)
+    with_day_gate_file = shadow_with_day_gate_path(date)
+    if with_day_gate_file.exists():
+        artifacts["shadow_with_day_gate.jsonl"] = _read_bytes_locked(with_day_gate_file)
     opening_drive_file = shadow_opening_drive_path(date)
     if opening_drive_file.exists():
         artifacts["shadow_opening_drive.jsonl"] = _read_bytes_locked(opening_drive_file)

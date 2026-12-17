@@ -124,6 +124,15 @@ def _index_with_day_entry_gate_status(settings) -> dict:
         return {"error": str(exc)[:120]}
 
 
+def _with_day_gate_shadow_status(settings) -> dict:
+    try:
+        from app.engines.with_day_gate_shadow import status_summary
+
+        return status_summary(settings)
+    except Exception as exc:  # status page must never 500 on a shadow lane
+        return {"error": str(exc)[:120]}
+
+
 def _with_day_waivers_status(settings) -> dict:
     try:
         from app.engines.with_day_waivers import with_day_waivers_summary
@@ -271,6 +280,7 @@ async def deployment_status():
             "indexSessionExtremes": _index_session_extremes_status(),
             "indexTurnLiftShadow": _index_turn_lift_shadow_status(settings),
             "chaseShadow": _chase_shadow_status(),
+            "withDayGateShadow": _with_day_gate_shadow_status(settings),
             "indexSessionNarrativeEnabled": settings.index_session_narrative_enabled,
             "openSetupPolicy": open_setup_policy_status(settings),
             "livePaperParity": parity,
