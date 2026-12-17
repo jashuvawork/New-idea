@@ -45,6 +45,24 @@ def session(monkeypatch):
     return set_session
 
 
+@pytest.fixture(autouse=True)
+def momentum(monkeypatch):
+    """5-minute index move (raw, + = index up). Default flat (0.0) passes both sides."""
+    holder = {"net": 0.0}
+
+    def fake(symbol, seconds, **_kw):
+        if holder["net"] is None:
+            return None
+        return {"netPct": holder["net"], "fromSecondsAgo": float(seconds), "ageSeconds": 0.5}
+
+    monkeypatch.setattr(index_tick_helpers, "index_net_move_pct", fake)
+
+    def set_net(net):
+        holder["net"] = net
+
+    return set_net
+
+
 def _s(**kw):
     return Settings(**kw)
 
@@ -155,6 +173,115 @@ def test_chase_waiver_switch_off(session, side, sess):
         "NIFTY", side, SNAP, reason=CHASE, settings=_s(with_day_chase_waiver_enabled=False), now=AT_11,
     )
     assert ok is False
+
+
+# --- momentum check (index not moving against the trade over the last 5 minutes) -----------
+# Raw index move: + = index up. CALL wants >= 0, PUT mirror wants <= 0.
+WITH = {Side.CALL: 0.05, Side.PUT: -0.05}
+AGAINST = {Side.CALL: -0.02, Side.PUT: 0.02}
+
+
+def test_momentum_defaults():
+    s = _s()
+    assert s.with_day_chase_waiver_momentum_enabled is True
+    assert s.with_day_chase_waiver_momentum_seconds == 300.0
+    assert s.with_day_chase_waiver_min_index_momentum_pct == 0.0
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_chase_waived_when_index_moving_with_trade(session, momentum, side, sess):
+    session(*sess)
+    momentum(WITH[side])
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is True
+    assert meta["indexMomentumPct"] == pytest.approx(0.05)
+    assert meta["momentumSeconds"] == 300.0
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_chase_waived_when_index_flat(session, momentum, side, sess):
+    session(*sess)
+    momentum(0.0)
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is True
+    assert meta["indexMomentumPct"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_chase_kept_when_index_moving_against(session, momentum, side, sess):
+    session(*sess)
+    momentum(AGAINST[side])
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is False
+    assert meta["indexMomentumPct"] == pytest.approx(-0.02)
+    assert with_day_waivers_summary(_s(), now=AT_11)["chase"]["waivedToday"] == 0
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_chase_kept_when_momentum_unknown(session, momentum, side, sess):
+    """No 5-minute index read (restart < 5 min ago, stale feed) -> fail closed."""
+    session(*sess)
+    momentum(None)
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is False
+    assert meta["momentumUnknown"] is True
+    assert meta["indexMomentumPct"] is None
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_momentum_switch_off_restores_previous_waiver(session, momentum, side, sess):
+    session(*sess)
+    momentum(AGAINST[side])
+    ok, meta = with_day_chase_waiver(
+        "NIFTY", side, SNAP, reason=CHASE, settings=_s(with_day_chase_waiver_momentum_enabled=False), now=AT_11,
+    )
+    assert ok is True
+    assert "indexMomentumPct" not in meta
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_momentum_min_threshold(session, momentum, side, sess):
+    session(*sess)
+    st = _s(with_day_chase_waiver_min_index_momentum_pct=0.04)
+    momentum(WITH[side] * 0.6)   # 0.03 % with the trade: below a 0.04 floor
+    assert with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=st, now=AT_11)[0] is False
+    momentum(WITH[side])         # 0.05 % with the trade
+    assert with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=st, now=AT_11)[0] is True
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_momentum_not_checked_when_position_fails(session, momentum, side, sess):
+    """Momentum only tightens: a pick the old rule rejects stays rejected without a momentum read."""
+    calls = []
+    monkey_net = index_tick_helpers.index_net_move_pct
+
+    def spy(symbol, seconds, **kw):
+        calls.append(symbol)
+        return monkey_net(symbol, seconds, **kw)
+
+    index_tick_helpers.index_net_move_pct = spy
+    try:
+        session(*(CALL_MID if side == Side.CALL else PUT_MID))
+        momentum(WITH[side])
+        assert with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)[0] is False
+    finally:
+        index_tick_helpers.index_net_move_pct = monkey_net
+    assert calls == []
+
+
+def test_fade_waiver_ignores_momentum(session, momentum):
+    session(*CALL_HIGH)
+    momentum(AGAINST[Side.CALL])
+    ok, _ = with_day_premium_fade_waiver("SENSEX", Side.CALL, SNAP, settings=_s(), now=AT_14)
+    assert ok is True
+
+
+def test_summary_shows_momentum(momentum):
+    momentum(0.07)
+    out = with_day_waivers_summary(_s(), now=AT_11)["chase"]["momentum"]
+    assert out["enabled"] is True and out["seconds"] == 300.0 and out["minIndexMomentumPct"] == 0.0
+    assert out["indexMoveNow"]["NIFTY"]["netPct"] == pytest.approx(0.07)
+    assert set(out["indexMoveNow"]) == {"NIFTY", "SENSEX"}
 
 
 def test_chase_waiver_fails_closed_without_open(session):
