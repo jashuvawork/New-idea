@@ -506,7 +506,7 @@ def index_with_day_entry_blocked(
     Fails open (no block) when today's high/low/spot are unknown.
     """
     settings = settings or get_settings()
-    if not bool(getattr(settings, "index_with_day_entry_gate_enabled", True)):
+    if not bool(getattr(settings, "index_with_day_entry_gate_enabled", False)):
         return False, "ok", {}
     side_v = _side_val(side)
     if side_v not in ("CALL", "PUT"):
@@ -552,7 +552,7 @@ def index_with_day_entry_blocked(
 def index_with_day_entry_gate_summary(settings: Any = None) -> dict[str, Any]:
     settings = settings or get_settings()
     return {
-        "enabled": bool(getattr(settings, "index_with_day_entry_gate_enabled", True)),
+        "enabled": bool(getattr(settings, "index_with_day_entry_gate_enabled", False)),
         "minPosition": float(getattr(settings, "index_with_day_entry_min_position", 0.70) or 0.0),
         "window": (
             f"{getattr(settings, 'index_with_day_entry_start_hm', '09:45')}–"
