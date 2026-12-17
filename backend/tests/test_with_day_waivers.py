@@ -24,7 +24,7 @@ AT_14 = datetime(2026, 12, 16, 14, 0, tzinfo=IST)
 AT_0955 = datetime(2026, 12, 16, 9, 55, tzinfo=IST)
 SNAP = SimpleNamespace(symbol="NIFTY", spot=0.0, spotChart=None)
 CHASE = "elite_chase_past_local_base_window"
-# Explosion-lane chase checks: no longer waived by default (Dec 17, Option A).
+# Explosion-lane chase checks: waived only on GOOD / ELITE days (Dec 17, owner's call).
 EXPLOSION_CHASE = (
     "explosion_post_peak_chase",
     "explosion_post_peak_chase_session",
@@ -73,6 +73,18 @@ def momentum(monkeypatch):
         holder["net"] = net
 
     return set_net
+
+
+@pytest.fixture
+def day_type(monkeypatch):
+    """Session day type the waiver reads (WORST | CHOP | NORMAL | GOOD | ELITE, '' = unknown)."""
+    holder = {"dt": "WORST"}
+    monkeypatch.setattr(wd, "session_day_type", lambda symbol, snap, settings=None: holder["dt"])
+
+    def set_day_type(dt):
+        holder["dt"] = dt
+
+    return set_day_type
 
 
 def _s(**kw):
@@ -184,17 +196,144 @@ def test_default_reasons_are_elite_only():
     assert "elite_put_chase_past_local_base_window" in reasons
 
 
+def test_explosion_lane_defaults():
+    s = _s()
+    reasons = [r.strip() for r in s.with_day_chase_waiver_explosion_reasons_csv.split(",") if r.strip()]
+    assert reasons == [
+        "explosion_post_peak_chase",
+        "explosion_session_trough_late_chase",
+        "explosion_extended_chase_local",
+    ]
+    assert s.with_day_chase_waiver_explosion_day_types_csv == "GOOD,ELITE"
+
+
 @pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
 @pytest.mark.parametrize("reason", EXPLOSION_CHASE)
-def test_explosion_chase_not_waived_by_default(session, momentum, side, sess, reason):
-    # Same with-the-day pick that passes for an elite chase check, index moving with the trade:
-    # the explosion-lane post-peak / late / extended checks still block (CE and PE alike).
+@pytest.mark.parametrize("dt", ["GOOD", "ELITE"])
+def test_explosion_chase_waived_on_good_days(session, momentum, day_type, side, sess, reason, dt):
+    # Trend / good day + the same with-the-day early pick: explosion chase checks step aside too.
     session(*sess)
     momentum(WITH[side])
+    day_type(dt)
     ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=reason, settings=_s(), now=AT_11)
-    assert ok is False and meta == {}
-    ok, _ = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
     assert ok is True
+    assert meta["lane"] == "explosion" and meta["dayType"] == dt
+    assert with_day_waivers_summary(_s(), now=AT_11)["chase"]["waivedToday"] == 1
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+@pytest.mark.parametrize("reason", EXPLOSION_CHASE)
+@pytest.mark.parametrize("dt", ["WORST", "CHOP", "NORMAL", ""])
+def test_explosion_chase_kept_off_good_days(session, momentum, day_type, side, sess, reason, dt):
+    # WORST / CHOP / NORMAL / unknown day: explosion checks still block, elite checks still waive.
+    session(*sess)
+    momentum(WITH[side])
+    day_type(dt)
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=reason, settings=_s(), now=AT_11)
+    assert ok is False
+    assert meta["lane"] == "explosion" and meta["dayTypeHeld"] is True
+    ok, meta = with_day_chase_waiver("NIFTY", side, SNAP, reason=CHASE, settings=_s(), now=AT_11)
+    assert ok is True and meta["lane"] == "elite" and "dayType" not in meta
+    summary = with_day_waivers_summary(_s(), now=AT_11)["chase"]
+    assert summary["waivedToday"] == 1
+    assert summary["explosionHeldByDayTypeToday"] == 1
+    assert summary["lastExplosionHeldByDayType"]["waivedReason"] == reason
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+def test_dec17_worst_day_post_peak_chase_stays_blocked(session, momentum, day_type, side):
+    # Dec 17: NIFTY 25600 CE bought at 190.2 after a +57 % run, waived on
+    # explosion_post_peak_chase_session on a WORST day. Under this rule it stays blocked (PE mirror).
+    session(*(CALL_EARLY if side == Side.CALL else PUT_EARLY))
+    momentum(WITH[side])
+    day_type("WORST")
+    ok, _ = with_day_chase_waiver(
+        "NIFTY", side, SNAP, reason="explosion_post_peak_chase_session", settings=_s(), now=AT_11,
+    )
+    assert ok is False
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_LATE), (Side.PUT, PUT_LATE)])
+def test_good_day_explosion_still_needs_with_day_checks(session, momentum, day_type, side, sess):
+    # A good day does not replace the waiver's own checks: index already moved ≥0.30 % → blocked,
+    # and the day type is never read.
+    session(*sess)
+    day_type("ELITE")
+    ok, meta = with_day_chase_waiver(
+        "NIFTY", side, SNAP, reason="explosion_post_peak_chase", settings=_s(), now=AT_11,
+    )
+    assert ok is False and "dayType" not in meta
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+def test_good_day_explosion_still_needs_momentum(session, momentum, day_type, side, sess):
+    session(*sess)
+    momentum(AGAINST[side])
+    day_type("GOOD")
+    ok, meta = with_day_chase_waiver(
+        "NIFTY", side, SNAP, reason="explosion_session_trough_late_chase_55%", settings=_s(), now=AT_11,
+    )
+    assert ok is False and "dayType" not in meta
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+@pytest.mark.parametrize("reason", EXPLOSION_CHASE)
+def test_explosion_lane_off_when_reasons_empty(session, momentum, day_type, side, sess, reason):
+    # Empty explosion list = elite only on every day (the first Option A).
+    session(*sess)
+    day_type("ELITE")
+    ok, meta = with_day_chase_waiver(
+        "NIFTY", side, SNAP, reason=reason,
+        settings=_s(with_day_chase_waiver_explosion_reasons_csv=""), now=AT_11,
+    )
+    assert ok is False and meta == {}
+
+
+@pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])
+@pytest.mark.parametrize(
+    "csv,dt,expected",
+    [("", "ELITE", False), ("GOOD", "ELITE", False), ("GOOD", "GOOD", True), ("good, normal", "NORMAL", True)],
+)
+def test_explosion_day_types_setting(session, momentum, day_type, side, sess, csv, dt, expected):
+    session(*sess)
+    day_type(dt)
+    ok, _ = with_day_chase_waiver(
+        "NIFTY", side, SNAP, reason="explosion_post_peak_chase",
+        settings=_s(with_day_chase_waiver_explosion_day_types_csv=csv), now=AT_11,
+    )
+    assert ok is expected
+
+
+def test_summary_shows_explosion_lane():
+    chase = with_day_waivers_summary(_s(), now=AT_11)["chase"]
+    assert chase["explosionDayTypes"] == ["ELITE", "GOOD"]
+    assert "explosion_post_peak_chase" in chase["explosionReasons"]
+    assert chase["explosionHeldByDayTypeToday"] == 0
+
+
+def test_session_day_type_reads_entry_day_policy(monkeypatch):
+    from app.engines import entry_day_adaptive
+
+    seen = {}
+
+    def fake_policy(**kw):
+        seen.update(kw)
+        return SimpleNamespace(day_type="good")
+
+    monkeypatch.setattr(entry_day_adaptive, "resolve_entry_day_policy", fake_policy)
+    assert wd.session_day_type("NIFTY", SNAP, settings=_s()) == "GOOD"
+    assert set(seen["snapshots"]) == {"NIFTY"}
+    assert seen["state"] is not None
+
+
+def test_session_day_type_fails_closed(monkeypatch):
+    from app.engines import entry_day_adaptive
+
+    def boom(**_kw):
+        raise RuntimeError("no snapshot")
+
+    monkeypatch.setattr(entry_day_adaptive, "resolve_entry_day_policy", boom)
+    assert wd.session_day_type("NIFTY", SNAP, settings=_s()) == ""
 
 
 @pytest.mark.parametrize("side,sess", [(Side.CALL, CALL_EARLY), (Side.PUT, PUT_EARLY)])

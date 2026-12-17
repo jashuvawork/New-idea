@@ -2523,6 +2523,23 @@ class Settings(BaseSettings):
         "elite_chase_past_local_base_window,elite_call_chase_past_local_base_window,"
         "elite_put_chase_past_local_base_window,elite_fvq_chase_above_ceiling"
     )
+    # Explosion-lane chase checks are ALSO waived, but only on trend / good days (owner's call,
+    # Dec 17: "worst days elite only; trend and good days allow rank 1 explosive too — most of our
+    # good-day trades were explosive"). All 53 real trades Nov 02–Dec 15 were strategy EXPLOSIVE
+    # at allocation rank 1; the waiver does not change ranking, so only the #1 pick is ever bought.
+    # Real trades by entryDayPolicy.dayType: ELITE 28 (17 wins, +₹95.0k), GOOD 10 (7 wins,
+    # +₹31.2k), CHOP 6 (4 wins, +₹5.1k), WORST 9 (4 wins, −₹11.2k).
+    # Day type = classify_day_type with live state (the journal's label; state only adds the
+    # predicted-worst-expiry check, so it can only be stricter). The momentum-rally window is
+    # 10:00–15:30, so in trading hours a session reads GOOD / ELITE unless it is WORST or CHOP.
+    # WORST, CHOP and NORMAL keep the elite-only list; unknown day type → no explosion waiver.
+    # Dec 17 NIFTY 25600 CE (dayType WORST) stays blocked. The 7 Dec 9–10 PE picks (+₹3.4k) can't
+    # be split by day type — production did not save it for those sessions. Empty = elite only.
+    with_day_chase_waiver_explosion_reasons_csv: str = (
+        "explosion_post_peak_chase,explosion_session_trough_late_chase,"
+        "explosion_extended_chase_local"
+    )
+    with_day_chase_waiver_explosion_day_types_csv: str = "GOOD,ELITE"
     # Chase waiver momentum check (Dec 17, owner's call — tightens the waiver, never loosens it):
     # the index must also NOT be moving against the trade over the last 5 minutes (CALL: index
     # now ≥ index 5 min ago; PUT mirror: index now ≤ 5 min ago). 31-session replay, chase the
