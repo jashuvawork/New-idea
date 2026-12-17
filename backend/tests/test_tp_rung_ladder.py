@@ -10,6 +10,7 @@ from app.config import Settings
 from app.engines.explosion_profit import evaluate_explosion_exit
 from app.engines.tp_rung_ladder import (
     build_tp_rung_points,
+    tp_rung_arm_points,
     sync_tp_rung_state,
     tp_rung_exit_reason,
     tp_rung_mega_leg,
@@ -269,8 +270,8 @@ def test_mega_73200_prefers_unified_ladder_over_early_rung_fade(_mp):
 
 
 def test_sub_28_best_does_not_arm_tp_rung_exit():
-    """22700-shaped early peak: defer sub-28 best — TP rung owner stays quiet."""
-    s = Settings()
+    """22700-shaped early peak: defer sub-28 best — TP rung owner stays quiet (fixed 28 pts)."""
+    s = Settings(tp_rung_ladder_min_best_to_arm_exits_pct=0.0)
     trade = PaperTrade(
         id="22700",
         symbol="NIFTY",
@@ -302,3 +303,89 @@ def test_sub_28_best_does_not_arm_tp_rung_exit():
         settings=s,
     )
     assert reason is None
+
+
+
+# --- rung exits arm at min(28 pts, 8 % of entry) — Dec 17 ------------------------------------
+# Dec 17 NIFTY 25600 CE: entry 190.2, rungs 14.28/33.97, peaks +17.8 / +20.6 pts, then rode back
+# to the stop with no profit exit. Mirrored CE / PE (premium based), NIFTY and SENSEX alike.
+
+def _rung_trade(side, *, symbol="NIFTY", entry=190.2, best=17.8, rungs=(14.28, 33.97, 40.8, 75.0)):
+    return PaperTrade(
+        id=f"rung-{symbol}-{side.value}",
+        symbol=symbol,
+        side=side,
+        strike=25600.0,
+        entryPremium=entry,
+        currentPremium=entry + best,
+        lots=1,
+        openedAt=datetime.now(IST) - timedelta(minutes=20),
+        strategyType=StrategyType.EXPLOSIVE,
+        bestPnlPoints=best,
+        maxLtp=entry + best,
+        maxLtpAt=datetime.now(IST) - timedelta(minutes=5),
+        entryContext={
+            "maxProfitCapture": True,
+            "momentStageLadder": True,
+            "projectedMaxTp": 708.9,
+            "stageSize": 75.0,
+            "tpRungLadder": True,
+            "tpRungsPts": list(rungs),
+            "exitPlan": {"stageSize": 75.0, "projectedMaxTp": 708.9},
+        },
+    )
+
+
+def test_rung_arm_pct_default():
+    s = Settings()
+    assert s.tp_rung_ladder_min_best_to_arm_exits == 28.0
+    assert s.tp_rung_ladder_min_best_to_arm_exits_pct == 8.0
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+@pytest.mark.parametrize(
+    "symbol,entry,want",
+    [("NIFTY", 190.2, 15.216), ("NIFTY", 100.0, 8.0), ("SENSEX", 606.5, 28.0), ("SENSEX", 300.0, 24.0)],
+)
+def test_rung_arm_points_smaller_of_28_and_pct(side, symbol, entry, want):
+    t = _rung_trade(side, symbol=symbol, entry=entry)
+    assert tp_rung_arm_points(t, Settings()) == pytest.approx(want)
+    assert tp_rung_arm_points(t, Settings(tp_rung_ladder_min_best_to_arm_exits_pct=0.0)) == 28.0
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+def test_dec17_shape_banks_at_rung_floor(side):
+    # +17.8 pt peak (9.4 %) on a 190 premium, falling back through the +14.28 rung floor.
+    s = Settings()
+    t = _rung_trade(side)
+    assert trade_uses_tp_rung_ladder(t, settings=s)
+    sync_tp_rung_state(t, 17.8, settings=s)
+    reason = tp_rung_exit_reason(t, best=17.8, pnl_pts=13.0, hold_seconds=900.0, live_velocity_3s=-0.6, settings=s)
+    assert reason == "explosion_tp_rung_floor"
+    assert t.entryContext["tpRungArmPts"] == pytest.approx(15.22)
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+def test_dec17_shape_held_with_fixed_28(side):
+    s = Settings(tp_rung_ladder_min_best_to_arm_exits_pct=0.0)
+    t = _rung_trade(side)
+    sync_tp_rung_state(t, 17.8, settings=s)
+    assert tp_rung_exit_reason(t, best=17.8, pnl_pts=13.0, hold_seconds=900.0, live_velocity_3s=-0.6, settings=s) is None
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+def test_below_pct_bar_still_quiet(side):
+    # +7 % peak on a 190 premium: under the 8 % bar, no rung exit (CE + PE).
+    s = Settings()
+    t = _rung_trade(side, best=13.3)
+    sync_tp_rung_state(t, 13.3, settings=s)
+    assert tp_rung_exit_reason(t, best=13.3, pnl_pts=5.0, hold_seconds=900.0, live_velocity_3s=-0.6, settings=s) is None
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+def test_dear_sensex_premium_keeps_28_points(side):
+    # 606 premium: 8 % = 48.5 pts, so the 28-pt bar still applies — +20 pts does not arm.
+    s = Settings()
+    t = _rung_trade(side, symbol="SENSEX", entry=606.5, best=20.0, rungs=(5.07, 37.8, 75.0))
+    sync_tp_rung_state(t, 20.0, settings=s)
+    assert tp_rung_exit_reason(t, best=20.0, pnl_pts=3.0, hold_seconds=900.0, live_velocity_3s=-0.6, settings=s) is None

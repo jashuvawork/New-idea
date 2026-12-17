@@ -55,6 +55,9 @@ def _trade(side, *, entry=100.0, peak=None, opened=(11, 0), strategy=StrategyTyp
     )
 
 
+ON = dict(wide_trail_exit_enabled=True)
+
+
 def _apply(trade, ltp, reason, pnl=0.0, settings=None, evp=None):
     return wte.apply_wide_trail_exit(
         trade,
@@ -63,14 +66,15 @@ def _apply(trade, ltp, reason, pnl=0.0, settings=None, evp=None):
         exit_reason=reason,
         pnl=pnl,
         lot_mult=65,
-        settings=settings or Settings(),
+        settings=settings or Settings(**ON),
         now=NOW,
     )
 
 
 def test_defaults():
     s = Settings()
-    assert s.wide_trail_exit_enabled is True
+    # OFF by default since Dec 17 (owner's call); the logic tests below switch it on.
+    assert s.wide_trail_exit_enabled is False
     assert (s.wide_trail_exit_arm_pct, s.wide_trail_exit_giveback_pct) == (30.0, 25.0)
     assert s.wide_trail_exit_start_hm == "09:45"
 
@@ -177,7 +181,7 @@ def test_live_ltp_above_stored_peak_counts(side):
 
 @pytest.mark.parametrize("side", SIDES)
 def test_configurable_arm_and_giveback(side):
-    s = Settings(wide_trail_exit_arm_pct=20.0, wide_trail_exit_giveback_pct=10.0)
+    s = Settings(wide_trail_exit_arm_pct=20.0, wide_trail_exit_giveback_pct=10.0, **ON)
     t = _trade(side, peak=125.0)
     reason, _ = _apply(t, 112.0, None, settings=s)  # armed at +20%, floor 112.5
     assert reason == wte.WIDE_TRAIL_REASON
@@ -224,7 +228,7 @@ def test_reason_classifier():
 def test_summary_for_status_page():
     s = wte.wide_trail_exit_summary(Settings())
     assert s == {
-        "enabled": True, "armPct": 30.0, "givebackPct": 25.0, "appliesFrom": "09:45",
+        "enabled": False, "armPct": 30.0, "givebackPct": 25.0, "appliesFrom": "09:45",
         "strategy": "EXPLOSIVE", "reasons": [wte.WIDE_TRAIL_REASON],
     }
 
@@ -292,7 +296,7 @@ def _run_loop(trade, ltp, settings):
 
 @pytest.mark.parametrize("side", SIDES)
 def test_loop_holds_profit_exit_when_on(side):
-    t = _run_loop(_trade(side, peak=115.0), 105.0, _loop_settings())
+    t = _run_loop(_trade(side, peak=115.0), 105.0, _loop_settings(**ON))
     assert t.status == "OPEN"
     assert t.entryContext["wideTrail"]["heldBack"] == 1
 
@@ -302,3 +306,12 @@ def test_loop_unchanged_when_off(side):
     t = _run_loop(_trade(side, peak=115.0), 105.0, _loop_settings(wide_trail_exit_enabled=False))
     assert t.status == "CLOSED"
     assert t.exitReason == "explosion_tp_rung_floor"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_default_settings_pass_profit_exits_through(side):
+    # Wide trail off by default: a profit exit before +30 % is acted on, not held (CE + PE).
+    t = _trade(side, peak=115.0)
+    reason, _ = _apply(t, 105.0, "explosion_tp_rung_floor", 650.0, settings=Settings())
+    assert reason == "explosion_tp_rung_floor"
+    assert "heldBack" not in (t.entryContext.get("wideTrail") or {})

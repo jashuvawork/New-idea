@@ -303,7 +303,7 @@ def test_default_settings_enable_shadow_and_status_flag():
     s = _early_window_shadow_status()
     assert s["enabled"] is True and s["shadowOnly"] is True and s["windowStart"] == "09:15"
     assert s["withDayOnly"] is True and s["withDayMinPosition"] == 0.70
-    assert s["exitModel"] == "wide"  # follows the live wide trailing exit (on by default)
+    assert s["exitModel"] == "legacy"  # follows the live trailing exit (wide trail off since Dec 17)
 
 
 # ---------------------------------------------------------------- Dec 16: 09:15 start, with-the-day tag, wide exit
@@ -318,11 +318,12 @@ def test_legacy_start_still_configurable():
 def test_params_follow_live_wide_trail_and_with_day_settings():
     from app.config import Settings
 
+    # Live wide trail is off by default since Dec 17 -> the shadow follows the legacy trail.
     p = ew.params_from_settings(Settings())
     assert (p.start_hm, p.trail_mode, p.wide_arm_pct, p.wide_giveback_pct, p.with_day_only) == (
-        "09:15", "wide", 30.0, 25.0, True)
-    p2 = ew.params_from_settings(Settings(wide_trail_exit_enabled=False, early_window_shadow_with_day_only=False))
-    assert p2.trail_mode == "legacy" and p2.with_day_only is False
+        "09:15", "legacy", 30.0, 25.0, True)
+    p2 = ew.params_from_settings(Settings(wide_trail_exit_enabled=True, early_window_shadow_with_day_only=False))
+    assert p2.trail_mode == "wide" and p2.with_day_only is False
 
 
 WIDE = ew.EarlyWindowParams(trail_mode="wide")

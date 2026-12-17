@@ -1847,6 +1847,14 @@ class Settings(BaseSettings):
     tp_rung_ladder_exit_enabled: bool = True
     tp_rung_ladder_min_projected_tp: float = 400.0
     tp_rung_ladder_min_best_to_arm_exits: float = 28.0
+    # Rung exits arm at the SMALLER of the points above and this % of the entry premium
+    # (Dec 17, owner's call; 0 = fixed points only). 28 pts was +4.6 % on a ₹606 SENSEX
+    # premium but +14.7 % on a ₹190 NIFTY one, so NIFTY legs that peaked +8–15 % never armed
+    # a profit exit and rode back to the stop (Dec 17 NIFTY 25600 CE: +17.8 / +20.6 pts peaks).
+    # Same rule for CE / PE and NIFTY / SENSEX (premium based); dear premiums keep 28 pts.
+    # Replay, 43 mega-projected real trades at ₹18k, wide trail off: 28 pts −₹9.4k, 21 wins →
+    # 8 % +₹4.4k, 24 wins (December −₹12.5k → −₹8.7k).
+    tp_rung_ladder_min_best_to_arm_exits_pct: float = 8.0
     tp_rung_ladder_min_rung_points: float = 4.0
     tp_rung_ladder_max_rungs: int = 24
     tp_rung_ladder_confirm_slip_points: float = 0.25
@@ -2552,7 +2560,13 @@ class Settings(BaseSettings):
     # Study Nov 02–Dec 15 (with-the-day kept picks, ₹18k): live-style exits keep ~7% of moves
     # that later run +50% (avg peak +123%); arm +30% / −25% keeps ~48%; −₹17k → +₹310k; real
     # trades (same entries) +₹23.5k → +₹66k. The 15:15 session close still flattens.
-    wide_trail_exit_enabled: bool = True
+    # OFF since Dec 17 (owner's call). Real-trade replay at ₹18k per trade (53 trades Nov 02–
+    # Dec 15): it held 28 profit exits — 16 fell back to entry (−₹21.3k), 8 gave back 25 % from
+    # a +30 % peak (+₹14.9k), 4 ran to the close (+₹67.5k); without the 3 biggest November
+    # runners it is −₹5.5k, and December barely changes (1 trade). It also holds the TP-rung
+    # floor exit that banks small winners (Dec 15 SENSEX 84500 PE +₹614 would have come back to
+    # entry). Live since Dec 16: 1 trade, never armed. Set True to turn it back on.
+    wide_trail_exit_enabled: bool = False
     wide_trail_exit_arm_pct: float = 30.0
     wide_trail_exit_giveback_pct: float = 25.0
     wide_trail_exit_start_hm: str = "09:45"

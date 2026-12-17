@@ -1,5 +1,7 @@
 """Wide trailing exit for post-open explosion trades (CE + PE alike — premium based).
 
+OFF by default since Dec 17 (``wide_trail_exit_enabled``); see config for the real-trade replay.
+
 Study (Nov 02–Dec 15, picks kept by the with-the-day gate, ₹18k each): the live profit-taking
 exits keep ~7% of moves that later go +50%+ (avg peak +123%); "arm at +30%, then sell 25% off
 the peak" keeps ~48%. Kept picks: −₹17k → +₹310k; better in Nov and Dec, CE and PE.
@@ -104,7 +106,7 @@ def _opened_minute(trade: Any) -> Optional[int]:
 
 def wide_trail_applies(trade: Any, settings: Any = None) -> bool:
     settings = settings or get_settings()
-    if not bool(getattr(settings, "wide_trail_exit_enabled", True)):
+    if not bool(getattr(settings, "wide_trail_exit_enabled", False)):
         return False
     st = getattr(trade, "strategyType", None)
     if str(getattr(st, "value", st) or "").upper() != "EXPLOSIVE":
@@ -208,7 +210,7 @@ def apply_wide_trail_exit(
 def wide_trail_exit_summary(settings: Any = None) -> dict[str, Any]:
     settings = settings or get_settings()
     return {
-        "enabled": bool(getattr(settings, "wide_trail_exit_enabled", True)),
+        "enabled": bool(getattr(settings, "wide_trail_exit_enabled", False)),
         "armPct": float(getattr(settings, "wide_trail_exit_arm_pct", 30.0) or 30.0),
         "givebackPct": float(getattr(settings, "wide_trail_exit_giveback_pct", 25.0) or 25.0),
         "appliesFrom": str(getattr(settings, "wide_trail_exit_start_hm", "09:45")),

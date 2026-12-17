@@ -164,6 +164,23 @@ def _active_floor_pts(confirmed_idx: int, rungs: list[float], settings: Settings
     return max(0.0, rungs[confirmed_idx] - floor_slip)
 
 
+def tp_rung_arm_points(trade: PaperTrade, settings: Optional[Settings] = None) -> float:
+    """Best gain (points) at which TP-rung exits arm.
+
+    The smaller of ``tp_rung_ladder_min_best_to_arm_exits`` (28 pts) and
+    ``tp_rung_ladder_min_best_to_arm_exits_pct`` of the entry premium (0 = fixed points only).
+    Premium based, so CE / PE and NIFTY / SENSEX follow the same rule.
+    """
+    s = settings or get_settings()
+    pts = _cfg_float(s, "tp_rung_ladder_min_best_to_arm_exits", 28.0)
+    raw_pct = getattr(s, "tp_rung_ladder_min_best_to_arm_exits_pct", 0.0)
+    pct = float(raw_pct) if isinstance(raw_pct, (int, float)) and not isinstance(raw_pct, bool) else 0.0
+    entry = _safe_float(getattr(trade, "entryPremium", 0.0))
+    if pct > 0 and entry > 0:
+        return min(pts, entry * pct / 100.0)
+    return pts
+
+
 def _seconds_since_peak(trade: PaperTrade) -> Optional[float]:
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -263,6 +280,7 @@ def sync_tp_rung_state(
     prev_floor = _safe_float(ctx.get("tpRungActiveFloorPts"))
     floor = round(max(prev_floor, floor), 2)
     ctx["tpRungActiveFloorPts"] = floor
+    ctx["tpRungArmPts"] = round(tp_rung_arm_points(trade, s), 2)
     ctx["tpRungLadder"] = True
     trade.entryContext = ctx
     return {
@@ -294,7 +312,7 @@ def tp_rung_exit_reason(
         return None
 
     best = float(best or 0)
-    if best + 1e-6 < _cfg_float(s, "tp_rung_ladder_min_best_to_arm_exits", 28.0):
+    if best + 1e-6 < tp_rung_arm_points(trade, s):
         return None
     pnl_pts = float(pnl_pts or 0)
     try:
