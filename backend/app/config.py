@@ -4775,6 +4775,33 @@ class Settings(BaseSettings):
     depth_recorder_enabled: bool = True
     depth_recorder_interval_seconds: float = 20.0
     depth_recorder_strikes_each_side: int = 2
+    # Base-depth shadow — SHADOW ONLY, never orders (app/engines/base_depth_shadow.py). Logs every
+    # ELITE / EXPLODING ATM/ITM pick within base_pct of its own 60-min low with the order-book
+    # readings (book imbalance, buy/sell ratio change, OI change, volume surge) and follows it
+    # for an hour (realMove = best ≥ +30 %). Dec 8–17 study: real bases had higher book
+    # imbalance in every time slot and index/side, but base buying still lost on Dec 8–11 with
+    # the depth filters — so collect ~20 sessions before any rule. CE and PE identical.
+    # Telemetry: telemetry/{date}.shadow_base_depth.jsonl (daily ZIP);
+    # /api/ai/base-depth-shadow/{date}; HUD flags.baseDepthShadow. Needs the depth recorder.
+    base_depth_shadow_enabled: bool = True
+    base_depth_shadow_start_hm: str = "09:45"
+    base_depth_shadow_end_hm: str = "15:05"
+    base_depth_shadow_session_end_hm: str = "15:25"
+    base_depth_shadow_tiers_csv: str = "ELITE,EXPLODING"
+    base_depth_shadow_base_pct: float = 10.0
+    base_depth_shadow_low_lookback_minutes: int = 60
+    base_depth_shadow_min_history_minutes: int = 15
+    base_depth_shadow_otm_tolerance_csv: str = "NIFTY:50,SENSEX:100,BANKNIFTY:100"
+    base_depth_shadow_dedupe_minutes: float = 5.0
+    base_depth_shadow_depth_max_age_seconds: float = 60.0
+    base_depth_shadow_followup_minutes: int = 60
+    base_depth_shadow_real_move_pct: float = 30.0
+    base_depth_shadow_max_open: int = 200
+    # Study flags (thresholds learned on Dec 8–11 only; raw values are logged as well).
+    base_depth_shadow_book_imbalance_min: float = 0.672
+    base_depth_shadow_buy_sell_change_max: float = -0.085
+    base_depth_shadow_mom3_max_pct: float = -3.6
+    base_depth_shadow_oi5_min_pct: float = 5.6
     # Strong-index lane — SHADOW ONLY (app/engines/strong_index_shadow.py). CALL when the
     # index is in the top 20 % of its session range and ≥ +0.2 % on the day, after 11:30;
     # PUT mirror (bottom 20 %, ≤ −0.2 %). ATM/1-ITM, option 5-min move < +10 %. Records quick
