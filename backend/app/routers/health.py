@@ -142,6 +142,15 @@ def _with_day_waivers_status(settings) -> dict:
         return {"error": str(exc)[:120]}
 
 
+def _opposite_side_block_status(settings) -> dict:
+    try:
+        from app.engines.preorder_rejection_suppression import opposite_side_block_summary
+
+        return opposite_side_block_summary(settings)
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"error": str(exc)[:120]}
+
+
 def _wide_trail_exit_status(settings) -> dict:
     try:
         from app.engines.wide_trail_exit import wide_trail_exit_summary
@@ -273,6 +282,7 @@ async def deployment_status():
             "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
             "indexWithDayEntryGate": _index_with_day_entry_gate_status(settings),
             "withDayWaivers": _with_day_waivers_status(settings),
+            "oppositeSideBlock": _opposite_side_block_status(settings),
             "wideTrailExit": _wide_trail_exit_status(settings),
             "dipEntryShadow": _dip_entry_shadow_status(),
             "againstTrendShadow": _against_trend_shadow_status(),
