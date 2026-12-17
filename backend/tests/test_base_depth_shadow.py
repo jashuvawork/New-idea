@@ -51,13 +51,13 @@ def cfg(monkeypatch):
     bds.reset_for_tests()
 
 
-def tape(now, side, premium, *, tier="BUILDING", strike=None, spot=SPOT):
+def tape(now, side, premium, *, tier="BUILDING", strike=None, spot=SPOT, snapshots=None):
     c = {"key": key(side, strike), "symbol": "NIFTY", "side": side, "strike": float(strike or STRIKE[side]),
          "premium": premium, "spot": spot, "atmStrike": 25600.0}
     if tier:
         c["tier"] = tier
         c["explosionScore"] = 100.0
-    return bds.observe_tape_batch(now, [c])
+    return bds.observe_tape_batch(now, [c], snapshots)
 
 
 def depth(now, side, *, buy, sell, oi, volume, opp_oi, ltp=125.0, avg=150.0, strike=None):
@@ -78,7 +78,7 @@ def _swap(k):
 
 
 def build_base(side, *, start=(10, 0), minutes=20, final=125.0, final_tier="ELITE", strike=None,
-               with_depth=True, buy_now=8000, sell_now=1000):
+               with_depth=True, buy_now=8000, sell_now=1000, snapshots=None):
     """Premium slides 150 → 120 over ``minutes`` minutes, then a top-tier tick near the low.
 
     Depth: 35 / 5 min before and at the pick (book imbalance 0.78 by default; ratio 3 → 8,
@@ -93,7 +93,7 @@ def build_base(side, *, start=(10, 0), minutes=20, final=125.0, final_tier="ELIT
         tape(t0 + timedelta(minutes=i), side, 150.0 - 30.0 * i / (minutes - 1), strike=strike)
     if with_depth:
         depth(pick_t, side, buy=buy_now, sell=sell_now, oi=110000, volume=60000, opp_oi=190000, strike=strike)
-    return tape(pick_t + timedelta(seconds=5), side, final, tier=final_tier, strike=strike)
+    return tape(pick_t + timedelta(seconds=5), side, final, tier=final_tier, strike=strike, snapshots=snapshots)
 
 
 def picks(rows):
@@ -359,3 +359,128 @@ def test_health_and_api_expose_the_shadow(cfg, monkeypatch):
     out = asyncio.run(ai.base_depth_shadow("2026-12-18"))
     assert out["shadowOnly"] is True and out["summary"]["picks"] == 1
     assert out["summary"]["bySide"]["PUT"]["picks"] == 1
+
+
+# ------------------------------------------------------------------ day context (day type matters)
+
+SNAPS = {"NIFTY": SimpleNamespace(symbol="NIFTY", dataAvailable=True, optionExpiry="2026-12-22")}
+# Index sessions: (open, hi, lo, last). Trending up: +0.75 % from open, 86 % of the range.
+UP_DAY = (25500.0, 25700.0, 25480.0, 25690.0)
+CHOP_DAY = (25600.0, 25700.0, 25500.0, 25610.0)
+DOWN_DAY = (25700.0, 25720.0, 25500.0, 25510.0)
+
+
+@pytest.fixture
+def day(monkeypatch):
+    from app.engines import auto_trader, entry_day_adaptive, expiry_day_guards, index_tick_helpers
+
+    holder = {"sess": UP_DAY, "type": "GOOD", "mode": "BULLISH RALLY", "expiry": False}
+    monkeypatch.setattr(index_tick_helpers, "resolve_index_session", lambda symbol, snap=None: dict(
+        zip(("open", "hi", "lo", "last"), holder["sess"])))
+    monkeypatch.setattr(entry_day_adaptive, "resolve_entry_day_policy", lambda **kw: SimpleNamespace(
+        day_type=holder["type"], day_mode=holder["mode"]))
+    monkeypatch.setattr(auto_trader, "get_state", lambda: None)
+    monkeypatch.setattr(expiry_day_guards, "is_symbol_expiry_day", lambda snap: holder["expiry"])
+    return holder
+
+
+@pytest.mark.parametrize("side,read", [("CALL", "trend_with"), ("PUT", "trend_against")])
+def test_pick_carries_day_context_up_day(cfg, day, side, read):
+    [p] = picks(build_base(side, snapshots=SNAPS))
+    assert p["dayType"] == "GOOD" and p["dayMode"] == "BULLISH RALLY" and p["expiryDay"] is False
+    assert p["indexRead"] == read
+    sign = 1 if side == "CALL" else -1
+    assert p["indexMoveFromOpenPct"] == pytest.approx(sign * 0.745, abs=1e-3)
+    assert p["indexRangePct"] == pytest.approx(0.863, abs=1e-3)
+    assert p["indexPosition"] == pytest.approx(0.955 if side == "CALL" else 0.045, abs=1e-3)
+    st = bds.status_summary(now=at(10, 21))
+    assert st["today"]["picksByDayType"] == {"GOOD": 1} and st["last"]["indexRead"] == read
+
+
+@pytest.mark.parametrize("side,read", [("CALL", "trend_against"), ("PUT", "trend_with")])
+def test_index_read_mirrors_on_down_day(cfg, day, side, read):
+    day.update(sess=DOWN_DAY, type="GOOD", mode="BEARISH")
+    [p] = picks(build_base(side, snapshots=SNAPS))
+    assert p["indexRead"] == read
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_chop_and_expiry_context(cfg, day, side):
+    day.update(sess=CHOP_DAY, type="CHOP", mode="CHOP DAY", expiry=True)
+    [p] = picks(build_base(side, snapshots=SNAPS))
+    assert p["indexRead"] == "chop" and p["dayType"] == "CHOP" and p["expiryDay"] is True
+    assert bds.status_summary(now=at(10, 21))["today"]["picksExpiryDay"] == 1
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_followup_carries_day_context(cfg, day, side):
+    day.update(type="WORST", mode="EXPIRY WORST", expiry=True)
+    build_base(side, snapshots=SNAPS)
+    out = []
+    for i in range(1, 62):
+        out += tape(at(10, 20, 5) + timedelta(minutes=i), side, 130.0)
+    [f] = [r for r in out if r.get("kind") == "followup"]
+    assert f["dayType"] == "WORST" and f["expiryDay"] is True and f["indexRead"] in ("trend_with", "trend_against")
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_pick_logged_without_snapshot_day_unknown(cfg, side):
+    [p] = picks(build_base(side))  # no snapshots: depth pick still logged, day fields empty
+    assert p["dayType"] is None and p["expiryDay"] is None and p["indexRead"] is None
+    assert bds.status_summary(now=at(10, 21))["today"]["picksByDayType"] == {"unknown": 1}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_day_policy_error_does_not_drop_the_pick(cfg, day, monkeypatch, side):
+    from app.engines import entry_day_adaptive
+
+    def boom(**kw):
+        raise RuntimeError("policy down")
+
+    monkeypatch.setattr(entry_day_adaptive, "resolve_entry_day_policy", boom)
+    [p] = picks(build_base(side, snapshots=SNAPS))
+    assert p["dayType"] is None and p["indexRead"] is not None
+
+
+def test_summary_groups_by_day_type_expiry_and_read():
+    def pick(i, side, dt, exp, read, sig):
+        return {"event": bds.EVENT, "kind": "pick", "pickId": i, "side": side, "signalCount": sig,
+                "flags": {}, "dayType": dt, "expiryDay": exp, "indexRead": read}
+
+    ev = [
+        pick("a", "CALL", "GOOD", False, "trend_with", 3),
+        pick("b", "PUT", "GOOD", False, "trend_against", 0),
+        pick("c", "PUT", "CHOP", True, "chop", 3),
+        pick("d", "CALL", None, None, None, 1),
+        {"event": bds.EVENT, "kind": "followup", "pickId": "a", "realMove": True},
+        {"event": bds.EVENT, "kind": "followup", "pickId": "b", "realMove": False},
+        {"event": bds.EVENT, "kind": "followup", "pickId": "c", "realMove": True},
+    ]
+    s = bds.summarize(ev)
+    good = s["byDayType"]["GOOD"]
+    assert good["picks"] == 2 and good["realMovePct"] == 50.0
+    assert good["bySignalCount"]["3"]["realMovePct"] == 100.0 and good["bySignalCount"]["0"]["realMovePct"] == 0.0
+    assert s["byDayType"]["unknown"]["picks"] == 1
+    assert s["byExpiryDay"]["True"]["realMovePct"] == 100.0 and s["byExpiryDay"]["False"]["picks"] == 2
+    assert set(s["byIndexRead"]) == {"trend_with", "trend_against", "chop", "unknown"}
+
+
+def test_day_context_defaults():
+    s = Settings()
+    assert s.base_depth_shadow_trend_net_share_min == 0.55
+    assert s.base_depth_shadow_trend_range_min_pct == 0.35
+
+
+def test_tape_hook_passes_snapshots(tmp_path, monkeypatch):
+    from app.services import radar_learning
+
+    monkeypatch.setattr(radar_learning, "_telemetry_dir", lambda: tmp_path)
+    seen = {}
+
+    def fake(now, contracts, snapshots=None):
+        seen["snaps"] = snapshots
+        return []
+
+    with patch.object(bds, "observe_tape_batch", side_effect=fake):
+        radar_learning._observe_base_depth_shadow(at(10, 20), "2026-12-18", [], SNAPS)
+    assert seen["snaps"] is SNAPS

@@ -853,12 +853,13 @@ def _observe_base_depth_shadow(
     current: datetime,
     date: str,
     contracts: list[dict[str, Any]],
+    snapshots: Mapping[str, Any] | None = None,
 ) -> None:
     """Log top-tier base picks with depth readings and follow them on the tape. Never orders."""
     try:
         from app.engines.base_depth_shadow import observe_tape_batch
 
-        record_base_depth_shadow(date, observe_tape_batch(current, contracts), current)
+        record_base_depth_shadow(date, observe_tape_batch(current, contracts, snapshots), current)
     except Exception as exc:  # shadow research must never disturb the live loop
         logger.debug("base-depth shadow skipped: %s", exc)
 
@@ -1019,7 +1020,7 @@ def record_market_observations(
     _observe_open_setup_v2_shadow(current, date, contracts)
     _observe_strong_index_shadow(current, date, contracts)
     _observe_index_turn_lift_and_chase_shadows(current, date, contracts)
-    _observe_base_depth_shadow(current, date, contracts)
+    _observe_base_depth_shadow(current, date, contracts, snapshots)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
             from app.services.depth_recorder import note_contracts

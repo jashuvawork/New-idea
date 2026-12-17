@@ -4802,6 +4802,11 @@ class Settings(BaseSettings):
     base_depth_shadow_buy_sell_change_max: float = -0.085
     base_depth_shadow_mom3_max_pct: float = -3.6
     base_depth_shadow_oi5_min_pct: float = 5.6
+    # Day context on each pick: indexRead = trend when |move from open| ≥ 55 % of the range so far
+    # and the range ≥ 0.35 % (trend_with / trend_against the pick), else chop. Dec 8–17: base picks
+    # real 47 % on expiry days vs 14 % otherwise — rates are reported per day type / expiry / read.
+    base_depth_shadow_trend_net_share_min: float = 0.55
+    base_depth_shadow_trend_range_min_pct: float = 0.35
     # Strong-index lane — SHADOW ONLY (app/engines/strong_index_shadow.py). CALL when the
     # index is in the top 20 % of its session range and ≥ +0.2 % on the day, after 11:30;
     # PUT mirror (bottom 20 %, ≤ −0.2 %). ATM/1-ITM, option 5-min move < +10 %. Records quick

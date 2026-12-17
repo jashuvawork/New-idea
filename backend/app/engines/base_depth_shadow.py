@@ -24,6 +24,14 @@ How it works:
 3. Each pick is followed on the tape for ``followup_minutes`` → one ``followup`` row (best and
    worst move, premium change at +15 / +30 / +60 min, ``realMove`` = best ≥ +30 %).
 
+Day type matters more than the book itself, so every pick carries its day context: the bot's live
+``dayType`` / ``dayMode`` (same classifier the journal stamps), ``expiryDay`` for that index, and
+the index read at that moment (position in today's range and move from the open in the pick's
+direction, range so far, ``indexRead`` = trend_with / trend_against / chop). Dec 8–17 split:
+base picks were real 47 % of the time on expiry days vs 14 % on other days, and on non-expiry
+days the four depth signals barely moved the rate (8 % → 25 %). The summary reports every rate
+by day type, expiry and index read, each broken down by signal count.
+
 CALL and PUT are handled identically; "opposite side" is the same strike, other side.
 Telemetry: ``telemetry/{date}.shadow_base_depth.jsonl`` (kept in the daily ZIP);
 API ``/api/ai/base-depth-shadow/{date}``; HUD ``flags.baseDepthShadow``.
@@ -44,12 +52,14 @@ IST = ZoneInfo("Asia/Kolkata")
 EVENT = "BASE_DEPTH_SHADOW"
 DEPTH_KEEP_SECONDS = 2700.0  # 45 min: 35-min volume baseline + slack
 FLAG_NAMES = ("bookImbalanceHigh", "buySellFalling", "droppingHard", "oiBuilding")
+DAY_GROUPS = ("dayType", "expiryDay", "indexRead")
 
 _day: str = ""
 _depth: dict[str, deque] = {}            # key -> deque[(epoch, compact depth row)]
 _mins: dict[str, dict[int, list[float]]] = {}  # key -> minute -> [low, last]
 _last_pick: dict[str, datetime] = {}
 _open: dict[str, dict[str, Any]] = {}    # pickId -> follow-up state
+_day_cache: dict[tuple[str, int], dict[str, Any]] = {}  # (symbol, minute) -> day type / mode / expiry
 _counts: dict[str, int] = {}
 _last: Optional[dict[str, Any]] = None
 
@@ -60,8 +70,9 @@ def _settings() -> Any:
     return get_settings()
 
 
-def _zero_counts() -> dict[str, int]:
-    return {"picksCALL": 0, "picksPUT": 0, "followups": 0, "realCALL": 0, "realPUT": 0}
+def _zero_counts() -> dict[str, Any]:
+    return {"picksCALL": 0, "picksPUT": 0, "followups": 0, "realCALL": 0, "realPUT": 0,
+            "picksByDayType": {}, "picksExpiryDay": 0}
 
 
 def reset_for_tests() -> None:
@@ -71,6 +82,7 @@ def reset_for_tests() -> None:
     _mins.clear()
     _last_pick.clear()
     _open.clear()
+    _day_cache.clear()
     _counts = _zero_counts()
     _last = None
 
@@ -241,6 +253,70 @@ def study_flags(features: Mapping[str, Any], mom3_pct: Optional[float], settings
     }
 
 
+# ------------------------------------------------------------------------------- day side
+
+
+def _session_day(symbol: str, snap: Any, minute: int, settings: Any) -> dict[str, Any]:
+    """Live day type / mode (entry day policy) and expiry flag for one index, cached per minute."""
+    ck = (symbol, minute)
+    if ck in _day_cache:
+        return _day_cache[ck]
+    out: dict[str, Any] = {"dayType": None, "dayMode": None, "expiryDay": None}
+    if snap is not None:
+        try:
+            from app.engines.auto_trader import get_state
+            from app.engines.entry_day_adaptive import resolve_entry_day_policy
+
+            policy = resolve_entry_day_policy(snapshots={symbol: snap}, state=get_state(), settings=settings)
+            out["dayType"] = str(getattr(policy, "day_type", "") or "").upper() or None
+            out["dayMode"] = str(getattr(policy, "day_mode", "") or "").upper() or None
+        except Exception as exc:  # pragma: no cover - research only
+            logger.debug("base-depth shadow day policy skipped: %s", exc)
+        try:
+            from app.engines.expiry_day_guards import is_symbol_expiry_day
+
+            out["expiryDay"] = bool(is_symbol_expiry_day(snap))
+        except Exception as exc:  # pragma: no cover - research only
+            logger.debug("base-depth shadow expiry check skipped: %s", exc)
+    if len(_day_cache) > 64:
+        _day_cache.clear()
+    _day_cache[ck] = out
+    return out
+
+
+def index_read(symbol: str, side: str, snap: Any, settings: Any = None) -> dict[str, Any]:
+    """Index position / move in the pick's direction and a trend-or-chop read (CE/PE mirrored)."""
+    s = settings or _settings()
+    out: dict[str, Any] = {"indexPosition": None, "indexMoveFromOpenPct": None,
+                           "indexRangePct": None, "indexRead": None}
+    if snap is None:
+        return out
+    try:
+        from app.engines.with_day_waivers import index_direction_read
+
+        read = index_direction_read(symbol, side, snap)
+    except Exception as exc:  # pragma: no cover - research only
+        logger.debug("base-depth shadow index read skipped: %s", exc)
+        read = None
+    if not read:
+        return out
+    hi, lo, day_open = float(read["dayHigh"]), float(read["dayLow"]), float(read["dayOpen"])
+    move = float(read["indexMoveFromOpenPct"])  # + = towards the pick's direction
+    range_pct = (hi - lo) / day_open * 100.0
+    net_share = abs(move) / range_pct if range_pct > 0 else 0.0
+    trend = (
+        net_share >= float(getattr(s, "base_depth_shadow_trend_net_share_min", 0.55))
+        and range_pct >= float(getattr(s, "base_depth_shadow_trend_range_min_pct", 0.35))
+    )
+    out.update({
+        "indexPosition": round(float(read["positionInDirection"]), 3),
+        "indexMoveFromOpenPct": round(move, 3),
+        "indexRangePct": round(range_pct, 3),
+        "indexRead": ("trend_with" if move > 0 else "trend_against") if trend else "chop",
+    })
+    return out
+
+
 # ------------------------------------------------------------------------------ tape side
 
 
@@ -294,7 +370,13 @@ def _atm_or_itm(contract: Mapping[str, Any], settings: Any) -> bool:
     return False
 
 
-def _maybe_pick(now: datetime, minute: int, contract: Mapping[str, Any], settings: Any) -> Optional[dict[str, Any]]:
+def _maybe_pick(
+    now: datetime,
+    minute: int,
+    contract: Mapping[str, Any],
+    settings: Any,
+    snapshots: Optional[Mapping[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
     global _last
     key = str(contract.get("key") or "")
     side = _side(contract.get("side"))
@@ -323,6 +405,9 @@ def _maybe_pick(now: datetime, minute: int, contract: Mapping[str, Any], setting
     if len(_open) >= max_open:
         return None
     flags = study_flags(feats, base["mom3Pct"], settings)
+    sym = str(contract.get("symbol") or "").upper()
+    snap = (snapshots or {}).get(sym)
+    day = {**_session_day(sym, snap, minute, settings), **index_read(sym, side, snap, settings)}
     pick_id = f"{key}@{now.strftime('%H:%M:%S')}"
     row = {
         "event": EVENT,
@@ -330,7 +415,7 @@ def _maybe_pick(now: datetime, minute: int, contract: Mapping[str, Any], setting
         "kind": "pick",
         "pickId": pick_id,
         "key": key,
-        "symbol": str(contract.get("symbol") or "").upper(),
+        "symbol": sym,
         "side": side,
         "strike": _num(contract.get("strike")),
         "premium": round(premium, 2),
@@ -340,6 +425,7 @@ def _maybe_pick(now: datetime, minute: int, contract: Mapping[str, Any], setting
         "spot": _num(contract.get("spot")),
         **base,
         **feats,
+        **day,
         "flags": flags,
         "signalCount": sum(1 for v in flags.values() if v),
     }
@@ -348,10 +434,16 @@ def _maybe_pick(now: datetime, minute: int, contract: Mapping[str, Any], setting
         "pickId": pick_id, "key": key, "side": side, "at": now, "premium": premium,
         "best": premium, "worst": premium, "bestAt": now, "checkpoints": {},
         "signalCount": row["signalCount"], "flags": flags,
+        "day": {k: day.get(k) for k in DAY_GROUPS},
     }
     _counts[f"picks{side}"] = _counts.get(f"picks{side}", 0) + 1
+    dt_key = str(day.get("dayType") or "unknown")
+    _counts["picksByDayType"][dt_key] = _counts["picksByDayType"].get(dt_key, 0) + 1
+    if day.get("expiryDay"):
+        _counts["picksExpiryDay"] += 1
     _last = {"at": now.isoformat(), "key": key, "offLowPct": base["offLowPct"],
-             "bookImbalance": feats.get("bookImbalance"), "signalCount": row["signalCount"]}
+             "bookImbalance": feats.get("bookImbalance"), "signalCount": row["signalCount"],
+             "dayType": day.get("dayType"), "expiryDay": day.get("expiryDay"), "indexRead": day.get("indexRead")}
     return row
 
 
@@ -377,6 +469,7 @@ def _followup_row(st: Mapping[str, Any], now: datetime, *, truncated: bool, sett
         "realMove": real,
         "signalCount": st["signalCount"],
         "flags": st["flags"],
+        **(st.get("day") or {}),
     }
 
 
@@ -406,8 +499,15 @@ def _follow(now: datetime, prices: Mapping[str, float], settings: Any) -> list[d
     return rows
 
 
-def observe_tape_batch(now: datetime, contracts: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Premium-tape hook: keep minute lows, log new base picks, close follow-ups. Never raises."""
+def observe_tape_batch(
+    now: datetime,
+    contracts: Iterable[Mapping[str, Any]],
+    snapshots: Optional[Mapping[str, Any]] = None,
+) -> list[dict[str, Any]]:
+    """Premium-tape hook: keep minute lows, log new base picks, close follow-ups. Never raises.
+
+    ``snapshots`` (symbol → live snapshot) only feed the day context stamped on a pick.
+    """
     try:
         s = _settings()
         if not enabled(s):
@@ -430,7 +530,7 @@ def observe_tape_batch(now: datetime, contracts: Iterable[Mapping[str, Any]]) ->
             if key not in prices:
                 continue
             _note_minute(key, minute, prices[key], keep)
-            pick = _maybe_pick(current, minute, c, s)
+            pick = _maybe_pick(current, minute, c, s, snapshots)
             if pick is not None:
                 rows.append(pick)
         return rows
@@ -470,6 +570,18 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         }
         for f in FLAG_NAMES
     }
+    def by_signals(ids: list[str]) -> dict[str, Any]:
+        return {str(n): rate([i for i in ids if int(picks[i].get("signalCount") or 0) == n])
+                for n in range(len(FLAG_NAMES) + 1)}
+
+    by_day: dict[str, dict[str, Any]] = {}
+    for field in DAY_GROUPS:
+        groups: dict[str, list[str]] = {}
+        for i, p in picks.items():
+            groups.setdefault(str(p.get(field)) if p.get(field) is not None else "unknown", []).append(i)
+        by_day[field] = {
+            g: {**rate(ids), "bySignalCount": by_signals(ids)} for g, ids in sorted(groups.items())
+        }
     return {
         "picks": len(picks),
         "followups": len(done),
@@ -477,6 +589,9 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         "bySide": by_side,
         "bySignalCount": by_count,
         "byFlag": by_flag,
+        "byDayType": by_day["dayType"],
+        "byExpiryDay": by_day["expiryDay"],
+        "byIndexRead": by_day["indexRead"],
     }
 
 
@@ -497,7 +612,7 @@ def status_summary(settings: Any = None, now: Optional[datetime] = None) -> dict
             "mom3MaxPct": float(getattr(s, "base_depth_shadow_mom3_max_pct", -3.6)),
             "oi5MinPct": float(getattr(s, "base_depth_shadow_oi5_min_pct", 5.6)),
         },
-        "today": dict(_counts),
+        "today": {**_counts, "picksByDayType": dict(_counts["picksByDayType"])},
         "openFollowups": len(_open),
         "contractsWithDepth": len(_depth),
         "last": _last,
