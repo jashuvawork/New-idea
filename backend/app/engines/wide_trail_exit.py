@@ -12,13 +12,9 @@ What it does, for EXPLOSIVE trades opened from ``start_hm`` (09:45, after the op
 * Once armed: the same exits are held back while the LTP is above peak × (1 − giveback_pct);
   at or below it the trade exits as ``wide_trail_peak_giveback``.
 * Profit floor: once the peak gain reaches the smaller of ``protect_max_pts`` (28 pts) and
-  ``protect_pct`` (8%) of the entry premium, the trade may not slide back for good below
-  entry × (1 + keep_pct) (+3%): it exits as ``wide_trail_profit_floor`` once the LTP has
-  stayed at or below that line for ``confirm_seconds`` (30 s), or at once at or below
-  entry × (1 + hard_pct) (+1%). A quick dip that climbs back above the keep line resets the
-  wait, so a runner that shakes out right after +8% keeps running (Dec 18 NIFTY 25800 CE:
-  sold 104.55 on a 3-minute dip after 112.0, then 115.9). Above the floor the wide trail
-  still holds the profit exits.
+  ``protect_pct`` (8%) of the entry premium, the trade may not slide back below
+  entry × (1 + keep_pct) (+2%): at or below that it exits as ``wide_trail_profit_floor``.
+  Above the floor the wide trail still holds the profit exits, so runners keep running.
   Replay Nov 02–Dec 17 (44 mega-projected EXPLOSIVE trades, ₹18k each): wins 10 → 25,
   Dec −₹14.0k → −₹9.6k, worst trade −₹5.5k → −₹3.2k, total +₹34.5k → +₹32.4k
   (3 of the 4 big November runners kept). Dec 17 NIFTY 25600 CE (190.2 → peak 210.75):
@@ -137,9 +133,7 @@ def profit_floor_levels(entry: float, peak: float, settings: Any = None) -> dict
     enabled = bool(getattr(settings, "wide_trail_profit_floor_enabled", True))
     pct = max(0.0, float(getattr(settings, "wide_trail_profit_floor_protect_pct", 8.0) or 0.0))
     cap = max(0.0, float(getattr(settings, "wide_trail_profit_floor_protect_max_pts", 28.0) or 0.0))
-    keep_pct = max(0.0, float(getattr(settings, "wide_trail_profit_floor_keep_pct", 3.0) or 0.0))
-    hard_pct = max(0.0, float(getattr(settings, "wide_trail_profit_floor_hard_pct", 1.0) or 0.0))
-    hard_pct = min(hard_pct, keep_pct)
+    keep_pct = max(0.0, float(getattr(settings, "wide_trail_profit_floor_keep_pct", 2.0) or 0.0))
     protect = entry * pct / 100.0
     if cap > 0:
         protect = min(protect, cap)
@@ -150,29 +144,7 @@ def profit_floor_levels(entry: float, peak: float, settings: Any = None) -> dict
         "protectPts": protect,
         "protected": protected,
         "keepLevel": round(entry * (1.0 + keep_pct / 100.0), 2) if protected else None,
-        "hardLevel": round(entry * (1.0 + hard_pct / 100.0), 2) if protected else None,
     }
-
-
-def _confirm_seconds(settings: Any) -> float:
-    try:
-        return max(0.0, float(getattr(settings, "wide_trail_profit_floor_confirm_seconds", 30.0) or 0.0))
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _seconds_below_keep(meta: dict[str, Any], local: datetime) -> float:
-    """Seconds the LTP has stayed at or below the keep line (starts the clock on first touch)."""
-    since = meta.get("profitFloorBelowSince")
-    if since:
-        try:
-            started = datetime.fromisoformat(str(since))
-            started = started.astimezone(IST) if started.tzinfo else started.replace(tzinfo=IST)
-            return max(0.0, (local - started).total_seconds())
-        except (TypeError, ValueError):
-            pass
-    meta["profitFloorBelowSince"] = local.isoformat()
-    return 0.0
 
 
 def _apply(
@@ -205,8 +177,6 @@ def _apply(
     floor = round(peak * (1.0 - give_pct / 100.0), 2) if armed else None
     pf = profit_floor_levels(entry, peak, settings)
     keep = pf["keepLevel"]
-    hard = pf["hardLevel"]
-    confirm_s = _confirm_seconds(settings)
     in_profit = evp > entry
     local = (now or _now()).astimezone(IST)
 
@@ -222,18 +192,12 @@ def _apply(
             "protectPts": pf["protectPts"],
             "protected": pf["protected"],
             "keepLevel": keep,
-            "hardLevel": hard,
-            "confirmSeconds": confirm_s,
         },
     })
     if armed and not meta.get("armedAt"):
         meta["armedAt"] = local.isoformat()
     if pf["protected"] and not meta.get("profitFloorAt"):
         meta["profitFloorAt"] = local.isoformat()
-    if keep is None or ltp > keep + 1e-9:
-        # Back above the keep line (or not protected) → a later dip starts a fresh wait.
-        meta.pop("profitFloorBelowSince", None)
-        meta.pop("profitFloorWait", None)
 
     def _close(reason: str) -> tuple[str, float]:
         _pts, inr = mark_to_market(entry, evp, int(trade.lots or 0), int(lot_mult or 0))
@@ -242,45 +206,20 @@ def _apply(
 
     out: tuple[Optional[str], float] = (exit_reason, pnl)
     protected = bool(exit_reason) and not is_profit_taking_reason(exit_reason)
-
-    def _hold() -> tuple[None, float]:
-        # Profit-taking exit while the wide trail / floor wait still holds → keep the trade.
-        meta["heldBack"] = int(meta.get("heldBack") or 0) + 1
-        meta["lastHeldBack"] = {"reason": exit_reason, "at": local.isoformat(), "ltp": round(ltp, 2)}
-        return None, 0.0
-
     if not protected:
         if armed and ltp <= floor + 1e-9:
             out = _close(WIDE_TRAIL_REASON)
         elif keep is not None and ltp <= keep + 1e-9 and (not exit_reason or in_profit):
-            # Gave back the gain to the keep line → bank it instead of riding to the stop /
-            # session close, unless it is a quick dip: above the hard line the LTP must stay
-            # at or below the keep line for confirm_s. An exit already firing at or below
-            # entry keeps its own reason (in_profit False → this branch is skipped).
-            below_s = _seconds_below_keep(meta, local)
-            if confirm_s <= 0:
-                trigger = "touch"
-            elif hard is not None and ltp <= hard + 1e-9:
-                trigger = "hard"
-            elif below_s >= confirm_s - 1e-9:
-                trigger = "confirmed"
-            else:
-                trigger = None
-            if trigger:
-                if exit_reason:
-                    meta["releasedReason"] = exit_reason
-                meta["profitFloorTrigger"] = trigger
-                meta["profitFloorBelowSeconds"] = round(below_s, 1)
-                out = _close(PROFIT_FLOOR_REASON)
-            else:
-                meta["profitFloorWait"] = {
-                    "since": meta.get("profitFloorBelowSince"),
-                    "seconds": round(below_s, 1),
-                    "ltp": round(ltp, 2),
-                }
-                out = _hold() if exit_reason else (None, 0.0)
+            # Gave back the gain to the +keep_pct floor → bank it instead of riding to the
+            # stop / session close. An exit already firing at or below entry keeps its reason.
+            if exit_reason:
+                meta["releasedReason"] = exit_reason
+            out = _close(PROFIT_FLOOR_REASON)
         elif exit_reason and in_profit:
-            out = _hold()
+            # Profit-taking exit while the wide trail still holds → keep the trade.
+            meta["heldBack"] = int(meta.get("heldBack") or 0) + 1
+            meta["lastHeldBack"] = {"reason": exit_reason, "at": local.isoformat(), "ltp": round(ltp, 2)}
+            out = (None, 0.0)
     ctx["wideTrail"] = meta
     trade.entryContext = ctx
     return out
@@ -325,9 +264,7 @@ def wide_trail_exit_summary(settings: Any = None) -> dict[str, Any]:
             "enabled": bool(getattr(settings, "wide_trail_profit_floor_enabled", True)),
             "protectPct": float(getattr(settings, "wide_trail_profit_floor_protect_pct", 8.0) or 0.0),
             "protectMaxPts": float(getattr(settings, "wide_trail_profit_floor_protect_max_pts", 28.0) or 0.0),
-            "keepPct": float(getattr(settings, "wide_trail_profit_floor_keep_pct", 3.0) or 0.0),
-            "hardPct": float(getattr(settings, "wide_trail_profit_floor_hard_pct", 1.0) or 0.0),
-            "confirmSeconds": _confirm_seconds(settings),
+            "keepPct": float(getattr(settings, "wide_trail_profit_floor_keep_pct", 2.0) or 0.0),
         },
         "reasons": [WIDE_TRAIL_REASON, PROFIT_FLOOR_REASON],
     }
