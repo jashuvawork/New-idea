@@ -2581,35 +2581,6 @@ class Settings(BaseSettings):
     wide_trail_exit_arm_pct: float = 30.0
     wide_trail_exit_giveback_pct: float = 25.0
     wide_trail_exit_start_hm: str = "09:45"
-    # Wide-trail profit floor (CE + PE alike, premium based; only where the wide trail applies).
-    # Once the peak gain reaches min(protect_max_pts, protect_pct % of entry), the trade may not
-    # slide back below entry × (1 + keep_pct %): at or below it, it exits as
-    # wide_trail_profit_floor. Above that the wide trail still holds the profit exits, so
-    # runners keep running. Owner's call Dec 18, replacing PR #1093 (8% rung arm, wide trail off).
-    # Replay Nov 02–Dec 17, 44 mega-projected EXPLOSIVE trades, ₹18k each:
-    #   now (wide trail, no floor)  +₹34.5k, wins 10/44, Dec −₹14.0k, worst −₹5.5k
-    #   #1093 (8%, wide trail off)   +₹5.9k, wins 25/44, Dec −₹7.2k  (sells Nov runners at +₹2k)
-    #   this floor (+2% after +8%)  +₹32.4k, wins 25/44, Dec −₹9.6k, worst −₹3.2k
-    # Keeps 3 of the 4 big November runners. +4% keep: +₹29.4k (cuts one more runner).
-    # Dec 17 NIFTY 25600 CE (190.2 → 210.75): sells ≈194 at 12:12 instead of the 15:15 close
-    # at 185.7 (1 lot −₹292 → ≈ +₹250 before charges). 0 for protect_pct disables the floor.
-    # Dip confirm (owner's call Dec 18): the first-touch +2% floor sold NIFTY 25800 CE at 104.55
-    # (entry 103.4, peak 112.0) on a 3-minute dip at 14:07; it bounced to 115.9 by 14:18. Now two
-    # lines: at or below entry × (1 + hard_pct %) the floor sells at once; between that and
-    # entry × (1 + keep_pct %) the LTP must stay at or below the keep line for confirm_seconds
-    # (reset when it climbs back above). confirm_seconds 0 = sell on the first touch (old rule).
-    # Replay on the 10-second premium tape, same 44 trades (₹18k each):
-    #   first touch +2% (live Dec 18)        +₹22.5k, 20 wins / 22 losses
-    #   keep +3%, hard +1%, 30 s confirm     +₹26.5k, 17 wins / 23 losses
-    # Keeps the two Nov 17 SENSEX CE runners that dipped right after +8% (+₹5.3k, +₹1.4k vs
-    # +₹350 each); the cost is a few +₹100–350 floor wins becoming ~₹0–(−₹400) exits.
-    # 20–60 s confirm and keep +2–3% with hard +1% all beat first touch (+₹2.7k to +₹4.8k).
-    wide_trail_profit_floor_enabled: bool = True
-    wide_trail_profit_floor_protect_pct: float = 8.0
-    wide_trail_profit_floor_protect_max_pts: float = 28.0
-    wide_trail_profit_floor_keep_pct: float = 3.0
-    wide_trail_profit_floor_hard_pct: float = 1.0
-    wide_trail_profit_floor_confirm_seconds: float = 30.0
     # Waive index lift-turn PE block when the PUT contract itself is ELITE/EXPLODING + hot v3.
     index_lift_turn_option_rip_waiver_enabled: bool = True
     index_lift_turn_option_rip_min_velocity_3s: float = 1.2
