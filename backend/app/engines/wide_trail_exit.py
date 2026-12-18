@@ -11,14 +11,6 @@ What it does, for EXPLOSIVE trades opened from ``start_hm`` (09:45, after the op
   the trade is in profit. Losing / at-entry exits are never held back.
 * Once armed: the same exits are held back while the LTP is above peak × (1 − giveback_pct);
   at or below it the trade exits as ``wide_trail_peak_giveback``.
-* Profit floor: once the peak gain reaches the smaller of ``protect_max_pts`` (28 pts) and
-  ``protect_pct`` (8%) of the entry premium, the trade may not slide back below
-  entry × (1 + keep_pct) (+2%): at or below that it exits as ``wide_trail_profit_floor``.
-  Above the floor the wide trail still holds the profit exits, so runners keep running.
-  Replay Nov 02–Dec 17 (44 mega-projected EXPLOSIVE trades, ₹18k each): wins 10 → 25,
-  Dec −₹14.0k → −₹9.6k, worst trade −₹5.5k → −₹3.2k, total +₹34.5k → +₹32.4k
-  (3 of the 4 big November runners kept). Dec 17 NIFTY 25600 CE (190.2 → peak 210.75):
-  sells ≈194 at 12:12 instead of riding to the 15:15 close at 185.7.
 
 Never touched: planned / adaptive stop loss, never-green and failed-launch cuts, emergency
 stop, the 15:15 session close, broker reconcile, user stops — any exit while the trade is not
@@ -36,7 +28,6 @@ from app.engines.paper_slippage import mark_to_market
 IST = ZoneInfo("Asia/Kolkata")
 
 WIDE_TRAIL_REASON = "wide_trail_peak_giveback"
-PROFIT_FLOOR_REASON = "wide_trail_profit_floor"
 
 # Exit families that take profit. Held back only while the trade is in profit.
 _PROFIT_TAKING_MARKERS = (
@@ -124,29 +115,6 @@ def wide_trail_applies(trade: Any, settings: Any = None) -> bool:
     return opened >= _hm(getattr(settings, "wide_trail_exit_start_hm", "09:45"), 585)
 
 
-def profit_floor_levels(entry: float, peak: float, settings: Any = None) -> dict[str, Any]:
-    """Profit-floor read for one trade: protect threshold (pts), whether it was reached, keep level.
-
-    Premium based — identical for CALL and PUT. ``keepLevel`` is None until protected.
-    """
-    settings = settings or get_settings()
-    enabled = bool(getattr(settings, "wide_trail_profit_floor_enabled", True))
-    pct = max(0.0, float(getattr(settings, "wide_trail_profit_floor_protect_pct", 8.0) or 0.0))
-    cap = max(0.0, float(getattr(settings, "wide_trail_profit_floor_protect_max_pts", 28.0) or 0.0))
-    keep_pct = max(0.0, float(getattr(settings, "wide_trail_profit_floor_keep_pct", 2.0) or 0.0))
-    protect = entry * pct / 100.0
-    if cap > 0:
-        protect = min(protect, cap)
-    protect = round(protect, 2)
-    protected = enabled and entry > 0 and protect > 0 and (peak - entry) >= protect - 1e-9
-    return {
-        "enabled": enabled,
-        "protectPts": protect,
-        "protected": protected,
-        "keepLevel": round(entry * (1.0 + keep_pct / 100.0), 2) if protected else None,
-    }
-
-
 def _apply(
     trade: Any,
     *,
@@ -175,8 +143,6 @@ def _apply(
     peak = max(entry, ltp, float(getattr(trade, "maxLtp", 0) or 0))
     armed = peak >= entry * (1.0 + arm_pct / 100.0) - 1e-9
     floor = round(peak * (1.0 - give_pct / 100.0), 2) if armed else None
-    pf = profit_floor_levels(entry, peak, settings)
-    keep = pf["keepLevel"]
     in_profit = evp > entry
     local = (now or _now()).astimezone(IST)
 
@@ -188,16 +154,9 @@ def _apply(
         "peak": round(peak, 2),
         "armed": armed,
         "floor": floor,
-        "profitFloor": {
-            "protectPts": pf["protectPts"],
-            "protected": pf["protected"],
-            "keepLevel": keep,
-        },
     })
     if armed and not meta.get("armedAt"):
         meta["armedAt"] = local.isoformat()
-    if pf["protected"] and not meta.get("profitFloorAt"):
-        meta["profitFloorAt"] = local.isoformat()
 
     def _close(reason: str) -> tuple[str, float]:
         _pts, inr = mark_to_market(entry, evp, int(trade.lots or 0), int(lot_mult or 0))
@@ -209,12 +168,6 @@ def _apply(
     if not protected:
         if armed and ltp <= floor + 1e-9:
             out = _close(WIDE_TRAIL_REASON)
-        elif keep is not None and ltp <= keep + 1e-9 and (not exit_reason or in_profit):
-            # Gave back the gain to the +keep_pct floor → bank it instead of riding to the
-            # stop / session close. An exit already firing at or below entry keeps its reason.
-            if exit_reason:
-                meta["releasedReason"] = exit_reason
-            out = _close(PROFIT_FLOOR_REASON)
         elif exit_reason and in_profit:
             # Profit-taking exit while the wide trail still holds → keep the trade.
             meta["heldBack"] = int(meta.get("heldBack") or 0) + 1
@@ -260,11 +213,5 @@ def wide_trail_exit_summary(settings: Any = None) -> dict[str, Any]:
         "givebackPct": float(getattr(settings, "wide_trail_exit_giveback_pct", 25.0) or 25.0),
         "appliesFrom": str(getattr(settings, "wide_trail_exit_start_hm", "09:45")),
         "strategy": "EXPLOSIVE",
-        "profitFloor": {
-            "enabled": bool(getattr(settings, "wide_trail_profit_floor_enabled", True)),
-            "protectPct": float(getattr(settings, "wide_trail_profit_floor_protect_pct", 8.0) or 0.0),
-            "protectMaxPts": float(getattr(settings, "wide_trail_profit_floor_protect_max_pts", 28.0) or 0.0),
-            "keepPct": float(getattr(settings, "wide_trail_profit_floor_keep_pct", 2.0) or 0.0),
-        },
-        "reasons": [WIDE_TRAIL_REASON, PROFIT_FLOOR_REASON],
+        "reasons": [WIDE_TRAIL_REASON],
     }

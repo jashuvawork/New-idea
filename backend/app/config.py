@@ -2581,22 +2581,6 @@ class Settings(BaseSettings):
     wide_trail_exit_arm_pct: float = 30.0
     wide_trail_exit_giveback_pct: float = 25.0
     wide_trail_exit_start_hm: str = "09:45"
-    # Wide-trail profit floor (CE + PE alike, premium based; only where the wide trail applies).
-    # Once the peak gain reaches min(protect_max_pts, protect_pct % of entry), the trade may not
-    # slide back below entry × (1 + keep_pct %): at or below it, it exits as
-    # wide_trail_profit_floor. Above that the wide trail still holds the profit exits, so
-    # runners keep running. Owner's call Dec 18, replacing PR #1093 (8% rung arm, wide trail off).
-    # Replay Nov 02–Dec 17, 44 mega-projected EXPLOSIVE trades, ₹18k each:
-    #   now (wide trail, no floor)  +₹34.5k, wins 10/44, Dec −₹14.0k, worst −₹5.5k
-    #   #1093 (8%, wide trail off)   +₹5.9k, wins 25/44, Dec −₹7.2k  (sells Nov runners at +₹2k)
-    #   this floor (+2% after +8%)  +₹32.4k, wins 25/44, Dec −₹9.6k, worst −₹3.2k
-    # Keeps 3 of the 4 big November runners. +4% keep: +₹29.4k (cuts one more runner).
-    # Dec 17 NIFTY 25600 CE (190.2 → 210.75): sells ≈194 at 12:12 instead of the 15:15 close
-    # at 185.7 (1 lot −₹292 → ≈ +₹250 before charges). 0 for protect_pct disables the floor.
-    wide_trail_profit_floor_enabled: bool = True
-    wide_trail_profit_floor_protect_pct: float = 8.0
-    wide_trail_profit_floor_protect_max_pts: float = 28.0
-    wide_trail_profit_floor_keep_pct: float = 2.0
     # Waive index lift-turn PE block when the PUT contract itself is ELITE/EXPLODING + hot v3.
     index_lift_turn_option_rip_waiver_enabled: bool = True
     index_lift_turn_option_rip_min_velocity_3s: float = 1.2

@@ -212,196 +212,6 @@ def test_kill_switch(side):
     assert _apply(t, 140.0, None, settings=s) == (None, 0.0)
 
 
-# --- profit floor: once up min(28 pts, 8%), never slide back below entry +2% -------------------
-
-def test_profit_floor_defaults():
-    s = Settings()
-    assert s.wide_trail_profit_floor_enabled is True
-    assert (
-        s.wide_trail_profit_floor_protect_pct,
-        s.wide_trail_profit_floor_protect_max_pts,
-        s.wide_trail_profit_floor_keep_pct,
-    ) == (8.0, 28.0, 2.0)
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_dec17_shape_banks_at_plus_2(side):
-    # Dec 17 NIFTY 25600 CE: entry 190.2, peak 210.75 (+10.8%), slid back through ~194 at 12:12
-    # and rode to the 15:15 close at 185.7. The PE mirror (same premiums) must behave the same.
-    t = _trade(side, entry=190.2, peak=210.75)
-    reason, pnl = _apply(t, 193.9, None)
-    assert reason == wte.PROFIT_FLOOR_REASON
-    assert pnl == pytest.approx((193.9 - 190.2) * 2 * 65)
-    wt = t.entryContext["wideTrail"]
-    assert wt["profitFloor"] == {"protectPts": 15.22, "protected": True, "keepLevel": 194.0}
-    assert wt["exit"] == wte.PROFIT_FLOOR_REASON and wt["armed"] is False
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_holds_above_keep_level(side):
-    # Above +2% the wide trail still holds profit exits — runners keep running.
-    t = _trade(side, entry=190.2, peak=210.75)
-    assert _apply(t, 196.0, "explosion_tp_rung_floor", pnl=377.0) == (None, 0.0)
-    assert _apply(t, 196.0, None) == (None, 0.0)
-    assert t.entryContext["wideTrail"]["heldBack"] == 1
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_not_protected_below_8pct(side):
-    t = _trade(side, entry=100.0, peak=107.9)
-    assert _apply(t, 101.0, None) == (None, 0.0)
-    assert t.entryContext["wideTrail"]["profitFloor"] == {
-        "protectPts": 8.0, "protected": False, "keepLevel": None,
-    }
-    assert "profitFloorAt" not in t.entryContext["wideTrail"]
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_protects_exactly_at_8pct(side):
-    t = _trade(side, entry=100.0, peak=108.0)
-    assert _apply(t, 102.0, None)[0] == wte.PROFIT_FLOOR_REASON
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_live_ltp_counts_toward_protect(side):
-    # The live tick can set the peak before maxLtp is stamped.
-    t = _trade(side, entry=100.0, peak=104.0)
-    assert _apply(t, 109.0, None) == (None, 0.0)
-    assert t.entryContext["wideTrail"]["profitFloor"]["protected"] is True
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_releases_held_profit_exit(side):
-    # A profit exit the wide trail would hold goes out at the floor, stamped as the floor.
-    t = _trade(side, entry=100.0, peak=115.0)
-    reason, pnl = _apply(t, 101.5, "explosion_tp_rung_floor", pnl=195.0)
-    assert reason == wte.PROFIT_FLOOR_REASON
-    assert pnl == pytest.approx(1.5 * 2 * 65)
-    assert t.entryContext["wideTrail"]["releasedReason"] == "explosion_tp_rung_floor"
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_dear_premium_caps_at_28_pts(side):
-    # ₹606.5 SENSEX premium: 8% would be 48.5 pts; the 28-pt cap sets the protect line.
-    t = _trade(side, entry=606.5, peak=606.5 + 27.0)
-    assert _apply(t, 610.0, None) == (None, 0.0)
-    assert t.entryContext["wideTrail"]["profitFloor"]["protected"] is False
-    t2 = _trade(side, entry=606.5, peak=606.5 + 28.0)
-    assert _apply(t2, 619.0, None) == (None, 0.0)  # keep level 618.63
-    reason, _ = _apply(t2, 618.5, None)
-    assert reason == wte.PROFIT_FLOOR_REASON
-    assert t2.entryContext["wideTrail"]["profitFloor"] == {
-        "protectPts": 28.0, "protected": True, "keepLevel": 618.63,
-    }
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_gap_below_entry_still_exits(side):
-    # A gap through the floor with no other exit firing still gets out.
-    t = _trade(side, entry=100.0, peak=112.0)
-    reason, pnl = _apply(t, 97.0, None)
-    assert reason == wte.PROFIT_FLOOR_REASON
-    assert pnl == pytest.approx(-3.0 * 2 * 65)
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_keeps_existing_exit_reason_below_entry(side):
-    t = _trade(side, entry=100.0, peak=112.0)
-    assert _apply(t, 99.0, "explosion_peak_fade_breakeven", pnl=-130.0) == (
-        "explosion_peak_fade_breakeven", -130.0,
-    )
-
-
-@pytest.mark.parametrize("side", SIDES)
-@pytest.mark.parametrize("reason", [
-    "explosion_planned_stop_hit",
-    "adaptive_stop_loss",
-    "live_session_market_close",
-    "explosion_no_progress",
-])
-def test_profit_floor_never_overrides_other_exits(side, reason):
-    t = _trade(side, entry=100.0, peak=115.0)
-    assert _apply(t, 101.0, reason, pnl=65.0) == (reason, 65.0)
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_after_plus_30_fires_before_giveback(side):
-    # Peak +32%: the −25% giveback line (99.0) sits below entry; the +2% floor fires first.
-    t = _trade(side, entry=100.0, peak=132.0)
-    assert _apply(t, 102.5, None) == (None, 0.0)
-    reason, _ = _apply(t, 101.8, None)
-    assert reason == wte.PROFIT_FLOOR_REASON
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_big_runner_still_uses_giveback(side):
-    t = _trade(side, entry=100.0, peak=200.0)
-    assert _apply(t, 160.0, None) == (None, 0.0)
-    reason, _ = _apply(t, 150.0, None)
-    assert reason == wte.WIDE_TRAIL_REASON
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_switch_off(side):
-    s = Settings(wide_trail_profit_floor_enabled=False)
-    t = _trade(side, entry=190.2, peak=210.75)
-    assert _apply(t, 193.9, None, settings=s) == (None, 0.0)
-    assert t.entryContext["wideTrail"]["profitFloor"]["protected"] is False
-    s0 = Settings(wide_trail_profit_floor_protect_pct=0.0)
-    t2 = _trade(side, entry=190.2, peak=210.75)
-    assert _apply(t2, 193.9, None, settings=s0) == (None, 0.0)
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_off_when_wide_trail_off(side):
-    s = Settings(wide_trail_exit_enabled=False)
-    t = _trade(side, entry=190.2, peak=210.75)
-    assert _apply(t, 193.9, None, settings=s) == (None, 0.0)
-    assert "wideTrail" not in t.entryContext
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_open_book_untouched(side):
-    t = _trade(side, entry=190.2, peak=210.75, opened=(9, 44))
-    assert _apply(t, 193.9, None) == (None, 0.0)
-    assert "wideTrail" not in t.entryContext
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_non_explosion_untouched(side):
-    t = _trade(side, entry=190.2, peak=210.75, strategy=StrategyType.SCALP)
-    assert _apply(t, 193.9, None) == (None, 0.0)
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_configurable(side):
-    s = Settings(wide_trail_profit_floor_protect_pct=10.0, wide_trail_profit_floor_keep_pct=4.0)
-    t = _trade(side, entry=100.0, peak=109.0)
-    assert _apply(t, 101.0, None, settings=s) == (None, 0.0)  # +9% < 10%: not protected
-    t2 = _trade(side, entry=100.0, peak=110.0)
-    assert _apply(t2, 104.5, None, settings=s) == (None, 0.0)  # keep level 104
-    assert _apply(t2, 103.9, None, settings=s)[0] == wte.PROFIT_FLOOR_REASON
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_profit_floor_stamps_protect_time_once(side):
-    t = _trade(side, entry=100.0, peak=110.0)
-    _apply(t, 105.0, None)
-    first = t.entryContext["wideTrail"]["profitFloorAt"]
-    assert first == NOW.isoformat()
-    _apply(t, 106.0, None)
-    assert t.entryContext["wideTrail"]["profitFloorAt"] == first
-
-
-def test_profit_floor_levels_helper():
-    s = Settings()
-    assert wte.profit_floor_levels(190.2, 210.75, s) == {
-        "enabled": True, "protectPts": 15.22, "protected": True, "keepLevel": 194.0,
-    }
-    assert wte.profit_floor_levels(190.2, 205.0, s)["protected"] is False
-    assert wte.profit_floor_levels(0.0, 10.0, s)["protected"] is False
-
-
 def test_reason_classifier():
     assert wte.is_profit_taking_reason("explosion_tp_rung_between_fade")
     assert wte.is_profit_taking_reason("explosion_profit_ladder_multiple_fast_fade")
@@ -415,9 +225,7 @@ def test_summary_for_status_page():
     s = wte.wide_trail_exit_summary(Settings())
     assert s == {
         "enabled": True, "armPct": 30.0, "givebackPct": 25.0, "appliesFrom": "09:45",
-        "strategy": "EXPLOSIVE",
-        "profitFloor": {"enabled": True, "protectPct": 8.0, "protectMaxPts": 28.0, "keepPct": 2.0},
-        "reasons": [wte.WIDE_TRAIL_REASON, wte.PROFIT_FLOOR_REASON],
+        "strategy": "EXPLOSIVE", "reasons": [wte.WIDE_TRAIL_REASON],
     }
 
 
@@ -457,7 +265,7 @@ def _loop_settings(**kw):
     )
 
 
-def _run_loop(trade, ltp, settings, explosion_exit=("explosion_tp_rung_floor", 650.0)):
+def _run_loop(trade, ltp, settings):
     from app.engines.auto_trader import _process_open_trades
 
     state = AutoTraderState(openPaperTrades=[trade])
@@ -469,7 +277,7 @@ def _run_loop(trade, ltp, settings, explosion_exit=("explosion_tp_rung_floor", 6
         with patch("app.engines.auto_trader.get_settings", return_value=settings), \
              patch("app.engines.auto_trader._risk_engine"), \
              patch("app.engines.auto_trader.evaluate_explosion_exit",
-                   return_value=explosion_exit), \
+                   return_value=("explosion_tp_rung_floor", 650.0)), \
              patch("app.engines.auto_trader.trade_store"), \
              patch("app.engines.auto_trader._checkpoint_open_trade_if_due"), \
              patch("app.engines.auto_trader.should_simulate_slippage", return_value=False), \
@@ -494,25 +302,3 @@ def test_loop_unchanged_when_off(side):
     t = _run_loop(_trade(side, peak=115.0), 105.0, _loop_settings(wide_trail_exit_enabled=False))
     assert t.status == "CLOSED"
     assert t.exitReason == "explosion_tp_rung_floor"
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_loop_profit_floor_closes_without_other_exit(side):
-    t = _run_loop(_trade(side, peak=115.0), 101.5, _loop_settings(), explosion_exit=(None, 0.0))
-    assert t.status == "CLOSED"
-    assert t.exitReason == wte.PROFIT_FLOOR_REASON
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_loop_profit_floor_releases_held_profit_exit(side):
-    t = _run_loop(_trade(side, peak=115.0), 101.5, _loop_settings())
-    assert t.status == "CLOSED"
-    assert t.exitReason == wte.PROFIT_FLOOR_REASON
-    assert t.entryContext["wideTrail"]["releasedReason"] == "explosion_tp_rung_floor"
-
-
-@pytest.mark.parametrize("side", SIDES)
-def test_loop_profit_floor_off_keeps_trade_open(side):
-    s = _loop_settings(wide_trail_profit_floor_enabled=False)
-    t = _run_loop(_trade(side, peak=115.0), 101.5, s, explosion_exit=(None, 0.0))
-    assert t.status == "OPEN"

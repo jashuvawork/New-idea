@@ -4118,11 +4118,6 @@ async def _process_open_trades(
                 lot_mult=lot_mult,
                 settings=settings,
             )
-            # broker_ctx was copied before the wide trail stamped its read; carry it over so
-            # the closed-trade journal shows the giveback / profit-floor levels.
-            wide_meta = (trade.entryContext or {}).get("wideTrail")
-            if isinstance(wide_meta, dict):
-                broker_ctx["wideTrail"] = wide_meta
 
         if not exit_reason:
             try:
