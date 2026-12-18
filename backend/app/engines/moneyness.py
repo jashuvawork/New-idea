@@ -58,6 +58,29 @@ def classify_moneyness(
     return "ITM" if strike > ref + tol else "OTM"
 
 
+def otm_non_expiry_allows(snap: SymbolSnapshot, depth: int) -> tuple[bool, dict[str, Any]]:
+    """OTM is executable except on the index's own expiry day (owner's policy, Dec 18).
+
+    On its weekly expiry an index trades ATM / ITM only. Every other day — and the other
+    index on that day — may buy up to ``otm_entry_non_expiry_max_steps`` strikes OTM.
+    Unknown expiry → treated as expiry (ATM / ITM only). CE and PE alike.
+    """
+    settings = get_settings()
+    if not bool(getattr(settings, "otm_entry_non_expiry_enabled", True)):
+        return False, {}
+    max_steps = max(0, int(getattr(settings, "otm_entry_non_expiry_max_steps", 2) or 0))
+    expiry = str(getattr(snap, "optionExpiry", "") or "")[:10]
+    if not expiry:
+        return False, {"otmNonExpiry": "expiry_unknown"}
+    from app.engines.expiry_day_guards import _today_str
+
+    if expiry == _today_str():
+        return False, {"otmNonExpiry": "expiry_day_atm_itm_only"}
+    if depth > max_steps:
+        return False, {"otmNonExpiry": f"too_deep_{depth}_max_{max_steps}"}
+    return True, {"otmNonExpiry": True, "otmNonExpiryMaxSteps": max_steps}
+
+
 def atm_itm_entry_allows(
     side: Side | str,
     strike: float,
@@ -65,7 +88,7 @@ def atm_itm_entry_allows(
     *,
     alert: Optional[dict[str, Any]] = None,
 ) -> tuple[bool, str, dict[str, Any]]:
-    """Hard execution policy: every order must be ATM or ITM."""
+    """Hard execution policy: ATM / ITM, plus near OTM on a non-expiry day for that index."""
     spot = float(snap.spot or 0)
     if spot <= 0:
         return False, "moneyness_spot_required", {}
@@ -80,6 +103,10 @@ def atm_itm_entry_allows(
         "strikeStepsFromAtm": _depth_steps(side, strike, spot, symbol, atm),
     }
     if money == "OTM":
+        non_expiry_ok, non_expiry_meta = otm_non_expiry_allows(snap, meta["strikeStepsFromAtm"])
+        meta.update(non_expiry_meta)
+        if non_expiry_ok:
+            return True, "ok", meta
         if isinstance(alert, dict) and bool(
             alert.get("buildingCoilPad") or alert.get("buildingCoilPadReady")
         ):

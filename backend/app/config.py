@@ -2797,6 +2797,12 @@ class Settings(BaseSettings):
     sensex_strike_step: float = 100.0
     banknifty_strike_step: float = 100.0
     moneyness_max_otm_steps: int = 2
+    # Owner's policy Dec 18: the expiry index on its own expiry day trades ATM / ITM only; on
+    # every other day (and the other index on that day) entries may be up to N strikes OTM.
+    # Dec 18 (NIFTY not expiry): the 10:00 NIFTY 25750 CE pick (2 strikes OTM, ELITE) was
+    # refused 17 times 10:02–10:06 as moneyness_atm_itm_only and the rip was missed.
+    otm_entry_non_expiry_enabled: bool = True
+    otm_entry_non_expiry_max_steps: int = 2
     expiry_explosion_max_otm_steps: int = 4
     moneyness_max_itm_steps: int = 2
     # Expiry-day ITM CE+PE monitor — cover most liquid ITM strikes on both sides
