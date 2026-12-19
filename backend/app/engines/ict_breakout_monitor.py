@@ -3073,10 +3073,21 @@ def _detect_local_swing_base(
     local_high = max(premiums)
     if local_low <= 0:
         return False, 0.0, 0.0
-    dump_pct = (local_high - local_low) / local_low * 100.0
     min_dump = float(getattr(settings, "ict_local_base_min_dump_pct", 25.0) or 25.0)
-    if dump_pct < min_dump:
-        return False, 0.0, 0.0
+    if bool(getattr(settings, "ict_local_base_require_dump_then_bounce", True)):
+        # A swing base is a dump INTO the low, then a bounce off it — in that order.
+        first_low_idx = min(i for i, p in enumerate(premiums) if p <= local_low * 1.001)
+        pre_low_high = max(premiums[: first_low_idx + 1])
+        dump_pct = (pre_low_high - local_low) / local_low * 100.0
+        if dump_pct < min_dump:
+            return False, 0.0, 0.0
+        min_bounce = float(getattr(settings, "ict_local_base_min_bounce_pct", 0.5) or 0.0)
+        if premium < local_low * (1.0 + min_bounce / 100.0):
+            return False, 0.0, 0.0  # still at / under the low — a falling knife, not a base
+    else:
+        dump_pct = (local_high - local_low) / local_low * 100.0
+        if dump_pct < min_dump:
+            return False, 0.0, 0.0
     # Low should be recent (in the back half of the window) — not a stale morning print.
     # With merged long history, accept when premium is still in an early expansion
     # off that low (≤65% pad) even if the trough is early in the series.
