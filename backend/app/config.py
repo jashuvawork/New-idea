@@ -4591,7 +4591,9 @@ class Settings(BaseSettings):
     entry_min_chart_confidence_from_hm: str = "09:45"
     # Half size between the floor and 90 (CE = PE). Same 55 trades: 75–90 won 15/23 and lost
     # per lot in live; 90+ won 18/20. Every trade was going in at full budget regardless.
-    entry_half_size_chart_confidence_enabled: bool = True
+    # OFF (Dec 19, owner): with small capital, halving lots means a 1–2 lot trade cannot be
+    # sized down usefully; keep the full budget on every trade as before. Floor at 75 stays.
+    entry_half_size_chart_confidence_enabled: bool = False
     entry_half_size_chart_confidence_below: float = 90.0
     all_day_min_rank_score: float = 68.0
     # Was 58; rescale(58)≈46.8.

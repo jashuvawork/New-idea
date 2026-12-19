@@ -56,12 +56,19 @@ from app.engines.auto_trader import entry_chart_confidence_lots
     [(4, 80.0, 2), (5, 89.9, 2), (2, 75.0, 1), (1, 80.0, 1), (4, 90.0, 4), (4, 99.0, 4), (4, 0.0, 4)],
 )
 def test_half_size_band(side, lots, conf, expected):
-    assert entry_chart_confidence_lots(lots, conf, NOON, Settings()) == expected
+    assert entry_chart_confidence_lots(lots, conf, NOON, Settings(entry_half_size_chart_confidence_enabled=True)) == expected
 
 
 @pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
 def test_half_size_off_in_open_window_and_by_switch(side):
     open_time = datetime(2026, 12, 21, 9, 30, tzinfo=IST)
-    assert entry_chart_confidence_lots(4, 80.0, open_time, Settings()) == 4
-    off = Settings(entry_half_size_chart_confidence_enabled=False)
+    on = Settings(entry_half_size_chart_confidence_enabled=True)
+    assert entry_chart_confidence_lots(4, 80.0, open_time, on) == 4
+    off = Settings()
     assert entry_chart_confidence_lots(4, 80.0, NOON, off) == 4
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+def test_half_size_off_by_default_full_budget(side):
+    assert Settings().entry_half_size_chart_confidence_enabled is False
+    assert entry_chart_confidence_lots(4, 80.0, NOON, Settings()) == 4
