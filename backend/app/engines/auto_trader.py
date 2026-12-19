@@ -2655,6 +2655,11 @@ async def _open_from_candidate(
     if entry_chart_conf <= 0:
         from app.engines.chart_exit_levels import chart_trade_confidence
         entry_chart_conf, _ = chart_trade_confidence(snap, candidate.side)
+    conf_floor_blocked, conf_floor_reason = entry_chart_confidence_floor_blocks(
+        entry_chart_conf, datetime.now(IST), settings,
+    )
+    if conf_floor_blocked:
+        return False, conf_floor_reason
 
     ctx_extra: dict[str, Any] = {
         "selectionScore": round(candidate.score, 2),
@@ -4354,6 +4359,24 @@ async def _process_open_trades(
 
     state.openPaperTrades = [t for t in state.openPaperTrades if t.status == "OPEN"]
     return skipped
+
+
+def entry_chart_confidence_floor_blocks(
+    chart_confidence: float, now: datetime, settings: Any,
+) -> tuple[bool, str]:
+    """Block entries whose chart confidence is under the floor (same rule for CE and PE)."""
+    if not bool(getattr(settings, "entry_min_chart_confidence_enabled", True)):
+        return False, ""
+    floor = float(getattr(settings, "entry_min_chart_confidence", 75.0) or 0)
+    if floor <= 0:
+        return False, ""
+    start = str(getattr(settings, "entry_min_chart_confidence_from_hm", "09:45") or "09:45")
+    if now.astimezone(IST).strftime("%H:%M") < start:
+        return False, ""
+    conf = float(chart_confidence or 0)
+    if conf <= 0 or conf >= floor:
+        return False, ""
+    return True, f"chart_confidence_below_entry_min ({conf:.1f} < {floor:.0f})"
 
 
 async def process_exits_only(
