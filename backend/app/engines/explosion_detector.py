@@ -139,6 +139,9 @@ class ArmedBaseAnchor:
     sample_count: int
     span_seconds: float
     range_pct: float
+    # Session low when this base was armed. A lower low that already existed then (e.g.
+    # an older day low below a newer coil) is not a break of this base.
+    session_low_at_arm: float = 0.0
 
     def to_dict(self, premium: float = 0.0) -> dict[str, Any]:
         move = (
@@ -1259,13 +1262,23 @@ def _session_low_proof(
     live: float,
     now: datetime,
     settings: Any,
+    reset_after: Optional[datetime] = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Has the session low earned "base" status? Real proof from the tape near the low.
 
     Earned when no print at/below the low for ``hold`` seconds, or the premium has already
-    bounced ``proven_bounce`` % off it. Proof fields are what the tape actually shows within
-    2% of the low (never invented).
+    bounced ``proven_bounce`` % off it, AND the tape shows at least ``min_samples`` prints
+    within 2% of the low. Only prints after ``reset_after`` (base break / trade close)
+    count. Proof fields are what the tape actually shows (never invented).
+
+    ``proof["timingOk"]`` is the hold/bounce half alone; ``proof["supported"]`` is the
+    sample half alone, so callers can tell a fresh undercut from an unseen old low.
     """
+    if reset_after is not None:
+        rows = [(ts, v) for ts, v in rows if ts > reset_after]
+    min_support = max(
+        1, int(getattr(settings, "ict_armed_base_session_low_min_samples", 1) or 1)
+    )
     hold = max(0.0, float(getattr(settings, "ict_armed_base_session_low_hold_seconds", 60.0) or 0.0))
     bounce_pct = max(0.0, float(getattr(settings, "ict_armed_base_session_low_proven_bounce_pct", 5.0) or 0.0))
     near = [(ts, v) for ts, v in rows if 0 < v <= sess_low * 1.02]
@@ -1292,7 +1305,11 @@ def _session_low_proof(
             "range_pct": 0.0,
         }
     proof["held_seconds"] = held_s
-    return (held_s >= hold or bounced), proof
+    timing_ok = held_s >= hold or bounced
+    supported = int(proof["sample_count"]) >= min_support
+    proof["timingOk"] = timing_ok
+    proof["supported"] = supported
+    return (timing_ok and supported), proof
 
 
 def armed_base_anchor(
@@ -1342,7 +1359,11 @@ def armed_base_anchor(
     base_broken = False
     if honest and current is not None and sess_low > 0:
         brk = max(0.0, float(getattr(settings, "ict_armed_base_break_pct", 2.0) or 2.0))
-        if sess_low < current.premium * (1.0 - brk / 100.0):
+        new_low_since_arm = not (
+            current.session_low_at_arm > 0
+            and sess_low >= current.session_low_at_arm - 1e-9
+        )
+        if new_low_since_arm and sess_low < current.premium * (1.0 - brk / 100.0):
             # Support failed: drop the base and its proof. A replacement must earn its own.
             _armed_base_anchors.pop(key, None)
             _armed_candidate_evidence.pop(key, None)
@@ -1459,7 +1480,9 @@ def armed_base_anchor(
             settings=settings,
         ):
             if honest:
-                earned, proof = _session_low_proof(rows, sess_low, live, now, settings)
+                earned, proof = _session_low_proof(
+                    rows, sess_low, live, now, settings, reset_after=reset_after
+                )
                 if earned:
                     candidate = ArmedBaseAnchor(
                         premium=float(sess_low),
@@ -1500,7 +1523,9 @@ def armed_base_anchor(
             and live > 0
             and candidate.premium > sess_low
         ):
-            swap_ok, swap_proof = _session_low_proof(rows, sess_low, live, now, settings)
+            swap_ok, swap_proof = _session_low_proof(
+                rows, sess_low, live, now, settings, reset_after=reset_after
+            )
         if (
             swap_ok
             and bool(getattr(settings, "ict_armed_base_session_low_arm_enabled", True))
@@ -1541,7 +1566,8 @@ def armed_base_anchor(
                     span_seconds=max(candidate.span_seconds, min_span),
                     range_pct=0.0,
                 )
-        elif not swap_ok:
+        elif not swap_ok and not (swap_proof or {}).get("timingOk", False):
+            # (An old low with no supporting prints is not an undercut: keep the coil.)
             brk = max(0.0, float(getattr(settings, "ict_armed_base_break_pct", 2.0) or 2.0))
             if sess_low < candidate.premium * (1.0 - brk / 100.0):
                 # A fresh low has already undercut this coil: it is not support.
@@ -1549,6 +1575,7 @@ def armed_base_anchor(
                 unproven_low = True
     if current is None and candidate is not None:
         current = candidate
+        current.session_low_at_arm = sess_low
         _armed_base_anchors[key] = current
     elif current is not None and candidate is not None:
         ratchet = max(
@@ -1558,6 +1585,7 @@ def armed_base_anchor(
         if candidate.premium <= current.premium * (1.0 - ratchet / 100.0):
             candidate.armed_at = current.armed_at
             candidate.expires_at = now + timedelta(seconds=horizon)
+            candidate.session_low_at_arm = sess_low
             current = candidate
             _armed_base_anchors[key] = current
 
@@ -1582,9 +1610,16 @@ def armed_base_anchor(
             session_peak=sess_peak,
             settings=settings,
         ):
+            proof: Optional[dict[str, Any]] = None
             if honest:
-                # Only a small undercut (< break_pct) reaches here; keep real proof.
-                _, proof = _session_low_proof(rows, sess_low, live, now, settings)
+                # A small fresh undercut, or an older lower low. Pull the base down only
+                # when the tape actually shows prints near that low (never zero support).
+                _, proof = _session_low_proof(
+                    rows, sess_low, live, now, settings, reset_after=reset_after
+                )
+            if proof is not None and not proof.get("supported"):
+                pass  # unseen low: keep the armed coil as it is
+            elif proof is not None:
                 current = ArmedBaseAnchor(
                     premium=float(sess_low),
                     armed_at=current.armed_at,
@@ -1597,6 +1632,7 @@ def armed_base_anchor(
                         float(proof["range_pct"]),
                         (current.premium - sess_low) / sess_low * 100.0,
                     ),
+                    session_low_at_arm=sess_low,
                 )
             else:
                 current = ArmedBaseAnchor(
