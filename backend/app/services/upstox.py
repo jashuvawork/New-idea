@@ -395,6 +395,14 @@ class UpstoxError(Exception):
     pass
 
 
+def _list_or_raise(data: Any, what: str, strict: bool) -> list[dict[str, Any]]:
+    if isinstance(data, list):
+        return data
+    if data is None or not strict:
+        return []
+    raise UpstoxError(f"Upstox {what} response unreadable ({type(data).__name__})")
+
+
 class UpstoxClient:
     BASE_URL = "https://api.upstox.com/v2"
     V3_BASE_URL = "https://api.upstox.com/v3"
@@ -945,17 +953,27 @@ class UpstoxClient:
         _cache_set(cache_key, data)
         return data
 
-    async def get_positions(self, *, bypass_cooldown: bool = False) -> list[dict[str, Any]]:
-        """Open positions. ``bypass_cooldown`` is for exits only (a stop must not wait 45 s)."""
+    async def get_positions(
+        self, *, bypass_cooldown: bool = False, strict: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Open positions. ``bypass_cooldown`` is for exits only (a stop must not wait 45 s).
+
+        ``strict`` (exits): an unreadable body raises instead of looking like a flat book.
+        """
         data = await self._get(
             "/portfolio/short-term-positions", bypass_cooldown=bypass_cooldown,
         )
-        return data if isinstance(data, list) else []
+        return _list_or_raise(data, "positions", strict)
 
-    async def get_order_book(self, *, bypass_cooldown: bool = False) -> list[dict[str, Any]]:
-        """Today's orders. ``bypass_cooldown`` is for exits only (a stop must not wait 45 s)."""
+    async def get_order_book(
+        self, *, bypass_cooldown: bool = False, strict: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Today's orders. ``bypass_cooldown`` is for exits only (a stop must not wait 45 s).
+
+        ``strict`` (exits): an unreadable body raises instead of looking like no orders.
+        """
         data = await self._get("/order/retrieve-all", bypass_cooldown=bypass_cooldown)
-        return data if isinstance(data, list) else []
+        return _list_or_raise(data, "order book", strict)
 
     async def cancel_order(self, order_id: str) -> dict[str, Any]:
         """Cancel one open order (used for an unfilled live entry)."""

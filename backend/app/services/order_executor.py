@@ -55,6 +55,29 @@ async def live_order_fill(client: UpstoxClient, order_id: str) -> dict[str, Any]
     return {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0, "statusMessage": ""}
 
 
+async def exit_orders_blended_fill(
+    client: UpstoxClient, order_ids: list[str],
+) -> tuple[float, float]:
+    """(total filled quantity, quantity-weighted average) across several SELL order ids.
+
+    A stuck exit that was cancelled after a partial fill, then re-sent for the rest,
+    sells one position in two orders. Booking the last order's average on the whole
+    lot count misstates the realised P&L (65 @ 96 + 65 @ 102 is -₹130, not +₹260).
+    """
+    wanted = {str(o) for o in order_ids if o}
+    total_qty = 0.0
+    total_value = 0.0
+    for order in await _exit_broker_call(client, "get_order_book"):
+        if not isinstance(order, dict) or str(order.get("order_id") or "") not in wanted:
+            continue
+        qty = _num(order, "filled_quantity")
+        avg = _num(order, "average_price")
+        if qty > 0 and avg > 0:
+            total_qty += qty
+            total_value += qty * avg
+    return total_qty, (total_value / total_qty if total_qty > 0 else 0.0)
+
+
 def _status_message(order: dict[str, Any]) -> str:
     for key in ("status_message", "status_message_raw", "statusMessage"):
         raw = order.get(key)
@@ -243,15 +266,23 @@ async def _exit_broker_call(client: Any, method: str) -> list[dict[str, Any]]:
 
     fn = getattr(client, method)
     try:
-        if "bypass_cooldown" in inspect.signature(fn).parameters:
-            rows = await fn(bypass_cooldown=True)
-        else:
-            rows = await fn()
+        params = inspect.signature(fn).parameters
+        kwargs: dict[str, Any] = {}
+        if "bypass_cooldown" in params:
+            kwargs["bypass_cooldown"] = True
+        if "strict" in params:
+            kwargs["strict"] = True
+        rows = await fn(**kwargs)
     except UpstoxError:
         raise
     except httpx.HTTPError as exc:
         raise UpstoxError(f"Upstox {method} failed during exit: {exc}") from exc
-    return rows if isinstance(rows, list) else []
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        # A dict/str here is an error body, not an empty book: never treat it as flat.
+        raise UpstoxError(f"Upstox {method} response unreadable during exit")
+    return rows
 
 
 def trade_bought_live(trade: PaperTrade) -> bool:
@@ -265,36 +296,70 @@ def trade_bought_live(trade: PaperTrade) -> bool:
     return mode in ("", "LIVE")
 
 
-async def broker_long_quantity(client: Any, instrument_key: str) -> int:
-    """Net long quantity Upstox actually holds for one instrument (0 if flat or short)."""
-    qty = 0
-    for row in await _exit_broker_call(client, "get_positions"):
+# Strategy orders are intraday ("I"). Units held under another product (delivery /
+# MTF) cannot be closed by an intraday SELL and must not count as sellable.
+STRATEGY_ORDER_PRODUCT = "I"
+
+
+def _norm_instrument_key(value: Any) -> str:
+    return str(value or "").strip().replace(":", "|").upper()
+
+
+def _strategy_position_rows(rows: Any, instrument_key: str) -> list[dict[str, Any]]:
+    """Positions rows for one instrument under the strategy product, read strictly.
+
+    An unreadable response must never look like a flat book: a flat answer closes the
+    local trade while the real option can still be open at the broker.
+    """
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        raise UpstoxError(f"Upstox positions response unreadable ({type(rows).__name__})")
+    want = _norm_instrument_key(instrument_key)
+    out: list[dict[str, Any]] = []
+    for row in rows:
         if not isinstance(row, dict):
+            raise UpstoxError("Upstox positions row unreadable")
+        key = _norm_instrument_key(
+            row.get("instrument_token") or row.get("instrument_key") or row.get("instrumentKey")
+        )
+        if not key or key != want:
             continue
-        key = str(row.get("instrument_token") or row.get("instrument_key") or row.get("instrumentKey") or "")
-        if key != instrument_key:
+        product = str(row.get("product") or "").strip().upper()
+        if product and product != STRATEGY_ORDER_PRODUCT:
             continue
+        raw_qty = row.get("quantity")
         try:
-            qty += int(float(row.get("quantity") or 0))
+            float(raw_qty)
         except (TypeError, ValueError):
-            continue
-    return max(0, qty)
+            raise UpstoxError(
+                f"Upstox position quantity unreadable for {instrument_key}: {raw_qty!r}"
+            ) from None
+        out.append(row)
+    return out
+
+
+async def broker_long_quantity(client: Any, instrument_key: str) -> int:
+    """Net long intraday quantity Upstox holds for one instrument (0 if flat or short).
+
+    Raises UpstoxError when the response cannot be read (never reports 0 on garbage).
+    """
+    qty, _avg = await broker_long_position(client, instrument_key)
+    return qty
 
 
 async def broker_long_position(client: Any, instrument_key: str) -> tuple[int, float]:
-    """(net long quantity, broker average buy price) Upstox holds for one instrument."""
+    """(net long intraday quantity, broker average buy price) for one instrument.
+
+    Raises UpstoxError when the response cannot be read (never reports 0 on garbage).
+    """
+    rows = _strategy_position_rows(
+        await _exit_broker_call(client, "get_positions"), instrument_key,
+    )
     qty = 0
     avg = 0.0
-    for row in await _exit_broker_call(client, "get_positions"):
-        if not isinstance(row, dict):
-            continue
-        key = str(row.get("instrument_token") or row.get("instrument_key") or row.get("instrumentKey") or "")
-        if key != instrument_key:
-            continue
-        try:
-            qty += int(float(row.get("quantity") or 0))
-        except (TypeError, ValueError):
-            continue
+    for row in rows:
+        qty += int(float(row.get("quantity")))
         for k in ("buy_price", "average_price", "day_buy_price"):
             try:
                 v = float(row.get(k) or 0)

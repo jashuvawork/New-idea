@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     news_upstox_positions_enabled: bool = True
 
     # Safety
+    # POST /api/execution/scalp-order sends a live BUY straight to the broker: no entry
+    # gates, no stop budget / exposure checks, and the position is not registered for
+    # strategy exits. Off unless the owner explicitly turns it on.
+    manual_scalp_orders_enabled: bool = False
     enable_live_trading: bool = False
     paper_trading: bool = True
     # When true, live uses the same entry slippage lot-sizing and gate flags as paper.
