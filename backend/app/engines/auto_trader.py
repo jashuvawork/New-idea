@@ -5160,6 +5160,23 @@ async def _process_locked(
                 "reason": standdown_reason,
                 "message": "Plain chop afternoon stand-down — no new entries",
             })
+        else:
+            from app.engines.chop_day_guards import sideways_afternoon_standdown_active
+
+            standdown, sideways_reason, _sideways_meta = sideways_afternoon_standdown_active(
+                snapshots,
+            )
+            if standdown:
+                skipped.append({
+                    "symbol": "SESSION",
+                    "reason": sideways_reason,
+                    "message": "Index stuck sideways this afternoon — no new entries "
+                    + ", ".join(
+                        f"{sym} {r.get('movePct', 0):+.2f}% eff {r.get('efficiency', 0):.2f}"
+                        for sym, r in (_sideways_meta.get("sidewaysIndex") or {}).items()
+                        if isinstance(r, dict)
+                    ),
+                })
         cap_hit, cap_reason, cap_meta = resolve_daily_trade_cap(state, snapshots)
         cap_elite_only = bool(cap_meta.get("dailyCapEliteOnly"))
         daily_loss_expiry_top_only = bool(profit_gate.dailyLossStopExpiryTopOnly)

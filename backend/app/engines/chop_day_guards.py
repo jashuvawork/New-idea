@@ -597,6 +597,107 @@ def plain_chop_afternoon_standdown_active(
     return True, "plain_chop_afternoon_standdown", meta
 
 
+def index_session_sideways_read(
+    candles_5m: list[Any] | None,
+    spot: float = 0.0,
+    *,
+    now: Any = None,
+) -> dict[str, Any] | None:
+    """How far the index got from today's open vs how much it travelled (5m closes).
+
+    efficiency = |price − open| / sum of 5m close-to-close moves since 09:15. A trending
+    day keeps it well above 0.2; an index that swings up and down around its open sits
+    near 0. Returns None when today's bars are missing.
+    """
+    from app.engines.index_candle_rollover import _candle_ts, _row_close, cash_session_candles
+
+    rows = cash_session_candles(candles_5m, now)
+    if not rows:
+        return None
+    rows = sorted(rows, key=lambda r: _candle_ts(r))
+    first = rows[0]
+    try:
+        if isinstance(first, (list, tuple)) and len(first) >= 5:
+            day_open = float(first[1] or 0)
+        elif isinstance(first, dict):
+            day_open = float(first.get("open") or first.get("o") or 0)
+        else:
+            day_open = 0.0
+    except (TypeError, ValueError):
+        day_open = 0.0
+    closes = [c for c in (_row_close(r) for r in rows) if c > 0]
+    if day_open <= 0 or not closes:
+        return None
+    price = float(spot or 0) or closes[-1]
+    points = [day_open, *closes[:-1], price]
+    path = sum(abs(b - a) for a, b in zip(points, points[1:]))
+    move_pct = (price - day_open) / day_open * 100.0
+    efficiency = abs(price - day_open) / path if path > 0 else 0.0
+    return {
+        "open": round(day_open, 2),
+        "price": round(price, 2),
+        "movePct": round(move_pct, 3),
+        "efficiency": round(efficiency, 3),
+        "bars": len(rows),
+    }
+
+
+def sideways_afternoon_standdown_active(
+    snapshots: dict[str, SymbolSnapshot],
+    *,
+    settings: Any = None,
+    candles_for: Any = None,
+    now: Any = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Stop new entries after the cutoff when every live index is stuck sideways.
+
+    The breadth / regime chop read missed the sideways index days of Nov 25–Dec 14 (they
+    were stamped TREND_EXPANSION), so the plain-chop stand-down never fired. This reads
+    the index path itself. Side-agnostic: it blocks CALL and PUT entries alike.
+    """
+    settings = settings or get_settings()
+    meta: dict[str, Any] = {}
+    if not bool(getattr(settings, "sideways_afternoon_standdown_enabled", True)):
+        return False, "ok", meta
+    after = int(getattr(settings, "sideways_afternoon_standdown_after_minute", 780) or 780)
+    if _minutes_now() < after:
+        return False, "ok", meta
+    max_eff = float(getattr(settings, "sideways_afternoon_max_efficiency", 0.15) or 0.15)
+    max_move = float(getattr(settings, "sideways_afternoon_max_move_pct", 0.5) or 0.5)
+    if candles_for is None:
+        from app.engines.index_chart_candles import cached_snapshot_index_candles
+
+        def candles_for(sym: str) -> list[Any]:
+            return cached_snapshot_index_candles(sym, settings=settings)[0]
+
+    live = [s for s in snapshots.values() if getattr(s, "dataAvailable", False)]
+    if not live:
+        return False, "ok", meta
+    reads: dict[str, Any] = {}
+    for snap in live:
+        sym = str(snap.symbol or "").upper()
+        try:
+            read = index_session_sideways_read(
+                candles_for(sym), float(getattr(snap, "spot", 0) or 0), now=now,
+            )
+        except Exception:
+            read = None
+        if read is None:
+            meta["sidewaysIndex"] = {sym: "no_candles"}
+            return False, "ok", meta  # unknown → never block
+        reads[sym] = read
+        if read["efficiency"] >= max_eff or abs(read["movePct"]) >= max_move:
+            meta["sidewaysIndex"] = reads
+            return False, "ok", meta
+    meta.update({
+        "sidewaysIndex": reads,
+        "standdownAfterMinute": after,
+        "maxEfficiency": max_eff,
+        "maxMovePct": max_move,
+    })
+    return True, "sideways_index_afternoon_standdown", meta
+
+
 def daily_trade_cap(state: AutoTraderState, snapshots: dict[str, SymbolSnapshot]) -> tuple[int, str]:
     """Max closed trades allowed today under chop / expiry rules."""
     from app.engines.expiry_day_guards import expiry_trade_cap, is_expiry_session

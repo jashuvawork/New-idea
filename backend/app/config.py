@@ -534,6 +534,19 @@ class Settings(BaseSettings):
     plain_chop_afternoon_standdown_enabled: bool = True
     plain_chop_afternoon_standdown_after_minute: int = 13 * 60 + 30
     plain_chop_day_modes_csv: str = "CHOP DAY,CHOP (PRE-10)"
+    # Sideways-index afternoon stand-down (CE+PE alike): from 13:00, no new entries while
+    # every live index sits within ±0.5% of its open AND its 5m path efficiency
+    # (|price − open| / distance travelled) is under 0.15. The breadth/regime chop read
+    # stamped the sideways days of Nov 25–Dec 14 TREND_EXPANSION, so the plain-chop
+    # stand-down never fired. Nov 2–Dec 18 live book, 13:00+ entries: it would have
+    # blocked 5 losers (−₹12.0k per lot: Nov 9, Nov 25, Nov 26, Dec 8, Dec 14) and 2
+    # winners (+₹2.6k per lot: Nov 2, Nov 13); every trend-day afternoon winner passes.
+    # Index tape 13:00–14:45: a ≥0.35% move within 60 min followed 27% of flagged
+    # moments vs 43% of the rest. Same trade set for efficiency 0.11–0.20, move 0.4–0.7%.
+    sideways_afternoon_standdown_enabled: bool = True
+    sideways_afternoon_standdown_after_minute: int = 13 * 60
+    sideways_afternoon_max_efficiency: float = 0.15
+    sideways_afternoon_max_move_pct: float = 0.5
     chop_rally_day_modes_csv: str = "CHOP + RALLY,MOMENTUM RALLY"
     # Midday chop window + post-win + different strike: block explosion ladder; waive fresh sudden lift / #866 / adjacent peak-keep.
     chop_midday_post_win_different_strike_block_enabled: bool = True
