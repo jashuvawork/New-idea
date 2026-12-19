@@ -4155,7 +4155,37 @@ async def _process_open_trades(
         if needs_broker_exit and not broker_ctx.get("brokerExitOrderId"):
             try:
                 trade.exitReason = exit_reason
+                send_live = False
                 if is_live:
+                    from app.services.order_executor import broker_long_quantity, trade_bought_live
+
+                    if trade_bought_live(trade):
+                        send_live = True
+                    else:
+                        # Live mode, but no live BUY on record (opened in paper, or the buy
+                        # was never confirmed). Sell only what Upstox actually holds; if it
+                        # holds nothing, close on paper — never sell a position we don't own.
+                        held = await broker_long_quantity(
+                            client, str(broker_ctx.get("instrumentKey") or ""),
+                        )
+                        lot_size = int(broker_ctx.get("lotSize") or lot_mult)
+                        expected = int(broker_ctx.get("brokerQuantity") or trade.lots * lot_size)
+                        broker_ctx["exitBrokerCheck"] = {
+                            "reason": "no_live_buy_record",
+                            "brokerHeldQty": held,
+                            "expectedQty": expected,
+                        }
+                        if held > 0:
+                            broker_ctx["brokerQuantity"] = min(held, expected)
+                            send_live = True
+                        else:
+                            logger.warning(
+                                "Exit %s %s %s: no live buy on record and broker holds none — "
+                                "closing on paper, no SELL sent",
+                                trade.symbol, trade.side, trade.strike,
+                            )
+                        trade.entryContext = broker_ctx
+                if send_live:
                     existing_exit_id = await find_existing_exit_order(client, trade)
                     exit_result = (
                         {"order_id": existing_exit_id, "reconciled": True}
@@ -4198,12 +4228,12 @@ async def _process_open_trades(
                     )
                     eval_premium = sim_fill
                 broker_ctx["brokerExitOrderId"] = exit_result.get("order_id")
-                broker_ctx["brokerExitSimulated"] = use_parity
+                broker_ctx["brokerExitSimulated"] = not send_live
                 trade.entryContext = broker_ctx
                 # Persist the broker acknowledgement while the trade is still OPEN.
                 # A crash after this checkpoint restores the exit id and cannot sell twice.
                 trade_store.record_trade_mark(trade)
-                if is_live:
+                if send_live:
                     state.liveOrdersPlaced += 1
             except UpstoxError as e:
                 _release_exit_claim(trade.id, exit_claim)
