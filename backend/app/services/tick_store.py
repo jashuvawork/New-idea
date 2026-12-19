@@ -109,6 +109,24 @@ def record_tick(
         record_cvd_tick(key, float(ltp), float(volume or 0), cumulative=cumulative)
     except Exception:
         pass
+    # Footprint bars (research only) for near-the-money contracts — best-effort.
+    try:
+        from app.config import get_settings
+        from app.services.footprint_recorder import record_footprint_tick
+
+        settings = get_settings()
+        if bool(getattr(settings, "footprint_recorder_enabled", False)):
+            record_footprint_tick(
+                key,
+                float(ltp),
+                float(volume or 0),
+                ltt_ms=int(ltt_ms or 0),
+                cumulative=str(getattr(settings, "upstox_ws_mode", "ltpc") or "ltpc") != "ltpc",
+                price_step=float(getattr(settings, "footprint_price_step", 0.5) or 0.5),
+                max_levels=int(getattr(settings, "footprint_max_levels", 120) or 120),
+            )
+    except Exception:
+        pass
     _signal_tick_wake()
 
 

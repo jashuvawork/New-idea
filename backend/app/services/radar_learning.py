@@ -193,6 +193,12 @@ def depth_tape_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.depth_tape.jsonl"
 
 
+def footprint_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.footprint.jsonl"
+
+
 def session_telemetry_paths(date: str) -> list[Path]:
     """Intraday JSONL files for one session (premium tape, funnel, optional tapes)."""
     if not _DATE_RE.fullmatch(date):
@@ -215,6 +221,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_with_day_gate_path(date),
         shadow_base_depth_path(date),
         depth_tape_path(date),
+        footprint_path(date),
     ]
 
 
@@ -1031,6 +1038,16 @@ def record_market_observations(
             )
         except Exception as exc:  # research only
             logger.debug("depth recorder watch-list skipped: %s", exc)
+    if bool(getattr(settings, "footprint_recorder_enabled", False)):
+        try:
+            from app.services.footprint_recorder import note_contracts as note_footprint_contracts
+
+            note_footprint_contracts(
+                contracts,
+                strikes_each_side=int(getattr(settings, "footprint_strikes_each_side", 3) or 3),
+            )
+        except Exception as exc:  # research only
+            logger.debug("footprint watch-list skipped: %s", exc)
     if bool(getattr(settings, "radar_alerts_tape_enabled", True)):
         alerts = _snapshot_alerts(snapshots)
         if alerts:
@@ -2349,6 +2366,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     depth_file = depth_tape_path(date)
     if depth_file.exists():
         artifacts["depth_tape.jsonl"] = _read_bytes_locked(depth_file)
+    footprint_file = footprint_path(date)
+    if footprint_file.exists():
+        artifacts["footprint.jsonl"] = _read_bytes_locked(footprint_file)
     drain_deferred_funnel_rows()
     funnel_file = funnel_path(date)
     if funnel_file.exists():
