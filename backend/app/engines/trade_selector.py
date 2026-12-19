@@ -89,6 +89,49 @@ class EntryCandidate:
     pretrade_meta: Optional[dict] = None
 
 
+def selector_entry_read(candidate: EntryCandidate) -> dict[str, Any]:
+    """Rank grade, penalties, timing label and chart confidence for a funnel reject row.
+
+    Logging only. Without these the funnel cannot say whether blocked pullback
+    (FAILED_LAUNCH) or low-confidence candidates would have won (Dec 19 study).
+    """
+    meta = candidate.pretrade_meta if isinstance(candidate.pretrade_meta, dict) else {}
+    alert = candidate.alert if isinstance(candidate.alert, dict) else {}
+    ranking = meta.get("causalRanking") if isinstance(meta.get("causalRanking"), dict) else {}
+    ev = ranking.get("evidence") if isinstance(ranking.get("evidence"), dict) else {}
+
+    def _first(*vals: Any) -> Any:
+        for v in vals:
+            if v not in (None, "", {}):
+                return v
+        return None
+
+    timing = _first(
+        ev.get("timingAssessment"),
+        ranking.get("timingAssessment"),
+        (alert.get("timingAssessment") or {}).get("assessment")
+        if isinstance(alert.get("timingAssessment"), dict)
+        else alert.get("timingAssessment"),
+    )
+    out = {
+        "grade": ranking.get("grade"),
+        "rankScore": ranking.get("score"),
+        "penalties": [
+            p.get("code") for p in (ranking.get("penalties") or []) if isinstance(p, dict)
+        ] or None,
+        "timing": timing,
+        "chartConfidence": _first(
+            ev.get("chartConfidence"),
+            ranking.get("chartConfidence"),
+            meta.get("chartConfidence"),
+            alert.get("chartConfidence"),
+        ),
+        "tier": _first(alert.get("tier"), ev.get("tier")),
+        "dailyMovePct": alert.get("dailyMovePct"),
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
 def _selector_reject_extra(candidate: EntryCandidate, reason: str) -> dict:
     """Pad/base context + would-be fresh-base read for chase-gate rejects (cheap, no I/O)."""
     try:
@@ -101,6 +144,9 @@ def _selector_reject_extra(candidate: EntryCandidate, reason: str) -> dict:
 
         alert = candidate.alert if isinstance(candidate.alert, dict) else {}
         extra = dict(reject_context_fields(alert))
+        read = selector_entry_read(candidate)
+        if read:
+            extra["entryRead"] = read
         r = str(reason or "")
         if "chase" in r:
             from types import SimpleNamespace
