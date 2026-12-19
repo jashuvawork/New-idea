@@ -95,6 +95,11 @@ class Settings(BaseSettings):
     # up to this age so stops keep being checked; log + HUD when un-evaluated this long.
     open_trade_exit_fallback_ltp_max_age_seconds: float = 15.0
     open_trade_exit_eval_gap_alert_seconds: float = 30.0
+    # A market SELL still not filled (open / not found) after this long is cancelled and the
+    # exit is re-evaluated; the resend first checks what Upstox still holds, so it can never
+    # oversell. Nov 26 25850 CE: exit order unconfirmed 23 min until a manual close; Dec 02
+    # 25550 PE: unconfirmed until the 23:25 reconcile.
+    live_exit_pending_resend_seconds: float = 30.0
     # Open-trade MTM: reject WS/REST spike glitches vs entry, heatmap, and tick median.
     open_trade_ltp_sanity_enabled: bool = True
     open_trade_ltp_max_dev_from_entry_mult: float = 2.75

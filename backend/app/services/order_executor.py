@@ -30,7 +30,8 @@ async def live_order_fill(client: UpstoxClient, order_id: str) -> dict[str, Any]
     wanted = str(order_id or "")
     if not wanted:
         return {"status": "", "averagePrice": 0.0, "filledQuantity": 0.0, "statusMessage": ""}
-    for order in await client.get_order_book():
+    # Order status is on the stop path: skip the rate-limit cooldown like the SELL itself.
+    for order in await _exit_broker_call(client, "get_order_book"):
         if not isinstance(order, dict):
             continue
         if str(order.get("order_id") or "") != wanted:

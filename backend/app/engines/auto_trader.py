@@ -4007,10 +4007,26 @@ async def _process_open_trades(
         plan_dict = (trade.entryContext or {}).get("exitPlan") or plan_dict
         exit_reason, pnl = None, 0.0
         if is_live_book and client is not None and broker_ctx.get("brokerExitOrderId"):
-            pending_fill = await live_order_fill(client, str(broker_ctx["brokerExitOrderId"]))
+            try:
+                pending_fill = await live_order_fill(
+                    client, str(broker_ctx["brokerExitOrderId"]),
+                )
+            except UpstoxError as e:
+                # One unreadable order book must not abort the exit pass for every trade.
+                note_exit_order_pending(broker_ctx, trade, settings)
+                trade.entryContext = broker_ctx
+                skipped.append({
+                    "symbol": trade.symbol,
+                    "reason": "exit_pending",
+                    "message": f"exit fill check failed: {e}",
+                    "tradeId": trade.id,
+                })
+                continue
             if live_order_fill_rejected(pending_fill):
                 broker_ctx.pop("brokerExitOrderId", None)
                 broker_ctx.pop("brokerExitReason", None)
+                broker_ctx.pop("exitOrderPendingSince", None)
+                broker_ctx["exitVerifyHeld"] = True
                 trade.entryContext = broker_ctx
                 trade.exitReason = None
             elif live_order_fill_complete(pending_fill):
@@ -4025,7 +4041,27 @@ async def _process_open_trades(
                 broker_ctx["brokerExitFillPremium"] = eval_premium
                 trade.entryContext = broker_ctx
             else:
-                note_exit_order_pending(broker_ctx, trade, settings)
+                age = note_exit_order_pending(broker_ctx, trade, settings)
+                resend_after = float(
+                    getattr(settings, "live_exit_pending_resend_seconds", 30.0) or 0
+                )
+                if resend_after > 0 and age >= resend_after:
+                    stuck_id = str(broker_ctx.get("brokerExitOrderId") or "")
+                    try:
+                        await client.cancel_order(stuck_id)
+                    except Exception as e:  # already filled / gone: the held-qty check decides
+                        logger.warning("Cancel of stuck exit %s failed: %s", stuck_id, e)
+                    logger.error(
+                        "EXIT_ORDER_RESEND trade=%s %s %s order=%s status=%r unfilled %.0fs — "
+                        "cancelled; next exit sells only what Upstox still holds",
+                        trade.id, trade.symbol, trade.strike, stuck_id,
+                        pending_fill.get("status"), age,
+                    )
+                    broker_ctx.pop("brokerExitOrderId", None)
+                    broker_ctx.pop("exitOrderPendingSince", None)
+                    broker_ctx["exitVerifyHeld"] = True
+                    broker_ctx["exitResendCount"] = int(broker_ctx.get("exitResendCount") or 0) + 1
+                    trade.exitReason = None
                 trade.entryContext = broker_ctx
                 continue
         from app.engines.session_close_guard import live_session_close_force_exit
@@ -4170,7 +4206,7 @@ async def _process_open_trades(
                 if is_live:
                     from app.services.order_executor import broker_long_quantity, trade_bought_live
 
-                    if trade_bought_live(trade):
+                    if trade_bought_live(trade) and not broker_ctx.get("exitVerifyHeld"):
                         send_live = True
                     else:
                         # Live mode, but no live BUY on record (opened in paper, or the buy
@@ -4182,7 +4218,11 @@ async def _process_open_trades(
                         lot_size = int(broker_ctx.get("lotSize") or lot_mult)
                         expected = int(broker_ctx.get("brokerQuantity") or trade.lots * lot_size)
                         broker_ctx["exitBrokerCheck"] = {
-                            "reason": "no_live_buy_record",
+                            "reason": (
+                                "exit_resend_after_stuck_order"
+                                if broker_ctx.get("exitVerifyHeld")
+                                else "no_live_buy_record"
+                            ),
                             "brokerHeldQty": held,
                             "expectedQty": expected,
                         }
