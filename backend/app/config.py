@@ -4778,6 +4778,28 @@ class Settings(BaseSettings):
     # (in the daily ZIP). 24-day tape study: no price-only rule separates the 1-in-5 lifts
     # that run from the 4 that reverse; buy/sell pressure is the untested signal. One REST
     # call per interval; never orders, never trader state.
+    # Base lifecycle shadow — SHADOW ONLY, never orders (app/engines/base_lifecycle_shadow.py).
+    # Follows ATM ± N strike premiums (CE and PE) through POTENTIAL → FORMING → DEFENDED →
+    # LAUNCH / FAILED, types each launch (CONTINUATION / V_REVERSAL / ACCUMULATION /
+    # RANGE_BREAK) and logs 5- and 15-minute outcomes next to the live armed-base verdict,
+    # so a redesigned base detector can be compared with the live one on identical data
+    # before it ever decides an entry. → telemetry/{date}.shadow_base_lifecycle.jsonl.
+    base_lifecycle_shadow_enabled: bool = True
+    base_lifecycle_strikes_each_side: int = 2
+    base_lifecycle_min_drop_pct: float = 8.0
+    base_lifecycle_local_low_seconds: float = 180.0
+    base_lifecycle_hold_seconds: float = 60.0
+    base_lifecycle_break_pct: float = 2.0
+    base_lifecycle_retest_bounce_pct: float = 3.0
+    base_lifecycle_v_launch_pct: float = 8.0
+    base_lifecycle_v_window_seconds: float = 120.0
+    base_lifecycle_breakout_pct: float = 1.0
+    base_lifecycle_accumulation_min_seconds: float = 300.0
+    base_lifecycle_accumulation_max_range_pct: float = 6.0
+    base_lifecycle_continuation_above_session_low_pct: float = 10.0
+    base_lifecycle_max_age_minutes: float = 45.0
+    base_lifecycle_outcome_minutes: float = 15.0
+    base_lifecycle_win_pct: float = 10.0
     depth_recorder_enabled: bool = True
     depth_recorder_interval_seconds: float = 20.0
     depth_recorder_strikes_each_side: int = 2

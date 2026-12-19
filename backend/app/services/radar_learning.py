@@ -187,6 +187,12 @@ def shadow_base_depth_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_base_depth.jsonl"
 
 
+def shadow_base_lifecycle_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_base_lifecycle.jsonl"
+
+
 def depth_tape_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -214,6 +220,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_chase_path(date),
         shadow_with_day_gate_path(date),
         shadow_base_depth_path(date),
+        shadow_base_lifecycle_path(date),
         depth_tape_path(date),
     ]
 
@@ -864,6 +871,25 @@ def _observe_base_depth_shadow(
         logger.debug("base-depth shadow skipped: %s", exc)
 
 
+def _observe_base_lifecycle_shadow(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+    snapshots: Mapping[str, Any] | None = None,
+) -> None:
+    """Follow near-the-money premiums through the staged base lifecycle. Never orders."""
+    try:
+        from app.engines.base_lifecycle_shadow import observe_tape_batch
+
+        _append_shadow_rows(
+            shadow_base_lifecycle_path(date),
+            observe_tape_batch(current, contracts, snapshots),
+            current,
+        )
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("base-lifecycle shadow skipped: %s", exc)
+
+
 def _observe_index_turn_lift_and_chase_shadows(
     current: datetime,
     date: str,
@@ -1021,6 +1047,7 @@ def record_market_observations(
     _observe_strong_index_shadow(current, date, contracts)
     _observe_index_turn_lift_and_chase_shadows(current, date, contracts)
     _observe_base_depth_shadow(current, date, contracts, snapshots)
+    _observe_base_lifecycle_shadow(current, date, contracts, snapshots)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
             from app.services.depth_recorder import note_contracts
@@ -1158,6 +1185,13 @@ def read_base_depth_shadow(date: str) -> list[dict[str, Any]]:
     """Base-depth shadow rows for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(
         shadow_base_depth_path(date), date, "shadow_base_depth.jsonl",
+    )
+
+
+def read_base_lifecycle_shadow(date: str) -> list[dict[str, Any]]:
+    """Base lifecycle shadow rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(
+        shadow_base_lifecycle_path(date), date, "shadow_base_lifecycle.jsonl",
     )
 
 
@@ -2346,6 +2380,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     base_depth_file = shadow_base_depth_path(date)
     if base_depth_file.exists():
         artifacts["shadow_base_depth.jsonl"] = _read_bytes_locked(base_depth_file)
+    lifecycle_file = shadow_base_lifecycle_path(date)
+    if lifecycle_file.exists():
+        artifacts["shadow_base_lifecycle.jsonl"] = _read_bytes_locked(lifecycle_file)
     depth_file = depth_tape_path(date)
     if depth_file.exists():
         artifacts["depth_tape.jsonl"] = _read_bytes_locked(depth_file)
