@@ -65,7 +65,11 @@ def _resolve_day_mode(day_mode: str = "", state: Any = None) -> str:
     if state is not None:
         ds = getattr(state, "dailyStrategy", None) or {}
         if isinstance(ds, dict):
-            return str(ds.get("dayMode") or "").upper()
+            found = str(ds.get("dayMode") or "").upper()
+            if found:
+                return found
+            # Empty / partly restored dailyStrategy: fall through to session limits
+            # (returning "" here silently dropped a known CHOP day's rules).
     try:
         from app.engines.daily_18pct_strategy import get_session_limits
 
@@ -82,7 +86,11 @@ def _resolve_confidence_tier(confidence_tier: str = "", state: Any = None) -> st
     if state is not None:
         ds = getattr(state, "dailyStrategy", None) or {}
         if isinstance(ds, dict):
-            return str(ds.get("confidenceTier") or "").upper()
+            found = str(ds.get("confidenceTier") or "").upper()
+            if found:
+                return found
+            # Empty / partly restored dailyStrategy: fall through to session limits
+            # (returning "" here silently dropped a known CHOP day's rules).
     try:
         from app.engines.daily_18pct_strategy import get_session_limits
 
