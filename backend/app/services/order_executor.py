@@ -281,6 +281,31 @@ async def broker_long_quantity(client: Any, instrument_key: str) -> int:
     return max(0, qty)
 
 
+async def broker_long_position(client: Any, instrument_key: str) -> tuple[int, float]:
+    """(net long quantity, broker average buy price) Upstox holds for one instrument."""
+    qty = 0
+    avg = 0.0
+    for row in await _exit_broker_call(client, "get_positions"):
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("instrument_token") or row.get("instrument_key") or row.get("instrumentKey") or "")
+        if key != instrument_key:
+            continue
+        try:
+            qty += int(float(row.get("quantity") or 0))
+        except (TypeError, ValueError):
+            continue
+        for k in ("buy_price", "average_price", "day_buy_price"):
+            try:
+                v = float(row.get(k) or 0)
+            except (TypeError, ValueError):
+                v = 0.0
+            if v > 0:
+                avg = v
+                break
+    return max(0, qty), round(avg, 2)
+
+
 async def find_existing_exit_order(
     client: UpstoxClient,
     trade: PaperTrade,

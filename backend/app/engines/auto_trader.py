@@ -3846,6 +3846,39 @@ async def _resolve_pending_live_entry(
         logger.warning("Entry fill check failed for %s order %s: %s", trade.id, order_id, e)
         entry_fill = {}
     resolution = pending_entry_resolution(entry_fill)
+    if resolution == "wait":
+        now_s = _time.time()
+        since = float(broker_ctx.get("brokerEntryUnresolvedSince") or now_s)
+        broker_ctx["brokerEntryUnresolvedSince"] = since
+        trade.entryContext = broker_ctx
+        adopt_after = float(getattr(settings, "live_entry_unresolved_adopt_seconds", 20.0) or 0)
+        if adopt_after > 0 and now_s - since >= adopt_after and broker_ctx.get("instrumentKey"):
+            from app.services.order_executor import broker_long_position
+
+            try:
+                held, avg = await broker_long_position(client, str(broker_ctx["instrumentKey"]))
+            except UpstoxError as e:
+                logger.warning("Positions check for unconfirmed entry %s failed: %s", trade.id, e)
+                held, avg = 0, 0.0
+            if held > 0:
+                orig_status = str(entry_fill.get("status") or "")
+                ordered = int(broker_ctx.get("brokerQuantity") or 0) or held
+                entry_fill = {
+                    "status": "complete",
+                    "averagePrice": avg if avg > 0 else float(trade.entryPremium or 0),
+                    "filledQuantity": float(min(held, ordered)),
+                }
+                resolution = "filled"
+                broker_ctx["brokerEntryAdoptedFromPositions"] = {
+                    "orderStatus": orig_status,
+                    "heldQty": held,
+                    "brokerAvg": avg,
+                    "unresolvedSeconds": round(now_s - since),
+                }
+                logger.error(
+                    "LIVE ENTRY %s order %s unresolved %.0fs — Upstox holds %d; adopting so "
+                    "stops run", trade.id, order_id, now_s - since, held,
+                )
 
     if resolution == "filled":
         bought = round(float(entry_fill["averagePrice"]), 2)

@@ -136,6 +136,10 @@ class Settings(BaseSettings):
     # Entry tracked before its fill was confirmed: exits stay blocked until the broker
     # reports the bought quantity; the cancel is re-sent this often meanwhile.
     live_entry_pending_cancel_retry_seconds: float = 15.0
+    # A live BUY whose status stays unresolved (open / not found / unreadable) this long is
+    # checked against Upstox positions: if Upstox holds the option, the trade adopts that
+    # quantity and price so stops run again. Before this, exits stayed blocked forever.
+    live_entry_unresolved_adopt_seconds: float = 20.0
     # Ignored. October 1 paper kept session lift on. Live does too.
     chop_live_disable_session_lift: bool = False
     # Ignored. October 1 paper never applied this blanket (it required live).
