@@ -4583,6 +4583,16 @@ class Settings(BaseSettings):
     all_day_high_quality_enabled: bool = True
     # Display chartConf floor after rescale (was 62); rescale(62)≈48.2.
     all_day_min_chart_confidence: float = 48.2
+    # Entry floor on chart confidence (CE and PE alike). Nov 02–Dec 18, 55 closed trades:
+    # all 12 entries below 75 lost (−₹86.8k, live 10/10 −₹58.1k); lowest winner was 75.8;
+    # 90+ won 18/20. Applies from 09:45 IST so the frozen open book is untouched.
+    entry_min_chart_confidence_enabled: bool = True
+    entry_min_chart_confidence: float = 75.0
+    entry_min_chart_confidence_from_hm: str = "09:45"
+    # Half size between the floor and 90 (CE = PE). Same 55 trades: 75–90 won 15/23 and lost
+    # per lot in live; 90+ won 18/20. Every trade was going in at full budget regardless.
+    entry_half_size_chart_confidence_enabled: bool = True
+    entry_half_size_chart_confidence_below: float = 90.0
     all_day_min_rank_score: float = 68.0
     # Was 58; rescale(58)≈46.8.
     quick_trail_promote_min_confidence: float = 46.8
