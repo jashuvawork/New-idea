@@ -68,6 +68,16 @@ async def place_scalp_order(req: ScalpOrderRequest):
             detail="Live trading disabled — set ENABLE_LIVE_TRADING=true",
         )
 
+    if not bool(getattr(settings, "manual_scalp_orders_enabled", False)):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Manual scalp orders are off: they bypass entry checks, stop budget and "
+                "exposure limits, and are not managed by strategy exits "
+                "(MANUAL_SCALP_ORDERS_ENABLED=false)"
+            ),
+        )
+
     client = UpstoxClient()
     try:
         snap = await build_symbol_snapshot(req.symbol.upper(), client)

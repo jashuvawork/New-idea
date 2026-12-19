@@ -3823,6 +3823,47 @@ def get_risk_engine() -> RiskEngine:
     return _risk_engine
 
 
+def _remember_prior_exit_order(broker_ctx: dict[str, Any], order_id: Any) -> None:
+    """Keep every SELL order id for this trade: a cancelled one may have part-filled."""
+    oid = str(order_id or "")
+    if not oid:
+        return
+    prior = [str(x) for x in (broker_ctx.get("brokerExitPriorOrderIds") or []) if x]
+    if oid not in prior:
+        prior.append(oid)
+    broker_ctx["brokerExitPriorOrderIds"] = prior
+
+
+async def _blended_exit_premium(
+    client: Any,
+    broker_ctx: dict[str, Any],
+    final_order_id: str,
+    final_average: float,
+) -> float:
+    """Exit premium to book: the final SELL average, blended with any earlier part-fills."""
+    final = round(float(final_average), 2)
+    prior = [str(x) for x in (broker_ctx.get("brokerExitPriorOrderIds") or []) if x]
+    if not prior:
+        return final
+    from app.services.order_executor import exit_orders_blended_fill
+
+    try:
+        qty, avg = await exit_orders_blended_fill(client, prior + [final_order_id])
+    except Exception as e:  # accounting read only: never block the close itself
+        logger.error("Blended exit fill read failed (%s) — booking final SELL average", e)
+        broker_ctx["brokerExitBlendError"] = str(e)[:200]
+        return final
+    if qty > 0 and avg > 0:
+        broker_ctx["brokerExitBlended"] = {
+            "orderIds": prior + [final_order_id],
+            "filledQty": qty,
+            "averagePrice": round(avg, 2),
+            "finalOrderAverage": final,
+        }
+        return round(avg, 2)
+    return final
+
+
 async def _resolve_pending_live_entry(
     state: AutoTraderState,
     trade: PaperTrade,
@@ -3860,9 +3901,32 @@ async def _resolve_pending_live_entry(
             except UpstoxError as e:
                 logger.warning("Positions check for unconfirmed entry %s failed: %s", trade.id, e)
                 held, avg = 0, 0.0
+            ordered = int(broker_ctx.get("brokerQuantity") or 0) or held
+            if 0 < held < ordered:
+                # Part of the BUY may still be working: cancel the rest before adopting,
+                # or a later fill would land after the bot exits the first part.
+                cancel_error = ""
+                try:
+                    await client.cancel_order(order_id)
+                except Exception as e:  # already complete / gone: positions decide
+                    cancel_error = str(e)[:200]
+                    logger.warning("Cancel of unresolved entry %s failed: %s", order_id, e)
+                broker_ctx["brokerEntryAdoptCancel"] = {
+                    "orderId": order_id,
+                    "heldBeforeCancel": held,
+                    "error": cancel_error,
+                }
+                try:
+                    held, avg = await broker_long_position(
+                        client, str(broker_ctx["instrumentKey"]),
+                    )
+                except UpstoxError as e:
+                    logger.warning(
+                        "Positions re-check after cancel for %s failed: %s", trade.id, e,
+                    )
+                    held, avg = 0, 0.0  # unknown: keep waiting, exits stay blocked
             if held > 0:
                 orig_status = str(entry_fill.get("status") or "")
-                ordered = int(broker_ctx.get("brokerQuantity") or 0) or held
                 entry_fill = {
                     "status": "complete",
                     "averagePrice": avg if avg > 0 else float(trade.entryPremium or 0),
@@ -4056,6 +4120,7 @@ async def _process_open_trades(
                 })
                 continue
             if live_order_fill_rejected(pending_fill):
+                _remember_prior_exit_order(broker_ctx, broker_ctx.get("brokerExitOrderId"))
                 broker_ctx.pop("brokerExitOrderId", None)
                 broker_ctx.pop("brokerExitReason", None)
                 broker_ctx.pop("exitOrderPendingSince", None)
@@ -4063,7 +4128,10 @@ async def _process_open_trades(
                 trade.entryContext = broker_ctx
                 trade.exitReason = None
             elif live_order_fill_complete(pending_fill):
-                eval_premium = round(float(pending_fill["averagePrice"]), 2)
+                eval_premium = await _blended_exit_premium(
+                    client, broker_ctx, str(broker_ctx["brokerExitOrderId"]),
+                    float(pending_fill["averagePrice"]),
+                )
                 _pts, pnl = mark_to_market(
                     trade.entryPremium, eval_premium, trade.lots, lot_mult,
                 )
@@ -4090,6 +4158,7 @@ async def _process_open_trades(
                         trade.id, trade.symbol, trade.strike, stuck_id,
                         pending_fill.get("status"), age,
                     )
+                    _remember_prior_exit_order(broker_ctx, stuck_id)
                     broker_ctx.pop("brokerExitOrderId", None)
                     broker_ctx.pop("exitOrderPendingSince", None)
                     broker_ctx["exitVerifyHeld"] = True
@@ -4282,7 +4351,10 @@ async def _process_open_trades(
                     broker_ctx["brokerExitReason"] = exit_reason
                     broker_ctx["brokerExitMarkPremium"] = round(float(eval_premium), 2)
                     if live_order_fill_complete(sell_fill):
-                        eval_premium = round(float(sell_fill["averagePrice"]), 2)
+                        eval_premium = await _blended_exit_premium(
+                            client, broker_ctx, str(exit_result.get("order_id") or ""),
+                            float(sell_fill["averagePrice"]),
+                        )
                         _pts, pnl = mark_to_market(
                             trade.entryPremium, eval_premium, trade.lots, lot_mult,
                         )

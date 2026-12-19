@@ -1,6 +1,7 @@
 """Auto-trader status and reporting API."""
 
 import asyncio
+from typing import Any
 
 from fastapi import APIRouter
 
@@ -92,6 +93,56 @@ async def reset_paper_session():
     }
 
 
+def _leg_may_be_at_broker(trade: Any) -> bool:
+    """Open leg that was (or may have been) sent to Upstox: a LIVE leg with an instrument."""
+    ctx = trade.entryContext or {}
+    if not ctx.get("instrumentKey") or ctx.get("brokerSimulated"):
+        return False
+    mode = str(ctx.get("executionMode") or getattr(trade, "executionMode", "") or "").upper()
+    return mode == "LIVE" or bool(ctx.get("brokerOrderId"))
+
+
+async def _broker_open_exposure(trades: list[Any]) -> dict[str, Any]:
+    """Broker positions / working orders for the instruments of open strategy legs."""
+    from app.services.order_executor import _exit_broker_call, broker_long_quantity
+    from app.services.upstox import UpstoxClient, UpstoxError
+
+    keys = sorted({
+        str((t.entryContext or {}).get("instrumentKey") or "")
+        for t in trades
+        if (t.entryContext or {}).get("instrumentKey")
+    })
+    out: dict[str, Any] = {"blocking": False, "held": {}, "workingOrders": [], "error": ""}
+    if not keys:
+        return out
+    client = UpstoxClient()
+    norm = {k.replace(":", "|").upper() for k in keys}
+    try:
+        for key in keys:
+            held = await broker_long_quantity(client, key)
+            if held > 0:
+                out["held"][key] = held
+        for order in await _exit_broker_call(client, "get_order_book"):
+            if not isinstance(order, dict):
+                continue
+            ok = str(order.get("instrument_token") or order.get("instrument_key") or "")
+            if ok.replace(":", "|").upper() not in norm:
+                continue
+            status = str(order.get("status") or "").lower()
+            if status in {"complete", "completed", "filled", "rejected", "cancelled", "canceled"}:
+                continue
+            out["workingOrders"].append({
+                "orderId": order.get("order_id"),
+                "instrument": ok,
+                "side": order.get("transaction_type"),
+                "status": status,
+            })
+    except (UpstoxError, Exception) as e:  # unreadable broker = not proven flat
+        out["error"] = str(e)[:200]
+    out["blocking"] = bool(out["held"] or out["workingOrders"] or out["error"])
+    return out
+
+
 @router.post("/flatten-strategy")
 async def flatten_strategy_opens(reason: str = "broker_reconcile_flat"):
     """
@@ -100,6 +151,24 @@ async def flatten_strategy_opens(reason: str = "broker_reconcile_flat"):
   Does not delete trade archives (unlike purge-logs).
     """
     from app.services import trade_store
+
+    live_legs = [t for t in get_state().openPaperTrades if _leg_may_be_at_broker(t)]
+    if live_legs:
+        # Never drop local tracking of a position Upstox still holds (or an order that
+        # can still fill): check the broker first, and refuse if it can't be read.
+        broker_check = await _broker_open_exposure(live_legs)
+        if broker_check["blocking"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": (
+                        "Flatten refused: Upstox still holds a position or has a working "
+                        "order for a strategy leg (or could not be read). Close it at the "
+                        "broker first."
+                    ),
+                    **broker_check,
+                },
+            )
 
     closed_ids = trade_store.close_open_trades_on_reset(reason=reason)
     reset_session(preserve_open_trades=False)
