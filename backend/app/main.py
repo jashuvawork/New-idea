@@ -405,6 +405,11 @@ async def lifespan(app: FastAPI):
 
         app.state.depth_recorder_task = asyncio.create_task(depth_recorder_loop())
         logger.info("Depth recorder (research only) every %ss", settings.depth_recorder_interval_seconds)
+    if bool(getattr(settings, "footprint_recorder_enabled", False)):
+        from app.services.footprint_recorder import footprint_flush_loop
+
+        app.state.footprint_task = asyncio.create_task(footprint_flush_loop())
+        logger.info("Footprint recorder (research only) flush every %ss", settings.footprint_flush_seconds)
     if settings.background_market_monitor_enabled:
         _background_task = asyncio.create_task(_background_monitor())
         logger.info(
@@ -439,6 +444,9 @@ async def lifespan(app: FastAPI):
     depth_task = getattr(app.state, "depth_recorder_task", None)
     if depth_task:
         depth_task.cancel()
+    footprint_task = getattr(app.state, "footprint_task", None)
+    if footprint_task:
+        footprint_task.cancel()
     await stop_upstox_ws()
 
 

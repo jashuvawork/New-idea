@@ -4781,6 +4781,17 @@ class Settings(BaseSettings):
     depth_recorder_enabled: bool = True
     depth_recorder_interval_seconds: float = 20.0
     depth_recorder_strikes_each_side: int = 2
+    # Footprint recorder — RESEARCH ONLY (app/services/footprint_recorder.py). One-minute
+    # footprint bars (OHLC, tick-rule buy/sell volume, delta, cumulative delta, volume at
+    # each price split buy/sell) for ATM ± N strikes, CALL and PUT, built from the WS ticks
+    # we already receive — no extra broker calls → telemetry/{date}.footprint.jsonl (in the
+    # daily ZIP). Lets us test whether solid bases (sellers absorbed at the low, buyers
+    # stepping in) separate real launches from fake ones. Never orders, never trader state.
+    footprint_recorder_enabled: bool = True
+    footprint_strikes_each_side: int = 3
+    footprint_price_step: float = 0.5
+    footprint_max_levels: int = 120
+    footprint_flush_seconds: float = 15.0
     # Base-depth shadow — SHADOW ONLY, never orders (app/engines/base_depth_shadow.py). Logs every
     # ELITE / EXPLODING ATM/ITM pick within base_pct of its own 60-min low with the order-book
     # readings (book imbalance, buy/sell ratio change, OI change, volume surge) and follows it
