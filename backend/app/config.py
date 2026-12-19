@@ -4853,6 +4853,10 @@ class Settings(BaseSettings):
     base_lifecycle_max_age_minutes: float = 45.0
     base_lifecycle_outcome_minutes: float = 15.0
     base_lifecycle_win_pct: float = 10.0
+    # A quote that arrives after a gap longer than this around the 5 / 15 min marks is
+    # not "the price at the mark": results use the last quote before the mark and are
+    # flagged stale (a 30-min-late quote used to count as the 5- and 15-min result).
+    base_lifecycle_max_quote_gap_seconds: float = 30.0
     depth_recorder_enabled: bool = True
     depth_recorder_interval_seconds: float = 20.0
     depth_recorder_strikes_each_side: int = 2

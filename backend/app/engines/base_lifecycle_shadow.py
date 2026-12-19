@@ -61,6 +61,9 @@ class _Pending:
     lo: float
     first: str = ""
     at5: Optional[float] = None
+    at5_stale: bool = False
+    last_px: float = 0.0
+    last_at: Optional[datetime] = None
 
 
 @dataclass
@@ -177,36 +180,62 @@ def _classify(b: _Base, now: datetime, session_low: float, settings: Any) -> str
 
 
 def _step_pending(st: _Contract, now: datetime, premium: float, settings: Any) -> list[dict[str, Any]]:
+    """Advance pending launch outcomes by one quote.
+
+    Only quotes inside the horizon move the max-up / max-down / first-hit result, and
+    the 5 / 15 min changes use the last quote at or before each mark. A quote that
+    arrives after a long gap is never read as the price at the mark (flagged stale).
+    """
     out: list[dict[str, Any]] = []
     horizon = _cfg(settings, "base_lifecycle_outcome_minutes", 15.0) * 60.0
     win = _cfg(settings, "base_lifecycle_win_pct", 10.0)
     brk = _cfg(settings, "base_lifecycle_break_pct", 2.0)
+    max_gap = _cfg(settings, "base_lifecycle_max_quote_gap_seconds", 30.0)
+    mark5 = min(300.0, horizon)
     keep: list[_Pending] = []
     for p in st.pending:
         age = (now - p.at).total_seconds()
         if age <= 0:
             keep.append(p)
             continue
-        p.hi = max(p.hi, premium)
-        p.lo = min(p.lo, premium)
-        if not p.first:
-            if premium <= p.low * (1.0 - brk / 100.0):
-                p.first = "broke_low"
-            elif premium >= p.premium * (1.0 + win / 100.0):
-                p.first = f"up_{win:g}pct"
-        if p.at5 is None and age >= 300:
-            p.at5 = premium
+        last_at = p.last_at or p.at
+        last_px = p.last_px or p.premium
+        last_age = (last_at - p.at).total_seconds()
+        if p.at5 is None and age >= mark5:
+            if age <= mark5 + 1e-9:
+                p.at5 = premium
+            else:
+                # This quote is after the 5-min mark: the price at the mark is the last one before it.
+                p.at5 = last_px
+                p.at5_stale = (mark5 - last_age) > max_gap
+        if age <= horizon + 1e-9:
+            p.hi = max(p.hi, premium)
+            p.lo = min(p.lo, premium)
+            if not p.first:
+                if premium <= p.low * (1.0 - brk / 100.0):
+                    p.first = "broke_low"
+                elif premium >= p.premium * (1.0 + win / 100.0):
+                    p.first = f"up_{win:g}pct"
+            p.last_px, p.last_at = premium, now
         if age >= horizon:
-            out.append({
+            at15 = premium if age <= horizon + 1e-9 else (p.last_px or p.premium)
+            at15_age = horizon if age <= horizon + 1e-9 else (
+                ((p.last_at or p.at) - p.at).total_seconds()
+            )
+            stale15 = (horizon - at15_age) > max_gap
+            row = {
                 "event": "BASE_RESULT",
                 **{k: p.launch[k] for k in ("baseId", "key", "symbol", "side", "strike", "instrumentKey", "type")},
                 "launchPremium": round(p.premium, 2),
-                "chg5mPct": round(((p.at5 or premium) - p.premium) / p.premium * 100.0, 2),
-                "chg15mPct": round((premium - p.premium) / p.premium * 100.0, 2),
+                "chg5mPct": round(((p.at5 if p.at5 is not None else at15) - p.premium) / p.premium * 100.0, 2),
+                "chg15mPct": round((at15 - p.premium) / p.premium * 100.0, 2),
                 "maxUpPct": round((p.hi - p.premium) / p.premium * 100.0, 2),
                 "maxDownPct": round((p.lo - p.premium) / p.premium * 100.0, 2),
                 "first": p.first or "neither",
-            })
+            }
+            if p.at5_stale or stale15:
+                row["staleQuoteGap"] = True
+            out.append(row)
         else:
             keep.append(p)
     st.pending = keep
