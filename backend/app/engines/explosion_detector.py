@@ -1113,7 +1113,10 @@ def _record_local_base(full_key: str, ts: datetime, premium: float) -> None:
         _local_base_hist[full_key] = dq
     elapsed = (ts - dq[-1][0]).total_seconds() if dq else LOCAL_BASE_SAMPLE_MIN_SECONDS
     if dq and 0 <= elapsed < LOCAL_BASE_SAMPLE_MIN_SECONDS:
-        dq[-1] = (ts, min(float(dq[-1][1]), float(premium)))
+        # Keep the bucket's start time. Re-stamping it with ``ts`` meant updates
+        # faster than the bucket (live scans every 0.5–1 s) never closed it, so a
+        # whole move collapsed into one row and coils / hold-time could not form.
+        dq[-1] = (dq[-1][0], min(float(dq[-1][1]), float(premium)))
     else:
         dq.append((ts, float(premium)))
     cutoff = ts - timedelta(seconds=LOCAL_BASE_WINDOW_SECONDS + 300)
