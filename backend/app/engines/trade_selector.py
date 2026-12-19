@@ -95,8 +95,10 @@ def selector_entry_read(candidate: EntryCandidate) -> dict[str, Any]:
     Logging only. Without these the funnel cannot say whether blocked pullback
     (FAILED_LAUNCH) or low-confidence candidates would have won (Dec 19 study).
     """
-    meta = candidate.pretrade_meta if isinstance(candidate.pretrade_meta, dict) else {}
-    alert = candidate.alert if isinstance(candidate.alert, dict) else {}
+    meta = getattr(candidate, "pretrade_meta", None)
+    meta = meta if isinstance(meta, dict) else {}
+    alert = getattr(candidate, "alert", None)
+    alert = alert if isinstance(alert, dict) else {}
     ranking = meta.get("causalRanking") if isinstance(meta.get("causalRanking"), dict) else {}
     ev = ranking.get("evidence") if isinstance(ranking.get("evidence"), dict) else {}
 
@@ -144,7 +146,10 @@ def _selector_reject_extra(candidate: EntryCandidate, reason: str) -> dict:
 
         alert = candidate.alert if isinstance(candidate.alert, dict) else {}
         extra = dict(reject_context_fields(alert))
-        read = selector_entry_read(candidate)
+        try:
+            read = selector_entry_read(candidate)
+        except Exception:
+            read = {}
         if read:
             extra["entryRead"] = read
         r = str(reason or "")

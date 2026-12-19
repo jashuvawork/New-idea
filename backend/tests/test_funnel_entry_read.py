@@ -50,3 +50,11 @@ def test_reject_row_includes_entry_read(side):
         ts._record_selector_gate_rejection(_cand(side, meta={"causalRanking": RANKING}), "elite_timing_not_good_or_ok")
     assert seen["entryRead"]["timing"] == "FAILED_LAUNCH"
     assert seen["entryRead"]["penalties"] == ["failed_launch"]
+
+
+def test_entry_read_never_breaks_existing_reject_context():
+    from types import SimpleNamespace
+
+    cand = SimpleNamespace(side=SimpleNamespace(value="PUT"), alert={"premium": 30.0})
+    assert ts.selector_entry_read(cand) == {}
+    assert ts._selector_reject_extra(cand, "elite_score_below_84") is not None
