@@ -429,12 +429,18 @@ class UpstoxClient:
             "Accept": "application/json",
         }
 
-    async def _get(self, path: str, params: Optional[dict] = None) -> Any:
+    async def _get(
+        self,
+        path: str,
+        params: Optional[dict] = None,
+        *,
+        bypass_cooldown: bool = False,
+    ) -> Any:
         settings = get_settings()
         last_error: Optional[str] = None
 
         for attempt in range(settings.upstox_request_retries):
-            await _throttle()
+            await _throttle(bypass_cooldown=bypass_cooldown)
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.get(
                     f"{self.BASE_URL}{path}",
@@ -939,12 +945,16 @@ class UpstoxClient:
         _cache_set(cache_key, data)
         return data
 
-    async def get_positions(self) -> list[dict[str, Any]]:
-        data = await self._get("/portfolio/short-term-positions")
+    async def get_positions(self, *, bypass_cooldown: bool = False) -> list[dict[str, Any]]:
+        """Open positions. ``bypass_cooldown`` is for exits only (a stop must not wait 45 s)."""
+        data = await self._get(
+            "/portfolio/short-term-positions", bypass_cooldown=bypass_cooldown,
+        )
         return data if isinstance(data, list) else []
 
-    async def get_order_book(self) -> list[dict[str, Any]]:
-        data = await self._get("/order/retrieve-all")
+    async def get_order_book(self, *, bypass_cooldown: bool = False) -> list[dict[str, Any]]:
+        """Today's orders. ``bypass_cooldown`` is for exits only (a stop must not wait 45 s)."""
+        data = await self._get("/order/retrieve-all", bypass_cooldown=bypass_cooldown)
         return data if isinstance(data, list) else []
 
     async def cancel_order(self, order_id: str) -> dict[str, Any]:

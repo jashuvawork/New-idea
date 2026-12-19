@@ -230,6 +230,56 @@ async def broker_buy_average_from_orders(client: UpstoxClient, instrument_key: s
     return total_value / total_qty if total_qty > 0 else 0.0
 
 
+async def _exit_broker_call(client: Any, method: str) -> list[dict[str, Any]]:
+    """Order book / positions for an exit: skips the 429 cooldown and never raises non-Upstox errors.
+
+    During the 45 s rate-limit cooldown a normal REST read fails, which used to hold every
+    exit (stop-loss included) for up to 45 s even though the SELL itself may go through.
+    """
+    import inspect
+
+    import httpx
+
+    fn = getattr(client, method)
+    try:
+        if "bypass_cooldown" in inspect.signature(fn).parameters:
+            rows = await fn(bypass_cooldown=True)
+        else:
+            rows = await fn()
+    except UpstoxError:
+        raise
+    except httpx.HTTPError as exc:
+        raise UpstoxError(f"Upstox {method} failed during exit: {exc}") from exc
+    return rows if isinstance(rows, list) else []
+
+
+def trade_bought_live(trade: PaperTrade) -> bool:
+    """True only when this trade's BUY went to the broker (real order id, not simulated)."""
+    ctx = trade.entryContext or {}
+    if ctx.get("brokerSimulated"):
+        return False
+    if not ctx.get("brokerOrderId"):
+        return False
+    mode = str(ctx.get("executionMode") or getattr(trade, "executionMode", "") or "").upper()
+    return mode in ("", "LIVE")
+
+
+async def broker_long_quantity(client: Any, instrument_key: str) -> int:
+    """Net long quantity Upstox actually holds for one instrument (0 if flat or short)."""
+    qty = 0
+    for row in await _exit_broker_call(client, "get_positions"):
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("instrument_token") or row.get("instrument_key") or row.get("instrumentKey") or "")
+        if key != instrument_key:
+            continue
+        try:
+            qty += int(float(row.get("quantity") or 0))
+        except (TypeError, ValueError):
+            continue
+    return max(0, qty)
+
+
 async def find_existing_exit_order(
     client: UpstoxClient,
     trade: PaperTrade,
@@ -237,7 +287,7 @@ async def find_existing_exit_order(
     """Return an accepted matching SELL order, if one already exists."""
     tag = exit_order_tag(trade.id)
     instrument_key = str((trade.entryContext or {}).get("instrumentKey") or "")
-    for order in await client.get_order_book():
+    for order in await _exit_broker_call(client, "get_order_book"):
         if not isinstance(order, dict):
             continue
         status = str(order.get("status") or "").lower()

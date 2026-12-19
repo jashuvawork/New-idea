@@ -193,6 +193,32 @@ async def build_upstox_trade_overview(
         }
         untracked_broker = sorted(active_broker_keys - strategy_live_keys)
         missing_at_broker = sorted(strategy_live_keys - active_broker_keys)
+        # Same instrument on both sides is not enough: the size and direction must
+        # match too (e.g. broker long 130 or short -65 while strategy expects +65).
+        broker_qty: dict[str, int] = {}
+        for row in positions:
+            key = row.get("instrumentKey")
+            if key:
+                broker_qty[str(key)] = broker_qty.get(str(key), 0) + int(row.get("quantity") or 0)
+        expected_qty: dict[str, int] = {}
+        for trade in state.openPaperTrades:
+            ctx = getattr(trade, "entryContext", None) or {}
+            key = ctx.get("instrumentKey")
+            if ctx.get("executionMode") != "LIVE" or not key:
+                continue
+            qty = int(ctx.get("brokerQuantity") or 0)
+            if qty <= 0:
+                qty = int(getattr(trade, "lots", 0) or 0) * int(ctx.get("lotSize") or 0)
+            expected_qty[str(key)] = expected_qty.get(str(key), 0) + qty
+        quantity_mismatches = [
+            {
+                "instrumentKey": key,
+                "expectedQty": expected_qty[key],
+                "brokerQty": broker_qty.get(key, 0),
+            }
+            for key in sorted(set(expected_qty) & active_broker_keys)
+            if expected_qty[key] > 0 and broker_qty.get(key, 0) != expected_qty[key]
+        ]
         report = state.dailyReport
         errors = {
             key: value
@@ -239,15 +265,18 @@ async def build_upstox_trade_overview(
             "reconciliation": {
                 "safe": positions_error is None
                 and not untracked_broker
-                and not missing_at_broker,
+                and not missing_at_broker
+                and not quantity_mismatches,
                 "checked": positions_error is None,
                 "untrackedBrokerInstrumentKeys": untracked_broker,
                 "missingBrokerInstrumentKeys": missing_at_broker,
+                "quantityMismatches": quantity_mismatches,
                 "message": (
                     "Broker and strategy live positions match"
                     if positions_error is None
                     and not untracked_broker
                     and not missing_at_broker
+                    and not quantity_mismatches
                     else "Broker and strategy live positions require reconciliation"
                 ),
             },
