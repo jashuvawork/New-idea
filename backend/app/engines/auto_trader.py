@@ -2660,6 +2660,11 @@ async def _open_from_candidate(
     )
     if conf_floor_blocked:
         return False, conf_floor_reason
+    sized_lots = entry_chart_confidence_lots(lots, entry_chart_conf, datetime.now(IST), settings)
+    chart_conf_half_size = sized_lots < lots
+    lots = sized_lots
+    if chart_conf_half_size and isinstance(exit_plan, dict):
+        exit_plan["lots"] = lots
 
     ctx_extra: dict[str, Any] = {
         "selectionScore": round(candidate.score, 2),
@@ -2677,6 +2682,7 @@ async def _open_from_candidate(
         "tradeBudgetInr": exit_plan.get("tradeBudgetInr"),
         "exitPlan": exit_plan,
         "entryChartConfidence": round(entry_chart_conf, 1),
+        "chartConfidenceHalfSize": chart_conf_half_size,
         "chartConfidence": round(entry_chart_conf, 1),
         "executionMode": _execution_mode(settings),
         "optionExpiry": snap.optionExpiry,
@@ -4377,6 +4383,22 @@ def entry_chart_confidence_floor_blocks(
     if conf <= 0 or conf >= floor:
         return False, ""
     return True, f"chart_confidence_below_entry_min ({conf:.1f} < {floor:.0f})"
+
+
+def entry_chart_confidence_lots(
+    lots: int, chart_confidence: float, now: datetime, settings: Any,
+) -> int:
+    """Halve lots (min 1) when chart confidence is above the floor but under the full-size line."""
+    if lots <= 1 or not bool(getattr(settings, "entry_half_size_chart_confidence_enabled", True)):
+        return lots
+    start = str(getattr(settings, "entry_min_chart_confidence_from_hm", "09:45") or "09:45")
+    if now.astimezone(IST).strftime("%H:%M") < start:
+        return lots
+    conf = float(chart_confidence or 0)
+    full_at = float(getattr(settings, "entry_half_size_chart_confidence_below", 90.0) or 0)
+    if conf <= 0 or conf >= full_at:
+        return lots
+    return max(1, int(lots) // 2)
 
 
 async def process_exits_only(

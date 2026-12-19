@@ -4570,6 +4570,10 @@ class Settings(BaseSettings):
     entry_min_chart_confidence_enabled: bool = True
     entry_min_chart_confidence: float = 75.0
     entry_min_chart_confidence_from_hm: str = "09:45"
+    # Half size between the floor and 90 (CE = PE). Same 55 trades: 75–90 won 15/23 and lost
+    # per lot in live; 90+ won 18/20. Every trade was going in at full budget regardless.
+    entry_half_size_chart_confidence_enabled: bool = True
+    entry_half_size_chart_confidence_below: float = 90.0
     all_day_min_rank_score: float = 68.0
     # Was 58; rescale(58)≈46.8.
     quick_trail_promote_min_confidence: float = 46.8
