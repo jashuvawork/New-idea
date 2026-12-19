@@ -1459,6 +1459,11 @@ class Settings(BaseSettings):
     ict_armed_base_honest_enabled: bool = True
     ict_armed_base_session_low_hold_seconds: float = 60.0
     ict_armed_base_session_low_proven_bounce_pct: float = 5.0
+    # The session low only arms as a base when the tape actually shows support near it
+    # (>= N prints within 2% of the low, after any base break / trade close). A low that
+    # is older than the tape window, or only known from broker day-low / restored state,
+    # has zero supporting prints and must not arm on its own.
+    ict_armed_base_session_low_min_samples: int = 1
     ict_armed_base_break_pct: float = 2.0
     # Conservative pre-first-lift launch. Absolute chain volume (or explicit CVD/
     # orderflow proof) replaces the lagging 2x REST surge requirement.
