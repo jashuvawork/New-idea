@@ -1195,6 +1195,10 @@ class Settings(BaseSettings):
     explosion_local_base_trust_min_move_pct: float = 8.0
     ict_local_base_lookback_polls: int = 16
     ict_local_base_min_dump_pct: float = 25.0
+    # Swing base must be a real dump → low → bounce, in that order (was: any high/low pair,
+    # so a steady fall 130→100 read as a base at 100). Kill switch for the old behaviour.
+    ict_local_base_require_dump_then_bounce: bool = True
+    ict_local_base_min_bounce_pct: float = 0.5
     # Medium-horizon local base: measure entry/chase from the recent ~30-min swing low
     # (the real "local base"), not the far full-session low. Aug5 24500 PE: 72 was ~9%
     # off the ~66 local base but read ~80% off the ~40 session low → wrongly a chase.
@@ -1419,6 +1423,21 @@ class Settings(BaseSettings):
     # a tight poll coil (Aug19 76900 PE V-base ~125 → 220).
     ict_armed_base_session_low_arm_enabled: bool = True
     ict_armed_base_session_low_arm_max_move_pct: float = 12.0
+    # Honest armed base (CE+PE alike). Bugs found Dec 19: the session-low fallback armed a
+    # single print with invented proof (6 samples / 15 s / 0% range), and the base slid down
+    # with every new low, so a falling premium always read "just off the base" (Nov 25
+    # SENSEX 83600 PE bought below its 15-min low as "ignition at base", −₹18.4k). Live
+    # book Nov 2–Dec 18: entries <5% above the 15-min low won 3/10 (−₹8.1k per lot) and
+    # 9/10 broke the low within 10 min. With this on:
+    #  - a session low arms only after it has held N seconds with no new low, or once the
+    #    premium has already bounced X% off it (V-bottoms still arm after the proof);
+    #  - armed proof reports the real samples / span / range near the low;
+    #  - a new low more than break_pct under the armed base drops the base; a replacement
+    #    must earn its own proof (old samples before the break no longer count).
+    ict_armed_base_honest_enabled: bool = True
+    ict_armed_base_session_low_hold_seconds: float = 60.0
+    ict_armed_base_session_low_proven_bounce_pct: float = 5.0
+    ict_armed_base_break_pct: float = 2.0
     # Conservative pre-first-lift launch. Absolute chain volume (or explicit CVD/
     # orderflow proof) replaces the lagging 2x REST surge requirement.
     ict_armed_base_launch_min_move_pct: float = 5.0

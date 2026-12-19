@@ -1250,6 +1250,48 @@ def mid_rip_false_early_pad(
     return 0 < pad <= max(early_hi, launch_hi) + 1e-6
 
 
+def _session_low_proof(
+    rows: list[tuple[datetime, float]],
+    sess_low: float,
+    live: float,
+    now: datetime,
+    settings: Any,
+) -> tuple[bool, dict[str, Any]]:
+    """Has the session low earned "base" status? Real proof from the tape near the low.
+
+    Earned when no print at/below the low for ``hold`` seconds, or the premium has already
+    bounced ``proven_bounce`` % off it. Proof fields are what the tape actually shows within
+    2% of the low (never invented).
+    """
+    hold = max(0.0, float(getattr(settings, "ict_armed_base_session_low_hold_seconds", 60.0) or 0.0))
+    bounce_pct = max(0.0, float(getattr(settings, "ict_armed_base_session_low_proven_bounce_pct", 5.0) or 0.0))
+    near = [(ts, v) for ts, v in rows if 0 < v <= sess_low * 1.02]
+    at_low = [ts for ts, v in rows if 0 < v <= sess_low * 1.0005]
+    last_low_at = max(at_low) if at_low else None
+    held_s = (now - last_low_at).total_seconds() if last_low_at is not None else float("inf")
+    bounced = live >= sess_low * (1.0 + bounce_pct / 100.0) if sess_low > 0 else False
+    if near:
+        first_ts, last_ts = near[0][0], near[-1][0]
+        hi = max(v for _, v in near)
+        proof = {
+            "first_sample_at": first_ts,
+            "last_support_at": last_ts,
+            "sample_count": len(near),
+            "span_seconds": max(0.0, (last_ts - first_ts).total_seconds()),
+            "range_pct": (hi - sess_low) / sess_low * 100.0 if sess_low > 0 else 0.0,
+        }
+    else:  # low is older than the tape window: it has held for the whole window
+        proof = {
+            "first_sample_at": now,
+            "last_support_at": now,
+            "sample_count": 0,
+            "span_seconds": 0.0,
+            "range_pct": 0.0,
+        }
+    proof["held_seconds"] = held_s
+    return (held_s >= hold or bounced), proof
+
+
 def armed_base_anchor(
     symbol: str,
     strike: float,
@@ -1291,6 +1333,20 @@ def armed_base_anchor(
         _armed_candidate_evidence.pop(key, None)
         _armed_base_reset_after[key] = current.expires_at
         current = None
+
+    honest = bool(getattr(settings, "ict_armed_base_honest_enabled", True))
+    unproven_low = False
+    base_broken = False
+    if honest and current is not None and sess_low > 0:
+        brk = max(0.0, float(getattr(settings, "ict_armed_base_break_pct", 2.0) or 2.0))
+        if sess_low < current.premium * (1.0 - brk / 100.0):
+            # Support failed: drop the base and its proof. A replacement must earn its own.
+            _armed_base_anchors.pop(key, None)
+            _armed_candidate_evidence.pop(key, None)
+            at_low = [ts for ts, v in rows if 0 < v <= sess_low * 1.0005]
+            _armed_base_reset_after[key] = (min(at_low) if at_low else now) - timedelta(microseconds=1)
+            current = None
+            base_broken = True
 
     lookback = max(
         60.0,
@@ -1399,16 +1455,32 @@ def armed_base_anchor(
             session_peak=sess_peak,
             settings=settings,
         ):
-            candidate = ArmedBaseAnchor(
-                premium=float(sess_low),
-                armed_at=now,
-                expires_at=now + timedelta(seconds=horizon),
-                first_sample_at=now - timedelta(seconds=max(min_span, 15.0)),
-                last_support_at=now - timedelta(seconds=exclude + 1.0),
-                sample_count=max(min_samples, 6),
-                span_seconds=max(min_span, 15.0),
-                range_pct=0.0,
-            )
+            if honest:
+                earned, proof = _session_low_proof(rows, sess_low, live, now, settings)
+                if earned:
+                    candidate = ArmedBaseAnchor(
+                        premium=float(sess_low),
+                        armed_at=now,
+                        expires_at=now + timedelta(seconds=horizon),
+                        first_sample_at=proof["first_sample_at"],
+                        last_support_at=proof["last_support_at"],
+                        sample_count=int(proof["sample_count"]),
+                        span_seconds=float(proof["span_seconds"]),
+                        range_pct=float(proof["range_pct"]),
+                    )
+                else:
+                    unproven_low = True
+            else:
+                candidate = ArmedBaseAnchor(
+                    premium=float(sess_low),
+                    armed_at=now,
+                    expires_at=now + timedelta(seconds=horizon),
+                    first_sample_at=now - timedelta(seconds=max(min_span, 15.0)),
+                    last_support_at=now - timedelta(seconds=exclude + 1.0),
+                    sample_count=max(min_samples, 6),
+                    span_seconds=max(min_span, 15.0),
+                    range_pct=0.0,
+                )
 
     if current is None and candidate is not None:
         # Prefer the deeper session trough over a higher poll coil while still
@@ -1417,8 +1489,18 @@ def armed_base_anchor(
             getattr(settings, "ict_armed_base_session_low_arm_max_move_pct", 12.0)
             or 12.0
         )
+        swap_proof: Optional[dict[str, Any]] = None
+        swap_ok = True
         if (
-            bool(getattr(settings, "ict_armed_base_session_low_arm_enabled", True))
+            honest
+            and sess_low > 0
+            and live > 0
+            and candidate.premium > sess_low
+        ):
+            swap_ok, swap_proof = _session_low_proof(rows, sess_low, live, now, settings)
+        if (
+            swap_ok
+            and bool(getattr(settings, "ict_armed_base_session_low_arm_enabled", True))
             and sess_low > 0
             and live > 0
             and candidate.premium > sess_low
@@ -1431,16 +1513,38 @@ def armed_base_anchor(
                 settings=settings,
             )
         ):
-            candidate = ArmedBaseAnchor(
-                premium=float(sess_low),
-                armed_at=candidate.armed_at,
-                expires_at=candidate.expires_at,
-                first_sample_at=candidate.first_sample_at,
-                last_support_at=candidate.last_support_at,
-                sample_count=max(candidate.sample_count, min_samples),
-                span_seconds=max(candidate.span_seconds, min_span),
-                range_pct=0.0,
-            )
+            if swap_proof is not None:
+                candidate = ArmedBaseAnchor(
+                    premium=float(sess_low),
+                    armed_at=candidate.armed_at,
+                    expires_at=candidate.expires_at,
+                    first_sample_at=min(candidate.first_sample_at, swap_proof["first_sample_at"]),
+                    last_support_at=max(candidate.last_support_at, swap_proof["last_support_at"]),
+                    sample_count=max(candidate.sample_count, int(swap_proof["sample_count"])),
+                    span_seconds=max(candidate.span_seconds, float(swap_proof["span_seconds"])),
+                    range_pct=max(
+                        candidate.range_pct,
+                        (candidate.premium - sess_low) / sess_low * 100.0,
+                    ),
+                )
+            else:
+                candidate = ArmedBaseAnchor(
+                    premium=float(sess_low),
+                    armed_at=candidate.armed_at,
+                    expires_at=candidate.expires_at,
+                    first_sample_at=candidate.first_sample_at,
+                    last_support_at=candidate.last_support_at,
+                    sample_count=max(candidate.sample_count, min_samples),
+                    span_seconds=max(candidate.span_seconds, min_span),
+                    range_pct=0.0,
+                )
+        elif not swap_ok:
+            brk = max(0.0, float(getattr(settings, "ict_armed_base_break_pct", 2.0) or 2.0))
+            if sess_low < candidate.premium * (1.0 - brk / 100.0):
+                # A fresh low has already undercut this coil: it is not support.
+                candidate = None
+                unproven_low = True
+    if current is None and candidate is not None:
         current = candidate
         _armed_base_anchors[key] = current
     elif current is not None and candidate is not None:
@@ -1475,22 +1579,43 @@ def armed_base_anchor(
             session_peak=sess_peak,
             settings=settings,
         ):
-            current = ArmedBaseAnchor(
-                premium=float(sess_low),
-                armed_at=current.armed_at,
-                expires_at=now + timedelta(seconds=horizon),
-                first_sample_at=current.first_sample_at,
-                last_support_at=now - timedelta(seconds=exclude + 1.0),
-                sample_count=max(current.sample_count, min_samples),
-                span_seconds=max(current.span_seconds, min_span),
-                range_pct=0.0,
-            )
+            if honest:
+                # Only a small undercut (< break_pct) reaches here; keep real proof.
+                _, proof = _session_low_proof(rows, sess_low, live, now, settings)
+                current = ArmedBaseAnchor(
+                    premium=float(sess_low),
+                    armed_at=current.armed_at,
+                    expires_at=now + timedelta(seconds=horizon),
+                    first_sample_at=min(current.first_sample_at, proof["first_sample_at"]),
+                    last_support_at=max(current.last_support_at, proof["last_support_at"]),
+                    sample_count=max(current.sample_count, int(proof["sample_count"])),
+                    span_seconds=max(current.span_seconds, float(proof["span_seconds"])),
+                    range_pct=max(
+                        float(proof["range_pct"]),
+                        (current.premium - sess_low) / sess_low * 100.0,
+                    ),
+                )
+            else:
+                current = ArmedBaseAnchor(
+                    premium=float(sess_low),
+                    armed_at=current.armed_at,
+                    expires_at=now + timedelta(seconds=horizon),
+                    first_sample_at=current.first_sample_at,
+                    last_support_at=now - timedelta(seconds=exclude + 1.0),
+                    sample_count=max(current.sample_count, min_samples),
+                    span_seconds=max(current.span_seconds, min_span),
+                    range_pct=0.0,
+                )
             _armed_base_anchors[key] = current
 
     if current is None and not rows and not mid_rip_rejected:
         return {"armed": False}
 
     out = current.to_dict(premium) if current is not None else {"armed": False}
+    if current is None and unproven_low:
+        out["unprovenLow"] = True
+    if base_broken:
+        out["baseBroken"] = True
     if sess_low > 0:
         out["sessionLow"] = round(sess_low, 2)
     if mid_rip_rejected:
