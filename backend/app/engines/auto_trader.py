@@ -2683,6 +2683,7 @@ async def _open_from_candidate(
         "exitPlan": exit_plan,
         "entryChartConfidence": round(entry_chart_conf, 1),
         **entry_chart_confidence_frozen(entry_chart_conf),
+        **entry_vwap_read(symbol, candidate),
         "chartConfidenceHalfSize": chart_conf_half_size,
         "chartConfidence": round(entry_chart_conf, 1),
         "executionMode": _execution_mode(settings),
@@ -4511,6 +4512,20 @@ async def _process_open_trades(
 
     state.openPaperTrades = [t for t in state.openPaperTrades if t.status == "OPEN"]
     return skipped
+
+
+def entry_vwap_read(symbol: str, candidate: Any) -> dict[str, Any]:
+    """Option VWAP read at entry (log only; never changes the order)."""
+    try:
+        from app.engines.vwap_wave_shadow import vwap_read
+
+        read = vwap_read(
+            symbol, getattr(candidate, "side", ""), getattr(candidate, "strike", 0),
+            getattr(candidate, "premium", None),
+        )
+    except Exception:
+        return {}
+    return {"entryVwapRead": read} if read else {}
 
 
 def entry_chart_confidence_frozen(chart_confidence: float) -> dict[str, Any]:

@@ -131,6 +131,19 @@ def selector_entry_read(candidate: EntryCandidate) -> dict[str, Any]:
         "tier": _first(alert.get("tier"), ev.get("tier")),
         "dailyMovePct": alert.get("dailyMovePct"),
     }
+    try:
+        from app.engines.vwap_wave_shadow import vwap_read
+
+        vw = vwap_read(
+            getattr(candidate, "symbol", ""),
+            getattr(candidate, "side", ""),
+            getattr(candidate, "strike", 0),
+            getattr(candidate, "premium", None),
+        )
+        if vw:
+            out["vwap"] = vw
+    except Exception:
+        pass
     return {k: v for k, v in out.items() if v is not None}
 
 
