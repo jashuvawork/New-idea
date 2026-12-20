@@ -76,13 +76,15 @@ class _Index:
 
 _state: dict[str, _Vwap] = {}
 _index: dict[str, _Index] = {}
-_meta: dict[str, Any] = {"day": None, "last_log": None}
+_meta: dict[str, Any] = {"day": None}
+_last_log: dict[str, datetime] = {}  # per index, so one index never blocks another
 
 
 def reset_state() -> None:
     _state.clear()
     _index.clear()
-    _meta.update(day=None, last_log=None)
+    _last_log.clear()
+    _meta.update(day=None)
 
 
 def _key(symbol: str, side: str, strike: float) -> str:
@@ -218,24 +220,29 @@ def observe_tape_batch(
         return []
     observe_contracts(current, contracts)
     every = _cfg(settings, "vwap_wave_log_minutes", 5.0) * 60.0
-    last = _meta.get("last_log")
-    if every <= 0 or (last is not None and (current - last).total_seconds() < every):
+    if every <= 0:
         return []
     each_side = int(_cfg(settings, "vwap_wave_strikes_each_side", 2))
     rows: list[dict[str, Any]] = []
+    logged: set[str] = set()
     for c in _near_atm(list(contracts or ()), each_side):
-        read = vwap_read(c.get("symbol"), c.get("side"), c.get("strike"), c.get("premium"), current, settings=settings)
+        sym = str(c.get("symbol") or "").upper()
+        last = _last_log.get(sym)
+        if last is not None and (current - last).total_seconds() < every:
+            continue
+        read = vwap_read(sym, c.get("side"), c.get("strike"), c.get("premium"), current, settings=settings)
         if "vwap" not in read:
             continue
         rows.append(
             {
                 "event": "VWAP_WAVE",
-                "symbol": str(c.get("symbol") or "").upper(),
+                "symbol": sym,
                 "side": str(c.get("side") or "").upper(),
                 "strike": _f(c.get("strike")),
                 **read,
             }
         )
-    if rows:
-        _meta["last_log"] = current
+        logged.add(sym)
+    for sym in logged:
+        _last_log[sym] = current
     return rows

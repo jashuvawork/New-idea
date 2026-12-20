@@ -139,3 +139,80 @@ def test_entry_vwap_read_never_raises(side, monkeypatch):
 
     monkeypatch.setattr(vw, "vwap_read", boom)
     assert entry_vwap_read("NIFTY", SimpleNamespace(side=side, strike=26000, premium=1)) == {}
+
+
+# --- heatmap volume feeds strikes with no alert; throttle is per index ---------------
+
+def _snap(symbol, spot, atm, step, ltp_by_strike, vols, alerts=()):
+    rows = [
+        SimpleNamespace(
+            strike=k, callLtp=c, putLtp=p, callOi=1000, putOi=1000,
+            callVolume=vols.get(("CALL", k), 0), putVolume=vols.get(("PUT", k), 0),
+            callInstrumentKey=f"{symbol}-C-{k:g}", putInstrumentKey=f"{symbol}-P-{k:g}",
+        )
+        for k, (c, p) in ltp_by_strike.items()
+    ]
+    return SimpleNamespace(
+        dataAvailable=True, explosionAlerts=list(alerts), heatmap=rows, spot=spot, atmStrike=atm,
+    )
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_snapshot_contracts_take_volume_from_heatmap_without_alert(side):
+    from app.services.radar_learning import _snapshot_contracts
+
+    vols = {("CALL", 26000.0): 1200.0, ("PUT", 26000.0): 3400.0}
+    snap = _snap("NIFTY", 26010, 26000.0, 50, {25950.0: (130, 70), 26000.0: (100, 90), 26050.0: (75, 120)}, vols)
+    by_key = {c["key"]: c for c in _snapshot_contracts({"NIFTY": snap})}
+    row = by_key[f"NIFTY:{side}:26000"]
+    assert row["volume"] == vols[(side, 26000.0)]
+    assert "volume" not in by_key[f"NIFTY:{side}:25950"]  # zero volume stays absent
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_alert_volume_still_overrides_heatmap(side):
+    from app.services.radar_learning import _snapshot_contracts
+
+    alert = {"side": side, "strike": 26000.0, "volume": 9999.0}
+    snap = _snap("NIFTY", 26010, 26000.0, 50, {25950.0: (130, 70), 26000.0: (100, 90)},
+                 {(side, 26000.0): 1200.0}, alerts=[alert])
+    by_key = {c["key"]: c for c in _snapshot_contracts({"NIFTY": snap})}
+    assert by_key[f"NIFTY:{side}:26000"]["volume"] == 9999.0
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_non_alert_strike_gets_vwap_row_end_to_end(side):
+    from app.services.radar_learning import _snapshot_contracts
+
+    settings = settings_mock()
+    rows = []
+    for i in range(4):
+        vols = {(s, k): 1000.0 * i for s in ("CALL", "PUT") for k in (25950.0, 26000.0, 26050.0)}
+        snap = _snap("NIFTY", 26010, 26000.0, 50,
+                     {25950.0: (130 + i, 70 + i), 26000.0: (100 + i, 90 + i), 26050.0: (75 + i, 120 + i)}, vols)
+        rows += vw.observe_tape_batch(T0 + timedelta(minutes=i), _snapshot_contracts({"NIFTY": snap}), settings=settings)
+    assert any(r["side"] == side and r["strike"] == 26000.0 for r in rows)
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_throttle_is_per_index(side):
+    settings = settings_mock()
+
+    def batch(sym, i):
+        return [_row(side, 100 + i, 1000 * i, 26000, symbol=sym),
+                _row(side, 80 + i, 1000 * i, 26000, strike=26050.0, symbol=sym)]
+
+    for i in range(3):  # warm both indices up without logging rows yet
+        t = T0 + timedelta(minutes=i)
+        vw.observe_contracts(t, batch("NIFTY", i))
+        vw.observe_contracts(t, batch("SENSEX", i))
+    t = T0 + timedelta(minutes=3)
+    nifty = vw.observe_tape_batch(t, batch("NIFTY", 3), settings=settings)
+    sensex = vw.observe_tape_batch(t + timedelta(seconds=1), batch("SENSEX", 3), settings=settings)
+    assert {r["symbol"] for r in nifty} == {"NIFTY"}
+    assert {r["symbol"] for r in sensex} == {"SENSEX"}  # NIFTY logging first must not block SENSEX
+    # Each index is then throttled on its own clock.
+    assert vw.observe_tape_batch(t + timedelta(minutes=1), batch("NIFTY", 4), settings=settings) == []
+    assert vw.observe_tape_batch(t + timedelta(minutes=1), batch("SENSEX", 4), settings=settings) == []
+    later = vw.observe_tape_batch(t + timedelta(minutes=6), batch("SENSEX", 5), settings=settings)
+    assert {r["symbol"] for r in later} == {"SENSEX"}
