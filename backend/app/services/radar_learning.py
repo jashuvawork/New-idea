@@ -205,6 +205,12 @@ def depth_tape_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.depth_tape.jsonl"
 
 
+def shadow_absorption_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_absorption.jsonl"
+
+
 def footprint_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -236,6 +242,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_vwap_wave_path(date),
         depth_tape_path(date),
         footprint_path(date),
+        shadow_absorption_path(date),
     ]
 
 
@@ -1239,6 +1246,24 @@ def read_vwap_wave_shadow(date: str) -> list[dict[str, Any]]:
     return _read_shadow_jsonl(
         shadow_vwap_wave_path(date), date, "shadow_vwap_wave.jsonl",
     )
+
+
+def read_absorption_shadow(date: str) -> list[dict[str, Any]]:
+    """Absorption reversal shadow rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(
+        shadow_absorption_path(date), date, "shadow_absorption.jsonl",
+    )
+
+
+def record_absorption_shadow(events: list[dict[str, Any]]) -> None:
+    """Append absorption shadow rows to each event's own session file."""
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    for ev in events or ():
+        stamp = str(ev.get("exitAt") or ev.get("barAt") or "")
+        if _DATE_RE.fullmatch(stamp[:10]):
+            by_day.setdefault(stamp[:10], []).append(ev)
+    for day, rows in by_day.items():
+        _append_shadow_rows(shadow_absorption_path(day), rows)
 
 
 def read_with_day_gate_shadow(date: str) -> list[dict[str, Any]]:
@@ -2438,6 +2463,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     footprint_file = footprint_path(date)
     if footprint_file.exists():
         artifacts["footprint.jsonl"] = _read_bytes_locked(footprint_file)
+    absorption_file = shadow_absorption_path(date)
+    if absorption_file.exists():
+        artifacts["shadow_absorption.jsonl"] = _read_bytes_locked(absorption_file)
     drain_deferred_funnel_rows()
     funnel_file = funnel_path(date)
     if funnel_file.exists():
