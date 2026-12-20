@@ -4870,6 +4870,15 @@ class Settings(BaseSettings):
     # not "the price at the mark": results use the last quote before the mark and are
     # flagged stale (a 30-min-late quote used to count as the 5- and 15-min result).
     base_lifecycle_max_quote_gap_seconds: float = 30.0
+    # VWAP wave read (LOG ONLY): per-contract volume-weighted average premium, bands,
+    # share of the last 30 min above VWAP, crosses, and index-vs-session-average. Added to
+    # funnel entryRead, taken-trade context and telemetry/{date}.shadow_vwap_wave.jsonl.
+    # Never gates entries (Dec 20 study: no threshold survived leave-one-day-out).
+    vwap_wave_shadow_enabled: bool = True
+    vwap_wave_share_window_minutes: float = 30.0
+    vwap_wave_cross_window_minutes: float = 60.0
+    vwap_wave_log_minutes: float = 5.0
+    vwap_wave_strikes_each_side: int = 2
     depth_recorder_enabled: bool = True
     depth_recorder_interval_seconds: float = 20.0
     depth_recorder_strikes_each_side: int = 2

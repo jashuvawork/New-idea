@@ -193,6 +193,12 @@ def shadow_base_lifecycle_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_base_lifecycle.jsonl"
 
 
+def shadow_vwap_wave_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_vwap_wave.jsonl"
+
+
 def depth_tape_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -227,6 +233,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_with_day_gate_path(date),
         shadow_base_depth_path(date),
         shadow_base_lifecycle_path(date),
+        shadow_vwap_wave_path(date),
         depth_tape_path(date),
         footprint_path(date),
     ]
@@ -897,6 +904,20 @@ def _observe_base_lifecycle_shadow(
         logger.debug("base-lifecycle shadow skipped: %s", exc)
 
 
+def _observe_vwap_wave_shadow(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+) -> None:
+    """Track per-contract option VWAP for logging. Never gates or orders."""
+    try:
+        from app.engines.vwap_wave_shadow import observe_tape_batch
+
+        _append_shadow_rows(shadow_vwap_wave_path(date), observe_tape_batch(current, contracts), current)
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("vwap-wave shadow skipped: %s", exc)
+
+
 def _observe_index_turn_lift_and_chase_shadows(
     current: datetime,
     date: str,
@@ -1055,6 +1076,7 @@ def record_market_observations(
     _observe_index_turn_lift_and_chase_shadows(current, date, contracts)
     _observe_base_depth_shadow(current, date, contracts, snapshots)
     _observe_base_lifecycle_shadow(current, date, contracts, snapshots)
+    _observe_vwap_wave_shadow(current, date, contracts)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
             from app.services.depth_recorder import note_contracts
@@ -1209,6 +1231,13 @@ def read_base_lifecycle_shadow(date: str) -> list[dict[str, Any]]:
     """Base lifecycle shadow rows for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(
         shadow_base_lifecycle_path(date), date, "shadow_base_lifecycle.jsonl",
+    )
+
+
+def read_vwap_wave_shadow(date: str) -> list[dict[str, Any]]:
+    """VWAP wave rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(
+        shadow_vwap_wave_path(date), date, "shadow_vwap_wave.jsonl",
     )
 
 
@@ -2400,6 +2429,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     lifecycle_file = shadow_base_lifecycle_path(date)
     if lifecycle_file.exists():
         artifacts["shadow_base_lifecycle.jsonl"] = _read_bytes_locked(lifecycle_file)
+    vwap_file = shadow_vwap_wave_path(date)
+    if vwap_file.exists():
+        artifacts["shadow_vwap_wave.jsonl"] = _read_bytes_locked(vwap_file)
     depth_file = depth_tape_path(date)
     if depth_file.exists():
         artifacts["depth_tape.jsonl"] = _read_bytes_locked(depth_file)
