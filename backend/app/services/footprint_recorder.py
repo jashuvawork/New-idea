@@ -267,6 +267,17 @@ def write_rows(rows: list[dict[str, Any]]) -> int:
     return written
 
 
+def _observe_absorption(rows: list[dict[str, Any]]) -> None:
+    """Absorption reversal shadow on finished bars (log only). Never raises."""
+    try:
+        from app.engines.absorption_shadow import observe_footprint_bars
+        from app.services.radar_learning import record_absorption_shadow
+
+        record_absorption_shadow(observe_footprint_bars(rows))
+    except Exception as exc:  # research only
+        logger.debug("absorption shadow skipped: %s", exc)
+
+
 async def footprint_flush_loop() -> None:
     """Background task: write finished minute bars every few seconds. Never raises."""
     from app.config import get_settings
@@ -278,6 +289,7 @@ async def footprint_flush_loop() -> None:
             rows = take_finished_bars(max_levels=int(getattr(settings, "footprint_max_levels", 120) or 120))
             if rows:
                 await asyncio.to_thread(write_rows, rows)
+                await asyncio.to_thread(_observe_absorption, rows)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # research data must never disturb the live loop

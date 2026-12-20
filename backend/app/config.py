@@ -4893,6 +4893,26 @@ class Settings(BaseSettings):
     footprint_price_step: float = 0.5
     footprint_max_levels: int = 120
     footprint_flush_seconds: float = 15.0
+    # Absorption reversal shadow — LOG ONLY (app/engines/absorption_shadow.py). On each
+    # finished footprint bar: premium fell into a high-volume price zone, one minute of
+    # heavy selling (volume >= 2x recent, sellers >= 60%) failed to push it lower (close in
+    # the upper half of the bar). Logs a would-be BUY (CE and PE alike) with stop under the
+    # low and target at the next high-volume zone, then follows it.
+    # → telemetry/{date}.shadow_absorption.jsonl (in the daily ZIP). Never orders.
+    absorption_shadow_enabled: bool = True
+    absorption_shadow_min_history_bars: int = 15
+    absorption_shadow_volume_lookback_bars: int = 20
+    absorption_shadow_volume_mult: float = 2.0
+    absorption_shadow_min_sell_share: float = 0.60
+    absorption_shadow_close_off_low_frac: float = 0.50
+    absorption_shadow_drop_lookback_bars: int = 15
+    absorption_shadow_min_drop_into_pct: float = 8.0
+    absorption_shadow_zone_width_pct: float = 2.0
+    absorption_shadow_hvn_top_share: float = 0.20
+    absorption_shadow_stop_buffer_pct: float = 2.0
+    absorption_shadow_target_r: float = 1.6
+    absorption_shadow_max_hold_minutes: float = 30.0
+    absorption_shadow_cooldown_minutes: float = 10.0
     # Base-depth shadow — SHADOW ONLY, never orders (app/engines/base_depth_shadow.py). Logs every
     # ELITE / EXPLODING ATM/ITM pick within base_pct of its own 60-min low with the order-book
     # readings (book imbalance, buy/sell ratio change, OI change, volume surge) and follows it
