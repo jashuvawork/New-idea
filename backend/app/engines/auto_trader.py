@@ -2682,6 +2682,7 @@ async def _open_from_candidate(
         "tradeBudgetInr": exit_plan.get("tradeBudgetInr"),
         "exitPlan": exit_plan,
         "entryChartConfidence": round(entry_chart_conf, 1),
+        **entry_chart_confidence_frozen(entry_chart_conf),
         "chartConfidenceHalfSize": chart_conf_half_size,
         "chartConfidence": round(entry_chart_conf, 1),
         "executionMode": _execution_mode(settings),
@@ -4510,6 +4511,19 @@ async def _process_open_trades(
 
     state.openPaperTrades = [t for t in state.openPaperTrades if t.status == "OPEN"]
     return skipped
+
+
+def entry_chart_confidence_frozen(chart_confidence: float) -> dict[str, Any]:
+    """Chart confidence as it was when the order went in — never rewritten afterwards.
+
+    ``entryChartConfidence`` is overwritten by the 30 s live chart refresh while the trade
+    is open, so on a closed trade it holds the value from just before the exit. Studies
+    of entry quality must read this field instead.
+    """
+    return {
+        "entryChartConfidenceAtEntry": round(float(chart_confidence or 0), 1),
+        "entryChartConfidenceAtEntryAt": datetime.now(IST).isoformat(),
+    }
 
 
 def entry_chart_confidence_floor_blocks(

@@ -1432,6 +1432,8 @@ def refresh_open_trade_chart_plan(
     entry_conf = float(merged.get("chartConfidence") or 50.0)
     if trade.entryContext is None:
         trade.entryContext = {}
+    # NOTE: this keeps the long-standing behaviour (exit tuning reads it); the true
+    # entry value lives in entryChartConfidenceAtEntry, which is never rewritten here.
     trade.entryContext["entryChartConfidence"] = entry_conf
     trade.entryContext["exitPlan"] = merged
     trade.entryContext["chartExitLevels"] = merged.get("chartExitLevels")
