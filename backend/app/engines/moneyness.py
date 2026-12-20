@@ -81,6 +81,12 @@ def otm_non_expiry_allows(snap: SymbolSnapshot, depth: int) -> tuple[bool, dict[
     return True, {"otmNonExpiry": True, "otmNonExpiryMaxSteps": max_steps}
 
 
+def itm_entry_blocked_symbols() -> set[str]:
+    """Indices whose ITM strikes are never bought (owner's policy, Dec 20) — CE and PE alike."""
+    raw = str(getattr(get_settings(), "itm_entry_blocked_symbols", "") or "")
+    return {x.strip().upper() for x in raw.split(",") if x.strip()}
+
+
 def atm_itm_entry_allows(
     side: Side | str,
     strike: float,
@@ -102,6 +108,9 @@ def atm_itm_entry_allows(
         "atmStrike": atm,
         "strikeStepsFromAtm": _depth_steps(side, strike, spot, symbol, atm),
     }
+    if money == "ITM" and symbol in itm_entry_blocked_symbols():
+        meta["itmEntryBlockedSymbol"] = True
+        return False, f"moneyness_itm_blocked_{symbol.lower()}", meta
     if money == "OTM":
         non_expiry_ok, non_expiry_meta = otm_non_expiry_allows(snap, meta["strikeStepsFromAtm"])
         meta.update(non_expiry_meta)

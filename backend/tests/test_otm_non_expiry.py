@@ -83,10 +83,14 @@ def test_expiry_index_on_expiry_day_atm_itm_only(side):
     assert ok is False
     assert reason == "moneyness_atm_itm_only"
     assert meta["otmNonExpiry"] == "expiry_day_atm_itm_only"
-    # ATM and ITM still trade on expiry.
+    # ATM still trades on expiry; NIFTY ITM is blocked by the owner's NIFTY no-ITM rule.
     assert _allows(side, 25650.0, snap)[0] is True
     itm = 25550.0 if side == Side.CALL else 25750.0
-    assert _allows(side, itm, snap)[0] is True
+    assert _allows(side, itm, snap)[:2] == (False, "moneyness_itm_blocked_nifty")
+    # SENSEX ITM still trades on its expiry.
+    sx = _snap("SENSEX", spot=83810.0, atm=83800.0, expiry=TODAY)
+    sx_itm = 83600.0 if side == Side.CALL else 84000.0
+    assert _allows(side, sx_itm, sx)[0] is True
 
 
 @pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
@@ -133,5 +137,8 @@ def test_atm_and_itm_unchanged(side):
     snap = _snap()
     assert _allows(side, 25650.0, snap)[:2] == (True, "ok")
     itm = 25550.0 if side == Side.CALL else 25750.0
-    assert _allows(side, itm, snap)[:2] == (True, "ok")
-    assert "otmNonExpiry" not in _allows(side, itm, snap)[2]
+    # NIFTY ITM is blocked (owner's rule, Dec 20); with the block off it is unchanged.
+    assert _allows(side, itm, snap)[:2] == (False, "moneyness_itm_blocked_nifty")
+    off = Settings(itm_entry_blocked_symbols="")
+    assert _allows(side, itm, snap, settings=off)[:2] == (True, "ok")
+    assert "otmNonExpiry" not in _allows(side, itm, snap, settings=off)[2]

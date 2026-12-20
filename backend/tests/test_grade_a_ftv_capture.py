@@ -1,3 +1,4 @@
+import pytest
 """Grade-A FTV first-lift bypass on NIFTY/SENSEX expiry worst days."""
 
 from datetime import datetime
@@ -13,6 +14,14 @@ from app.engines.grade_a_ftv_capture import (
 )
 from app.engines.ict_breakout_monitor import first_lift_entry_readiness
 from app.models.schemas import AutoTraderState, Breadth, MarketPhase, Side, SpotChart, SymbolSnapshot
+
+
+@pytest.fixture(autouse=True)
+def _allow_nifty_itm_for_this_module(monkeypatch):
+    """These tests cover other gates with NIFTY ITM fixtures; the NIFTY no-ITM rule is
+    covered in tests/test_nifty_itm_entry_block.py."""
+    monkeypatch.setattr("app.engines.moneyness.itm_entry_blocked_symbols", lambda: set())
+
 
 IST = ZoneInfo("Asia/Kolkata")
 

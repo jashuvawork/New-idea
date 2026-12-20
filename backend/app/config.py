@@ -2822,6 +2822,10 @@ class Settings(BaseSettings):
     # every other day (and the other index on that day) entries may be up to N strikes OTM.
     # Dec 18 (NIFTY not expiry): the 10:00 NIFTY 25750 CE pick (2 strikes OTM, ELITE) was
     # refused 17 times 10:02–10:06 as moneyness_atm_itm_only and the rip was missed.
+    # Symbols whose in-the-money strikes (2+ steps in) are never bought, CE and PE alike.
+    # Nov 2 - Dec 18 (10:00-15:05): NIFTY ITM 2/8 won, -Rs 70.3k; NIFTY ATM 12/16, +Rs 1.07L.
+    # SENSEX ITM went 3/4, so it is not listed. Empty string turns the block off.
+    itm_entry_blocked_symbols: str = "NIFTY"
     otm_entry_non_expiry_enabled: bool = True
     otm_entry_non_expiry_max_steps: int = 2
     expiry_explosion_max_otm_steps: int = 4
