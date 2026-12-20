@@ -20,6 +20,14 @@ from app.engines.pad_lane_capture import (
 )
 from app.models.schemas import Breadth, MarketPhase, Side, SpotChart, SymbolSnapshot
 
+
+@pytest.fixture(autouse=True)
+def _allow_nifty_itm_for_this_module(monkeypatch):
+    """These tests cover other gates with NIFTY ITM fixtures; the NIFTY no-ITM rule is
+    covered in tests/test_nifty_itm_entry_block.py."""
+    monkeypatch.setattr("app.engines.moneyness.itm_entry_blocked_symbols", lambda: set())
+
+
 IST = ZoneInfo("Asia/Kolkata")
 
 
