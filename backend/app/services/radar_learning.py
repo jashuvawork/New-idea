@@ -464,9 +464,9 @@ def _snapshot_contracts(snapshots: Mapping[str, Any]) -> list[dict[str, Any]]:
             strike = _number(getattr(row, "strike", None))
             if strike <= 0:
                 continue
-            for side, ltp_name, oi_name in (
-                ("CALL", "callLtp", "callOi"),
-                ("PUT", "putLtp", "putOi"),
+            for side, ltp_name, oi_name, vol_name in (
+                ("CALL", "callLtp", "callOi", "callVolume"),
+                ("PUT", "putLtp", "putOi", "putVolume"),
             ):
                 premium = _number(getattr(row, ltp_name, None))
                 if premium <= 0:
@@ -487,6 +487,11 @@ def _snapshot_contracts(snapshots: Mapping[str, Any]) -> list[dict[str, Any]]:
                         else getattr(row, "putInstrumentKey", None)
                     ),
                 }
+                # Cumulative day volume for every strike, not only alerted ones (an
+                # alert's own volume still overrides below). The VWAP log needs it.
+                leg_volume = _number(getattr(row, vol_name, None))
+                if leg_volume > 0:
+                    contract["volume"] = leg_volume
                 if get_session_low_premium is not None and Side is not None:
                     try:
                         side_e = Side(side)
