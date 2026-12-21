@@ -2627,7 +2627,12 @@ class Settings(BaseSettings):
     # Study Nov 02–Dec 15 (with-the-day kept picks, ₹18k): live-style exits keep ~7% of moves
     # that later run +50% (avg peak +123%); arm +30% / −25% keeps ~48%; −₹17k → +₹310k; real
     # trades (same entries) +₹23.5k → +₹66k. The 15:15 session close still flattens.
-    wide_trail_exit_enabled: bool = True
+    # OFF (Dec 21, owner): back to the old exit book. Live since Dec 16 it held back the
+    # profit exits on all 3 trades and each gave back nearly the whole peak — Dec 17 NIFTY
+    # 25600 CE +20.55 -> -4.50, Dec 18 25800 CE +8.60 -> +1.15, Dec 21 25450 PE +10.0 ->
+    # -0.40 (622 peak-keep exits held back; the 75% line was 43.45, sold 35.55). Only 2 of
+    # 34 live trades ever reached +30%. Code, tests and the wide_trail shadow lane stay.
+    wide_trail_exit_enabled: bool = False
     wide_trail_exit_arm_pct: float = 30.0
     wide_trail_exit_giveback_pct: float = 25.0
     wide_trail_exit_start_hm: str = "09:45"
