@@ -492,7 +492,12 @@ def evaluate_adaptive_explosion_exit(
         if not should_defer_profit_lock(
             trade, best, target_points=plan.targetPoints, pnl_pts=pnl_pts,
         ):
-            return "adaptive_trail_sl", pnl_inr
+            from app.engines.profit_lock_hold import hold_profit_lock_below_entry
+
+            if not hold_profit_lock_below_entry(
+                trade, "adaptive_trail_sl", current_premium, settings=settings
+            ):
+                return "adaptive_trail_sl", pnl_inr
 
     return None, pnl_inr
 

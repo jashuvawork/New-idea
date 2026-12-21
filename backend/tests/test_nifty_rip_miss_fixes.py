@@ -1,5 +1,6 @@
 """Jul 17 NIFTY 24400 CE miss fixes — CALL vs bearish chart, faded rip hold, trail defer."""
 
+from app.engines.explosion_profit import _evaluate_explosion_exit_core as _core_exit
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -225,7 +226,9 @@ def test_high_conf_trail_stops_when_winner_gives_back_to_loss(mock_conf, mock_ex
     plan = AdaptiveExitPlan(stopPoints=8.0, targetPoints=12.0, trailArmPoints=4.0, trailKeepRatio=0.65)
     params = explosion_exit_params_from_plan(plan, "ELITE")
     # Peaked +8.5pt, now -1.67pt → early-green BE lock (before trail).
-    reason, _ = evaluate_explosion_exit(trade, 61.95, "ELITE", 25, params=params)
+    # Core stack still picks this exit; the public evaluate_explosion_exit now
+    # holds profit-protection exits under entry (test_profit_lock_hold_below_entry.py).
+    reason, _ = _core_exit(trade, 61.95, "ELITE", 25, params=params)
     assert reason == "explosion_early_green_breakeven"
 
 

@@ -2933,7 +2933,38 @@ def evaluate_explosion_exit(
     """
     Explosion exits: hard SL when losing, trailing SL + TP while winning.
     Lets runners extend; locks profit as peak builds.
+
+    A profit-protection exit never sells under entry — below entry only the
+    stop-loss family sells (``profit_lock_hold.hold_profit_lock_below_entry``).
     """
+    reason, pnl_inr = _evaluate_explosion_exit_core(
+        trade,
+        current_premium,
+        event_tier,
+        lot_multiplier,
+        params,
+        live_velocity_3s=live_velocity_3s,
+    )
+    if reason:
+        from app.engines.profit_lock_hold import hold_profit_lock_below_entry
+
+        if hold_profit_lock_below_entry(
+            trade, reason, current_premium, settings=get_settings()
+        ):
+            return None, pnl_inr
+    return reason, pnl_inr
+
+
+def _evaluate_explosion_exit_core(
+    trade: PaperTrade,
+    current_premium: float,
+    event_tier: str = "EXPLODING",
+    lot_multiplier: int = 25,
+    params: Optional[ExplosionExitParams] = None,
+    *,
+    live_velocity_3s: float = 0.0,
+) -> tuple[Optional[str], float]:
+    """Full explosion exit stack (see ``evaluate_explosion_exit``)."""
     settings = get_settings()
     from app.engines.risk_stops import live_hold_to_structural_sl
 

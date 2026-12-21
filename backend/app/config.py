@@ -2206,6 +2206,12 @@ class Settings(BaseSettings):
     # Wider trail so high-conviction runners hold the move instead of booking at ~38% of peak.
     high_conviction_trail_keep_ratio: float = 0.30
     high_conviction_defer_profit_lock: bool = True
+    # Dec 21 NIFTY 25450 PE: peak-keep trail sold at -0.4 pt after the price fell back
+    # through entry. Profit-protection exits (peak keep, ladders, TP rungs, trails,
+    # givebacks, breakeven scratches) never sell under entry + this many points —
+    # below that only the stop-loss family sells. CE and PE alike.
+    profit_lock_hold_below_entry_enabled: bool = True
+    profit_lock_hold_below_entry_min_pnl_points: float = 0.0
     # Never-green grace for ICT/HC ATM base rips (Jul23 76300 PE killed ~90s at best=0).
     # 150s gives the vertical a bit more room to print first green before adaptive SL.
     base_rip_never_green_grace_seconds: float = 150.0

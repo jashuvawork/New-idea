@@ -1,5 +1,6 @@
 """TP rung ladder — multi-level TP with between-rung fade exits."""
 
+from app.engines.explosion_profit import _evaluate_explosion_exit_core as _core_exit
 from datetime import datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -179,7 +180,9 @@ def test_oct21_73400_red_after_mega_peak(_mp):
         },
     )
     with patch.object(ep, "_hold_seconds", return_value=400):
-        reason, _ = evaluate_explosion_exit(
+        # Core stack still picks this exit; the public evaluate_explosion_exit now
+        # holds profit-protection exits under entry (test_profit_lock_hold_below_entry.py).
+        reason, _ = _core_exit(
             trade, trade.currentPremium, "EXPLODING", 20, live_velocity_3s=-1.0,
         )
     assert reason == "explosion_tp_rung_red_giveback"

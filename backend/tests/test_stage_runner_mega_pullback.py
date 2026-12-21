@@ -1,5 +1,6 @@
 """Mega stage-ladder pullback exits — Oct 21 SENSEX 73400 PE giveback hole."""
 
+from app.engines.explosion_profit import _evaluate_explosion_exit_core as _core_exit
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -123,7 +124,9 @@ def test_oct21_73400_red_giveback_after_mega_peak(mock_ms, mock_s, _mp):
     trade = _oct21_sensex_73400(pnl_pts=-16.3)
     with patch.object(ep, "_hold_seconds", return_value=400):
         with patch.object(ep, "_seconds_since_peak", return_value=200):
-            reason, _ = evaluate_explosion_exit(
+            # Core stack still picks this exit; the public evaluate_explosion_exit now
+            # holds profit-protection exits under entry (test_profit_lock_hold_below_entry.py).
+            reason, _ = _core_exit(
                 trade, trade.currentPremium, "EXPLODING", 20, live_velocity_3s=-0.5,
             )
     assert reason in (
@@ -146,7 +149,9 @@ def test_oct21_73400_red_giveback_without_three_minute_peak_wait(mock_ms, mock_s
     trade = _oct21_sensex_73400(pnl_pts=-20.0)
     with patch.object(ep, "_hold_seconds", return_value=120):
         with patch.object(ep, "_seconds_since_peak", return_value=50):
-            reason, _ = evaluate_explosion_exit(
+            # Core stack still picks this exit; the public evaluate_explosion_exit now
+            # holds profit-protection exits under entry (test_profit_lock_hold_below_entry.py).
+            reason, _ = _core_exit(
                 trade, trade.currentPremium, "EXPLODING", 20, live_velocity_3s=-1.0,
             )
     assert reason in (

@@ -1,5 +1,6 @@
 """Green structured thesis: no time-stop — trail/SL own the exit."""
 
+from app.engines.explosion_profit import _evaluate_explosion_exit_core as _core_exit
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -201,7 +202,9 @@ def test_legacy_cap_when_skip_disabled(mock_s, _hc, _mp):
     )
     mock_s.return_value = s
     trade = _trade(best=8.54, current=68.0, hold_s=3700)
-    reason, _pnl = evaluate_explosion_exit(
+    # Core stack still picks this exit; the public evaluate_explosion_exit now
+    # holds profit-protection exits under entry (test_profit_lock_hold_below_entry.py).
+    reason, _pnl = _core_exit(
         trade, 68.0, "ELITE", 10, params=_params(), live_velocity_3s=0.0,
     )
     assert reason == "explosion_early_green_breakeven"

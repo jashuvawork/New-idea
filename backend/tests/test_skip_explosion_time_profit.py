@@ -1,5 +1,6 @@
 """Jul29 SENSEX 77600 CE — don't time-profit scratch ELITE before the rip prints."""
 
+from app.engines.explosion_profit import _evaluate_explosion_exit_core as _core_exit
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -126,7 +127,9 @@ def test_jul29_77600_holds_past_time_profit(mock_ep, mock_ch, mock_bh, mock_ict)
     mock_bh.return_value = s
     mock_ict.return_value = s
     trade = _jul29_77600(hold_seconds=800, pnl_pts=0.30, best=5.49)
-    reason, _ = evaluate_explosion_exit(
+    # Core stack still picks this exit; the public evaluate_explosion_exit now
+    # holds profit-protection exits under entry (test_profit_lock_hold_below_entry.py).
+    reason, _ = _core_exit(
         trade, 252.12, "ELITE", 20, params=_params(),
     )
     assert reason != "explosion_time_profit", f"must hold toward TP, got {reason}"
