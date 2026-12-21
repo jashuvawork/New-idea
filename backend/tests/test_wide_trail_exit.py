@@ -63,14 +63,14 @@ def _apply(trade, ltp, reason, pnl=0.0, settings=None, evp=None):
         exit_reason=reason,
         pnl=pnl,
         lot_mult=65,
-        settings=settings or Settings(),
+        settings=settings or Settings(wide_trail_exit_enabled=True),
         now=NOW,
     )
 
 
 def test_defaults():
     s = Settings()
-    assert s.wide_trail_exit_enabled is True
+    assert s.wide_trail_exit_enabled is False  # off by default since Dec 21
     assert (s.wide_trail_exit_arm_pct, s.wide_trail_exit_giveback_pct) == (30.0, 25.0)
     assert s.wide_trail_exit_start_hm == "09:45"
 
@@ -177,7 +177,7 @@ def test_live_ltp_above_stored_peak_counts(side):
 
 @pytest.mark.parametrize("side", SIDES)
 def test_configurable_arm_and_giveback(side):
-    s = Settings(wide_trail_exit_arm_pct=20.0, wide_trail_exit_giveback_pct=10.0)
+    s = Settings(wide_trail_exit_enabled=True, wide_trail_exit_arm_pct=20.0, wide_trail_exit_giveback_pct=10.0)
     t = _trade(side, peak=125.0)
     reason, _ = _apply(t, 112.0, None, settings=s)  # armed at +20%, floor 112.5
     assert reason == wte.WIDE_TRAIL_REASON
@@ -222,7 +222,7 @@ def test_reason_classifier():
 
 
 def test_summary_for_status_page():
-    s = wte.wide_trail_exit_summary(Settings())
+    s = wte.wide_trail_exit_summary(Settings(wide_trail_exit_enabled=True))
     assert s == {
         "enabled": True, "armPct": 30.0, "givebackPct": 25.0, "appliesFrom": "09:45",
         "strategy": "EXPLOSIVE", "reasons": [wte.WIDE_TRAIL_REASON],
@@ -251,6 +251,7 @@ def _snap(call_ltp, put_ltp):
 
 
 def _loop_settings(**kw):
+    kw.setdefault("wide_trail_exit_enabled", True)  # off by default since Dec 21
     return settings_mock(
         adaptive_exits_enabled=False,
         explosion_capture_mode=True,
