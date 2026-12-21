@@ -154,10 +154,13 @@ def test_per_trade_loss_cap_bounds_cold_entry():
     series = _series(prems, t0)
     spot_rel = [(3.0 * i, 77000.0 + i * 6.0) for i in range(len(prems))]
     settings = get_settings()
-    trades = replay_contract_trades(
-        symbol="SENSEX", side="CALL", strike=77000.0, tier="ELITE",
-        series=series, spot_rel=spot_rel, t0=t0, settings=settings,
-    )
+    # The 65% peak-protect backstop would bank the small lift before the collapse;
+    # switch it off so this test keeps checking the per-trade loss cap.
+    with patch.object(settings, "peak_protect_enabled", False):
+        trades = replay_contract_trades(
+            symbol="SENSEX", side="CALL", strike=77000.0, tier="ELITE",
+            series=series, spot_rel=spot_rel, t0=t0, settings=settings,
+        )
     assert trades
     cap = float(getattr(settings, "eod_replay_per_trade_max_loss_inr", 0.0))
     if cap > 0:

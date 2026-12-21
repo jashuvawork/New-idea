@@ -2945,13 +2945,25 @@ def evaluate_explosion_exit(
         params,
         live_velocity_3s=live_velocity_3s,
     )
-    if reason:
-        from app.engines.profit_lock_hold import hold_profit_lock_below_entry
+    from app.engines.profit_lock_hold import (
+        hold_profit_lock_below_entry,
+        peak_protect_floor_exit,
+    )
 
-        if hold_profit_lock_below_entry(
-            trade, reason, current_premium, settings=get_settings()
-        ):
+    settings = get_settings()
+    if reason:
+        if hold_profit_lock_below_entry(trade, reason, current_premium, settings=settings):
             return None, pnl_inr
+        return reason, pnl_inr
+    # Backstop: every other rule held. Once up 5%, never give back more than 35%
+    # of the peak gain (peak +10 pt sells at +6.5 pt).
+    if peak_protect_floor_exit(
+        trade,
+        pnl_pts=current_premium - trade.entryPremium,
+        live_velocity_3s=live_velocity_3s,
+        settings=settings,
+    ):
+        return "explosion_peak_protect_floor", pnl_inr
     return reason, pnl_inr
 
 

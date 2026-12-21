@@ -2212,6 +2212,15 @@ class Settings(BaseSettings):
     # below that only the stop-loss family sells. CE and PE alike.
     profit_lock_hold_below_entry_enabled: bool = True
     profit_lock_hold_below_entry_min_pnl_points: float = 0.0
+    # Owner rule (Dec 21): once a trade is up peak_protect_arm_pct, keep 65% of the
+    # peak gain — peak +10 pt sells on a fall to +6.5 pt, peak +40 pt at +26 pt.
+    # Backstop in evaluate_explosion_exit: fires only when every other exit rule
+    # held, so tighter existing locks (75% peak keep above +15%) still sell first. CE and PE alike. Replay Nov 2-Dec 17: 50 real trades wins 25->37,
+    # December -13.4k -> -4.8k; 591 selected picks -204k -> -131k.
+    peak_protect_enabled: bool = True
+    peak_protect_arm_pct: float = 5.0
+    peak_protect_keep_ratio: float = 0.65
+    peak_protect_rising_touch_points: float = 1.0
     # Never-green grace for ICT/HC ATM base rips (Jul23 76300 PE killed ~90s at best=0).
     # 150s gives the vertical a bit more room to print first green before adaptive SL.
     base_rip_never_green_grace_seconds: float = 150.0
