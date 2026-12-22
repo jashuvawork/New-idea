@@ -1192,9 +1192,19 @@ def session_trough_late_chase_blocked(
     if not sym or side is None or strike <= 0 or current <= 0:
         return False, ""
     try:
-        from app.engines.explosion_detector import get_session_low_premium
+        from app.engines.explosion_detector import (
+            get_session_low_premium,
+            get_session_low_premium_post_open,
+        )
 
-        session_low = float(get_session_low_premium(sym, strike, side) or 0)
+        session_low = 0.0
+        # Owner (Dec 22): measure from the trough after the opening-auction window, not
+        # the 09:15–09:16 gap prints (CE and PE alike). Falls back to the full-session low
+        # only when no post-open print has been seen for this contract yet.
+        if float(getattr(settings, "explosion_session_trough_ignore_open_minutes", 0) or 0) > 0:
+            session_low = float(get_session_low_premium_post_open(sym, strike, side) or 0)
+        if session_low <= 0:
+            session_low = float(get_session_low_premium(sym, strike, side) or 0)
     except Exception:
         return False, ""
     if session_low <= 0:

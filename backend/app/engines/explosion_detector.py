@@ -20,6 +20,9 @@ _history: dict[str, dict[str, deque]] = {}
 _session_open: dict[str, float] = {}
 # Intraday low premium — backfill baseline when first tick was mid-rip
 _session_low: dict[str, float] = {}
+# Intraday low seen only after the opening-auction window (09:15 + N min) — the
+# trough late-chase anchor. Never seeded from day-OHLC / pre-cutoff history.
+_session_low_post_open: dict[str, float] = {}
 # Intraday peak premium — survives pullbacks so faded rips still show as signals
 _session_peak: dict[str, float] = {}
 # Peak 3s velocity retained briefly after spike fades
@@ -174,6 +177,7 @@ def _roll_session(now: Optional[datetime] = None) -> None:
         _history.clear()
         _session_open.clear()
         _session_low.clear()
+        _session_low_post_open.clear()
         _session_peak.clear()
         _tier_sticky.clear()
         _score_sticky.clear()
@@ -208,6 +212,7 @@ def reset_detector_state_for_tests() -> None:
     _history.clear()
     _session_open.clear()
     _session_low.clear()
+    _session_low_post_open.clear()
     _session_peak.clear()
     _tier_sticky.clear()
     _score_sticky.clear()
@@ -219,6 +224,30 @@ def reset_detector_state_for_tests() -> None:
     _chain_day_ohlc.clear()
     # Keep today's session date so seeded lows are not wiped by the next _roll_session().
     _session_date = datetime.now(IST).strftime("%Y-%m-%d")
+
+
+def post_open_cutoff_reached(when: datetime, settings: Any = None) -> bool:
+    """True once ``when`` (IST) is past 09:15 + ``explosion_session_trough_ignore_open_minutes``."""
+    if settings is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+    minutes = float(getattr(settings, "explosion_session_trough_ignore_open_minutes", 0) or 0)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=IST)
+    local = when.astimezone(IST)
+    return local.hour * 60 + local.minute + local.second / 60.0 >= 9 * 60 + 15 + minutes
+
+
+def _update_session_low_post_open(key: str, premium: float, when: datetime) -> None:
+    from app.config import get_settings
+
+    settings = get_settings()
+    if not _is_meaningful_premium(premium, settings) or not post_open_cutoff_reached(when, settings):
+        return
+    low = _session_low_post_open.get(key)
+    if low is None or premium < low:
+        _session_low_post_open[key] = float(premium)
 
 
 def _update_chain_day_ohlc(
@@ -421,6 +450,38 @@ def get_session_low_premium(symbol: str, strike: float, side: Side | str) -> flo
     key = _open_key(symbol, strike, side_val)
     low = float(_session_low.get(key) or 0)
     return low if _is_meaningful_premium(low) else 0.0
+
+
+def get_session_low_premium_post_open(symbol: str, strike: float, side: Side | str) -> float:
+    """Session low after the opening-auction window (0 when none seen yet)."""
+    _roll_session()
+    if side is None or not symbol:
+        return 0.0
+    side_val = side if isinstance(side, Side) else Side(str(side).upper())
+    low = float(_session_low_post_open.get(_open_key(symbol, strike, side_val)) or 0)
+    return low if _is_meaningful_premium(low) else 0.0
+
+
+def restore_session_post_open_lows(
+    lows: Mapping[str, float],
+    *,
+    now: Optional[datetime] = None,
+) -> int:
+    """Merge post-open lows rebuilt from today's tape after a restart (only lowers)."""
+    _roll_session(now)
+    changed = 0
+    for key, value in (lows or {}).items():
+        try:
+            low = float(value or 0)
+        except (TypeError, ValueError):
+            continue
+        if not _is_meaningful_premium(low):
+            continue
+        cur = _session_low_post_open.get(key)
+        if cur is None or low < cur:
+            _session_low_post_open[key] = low
+            changed += 1
+    return changed
 
 
 def get_session_peak_premium(symbol: str, strike: float, side: Side | str) -> float:
@@ -1099,6 +1160,7 @@ def _record(symbol: str, strike: float, side: Side, premium: float, volume: floa
         vol = _last_known_volume(hist)
     now = datetime.now(IST)
     hist.append((now, premium, vol))
+    _update_session_low_post_open(f"{symbol}:{key}", premium, now)
     _record_local_base(key_for_symbol(symbol, key), now, premium)
 
 
