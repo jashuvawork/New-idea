@@ -58,11 +58,14 @@ def main() -> int:
     ap.add_argument("--to", dest="date_to", default="9999-99-99")
     ap.add_argument("--profiles", default=None, help="comma list of HH:MM@min_move_pct")
     ap.add_argument("--hold", default=None, help="comma list of hold minutes (default 30,60)")
+    ap.add_argument("--index-choice", choices=("bias_first", "strongest"), default=None)
     ap.add_argument("--json", dest="json_out", default=None, help="write all events to this file")
     a = ap.parse_args()
     params = DayContinuationParams()
     if a.profiles:
         params = replace(params, profiles=a.profiles)
+    if a.index_choice:
+        params = replace(params, index_choice=a.index_choice)
     if a.hold:
         params = replace(params, hold_minutes=a.hold)
     seen: dict[str, Path] = {}
