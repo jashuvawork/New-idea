@@ -400,6 +400,29 @@ def entry_scan_skippable() -> bool:
     return _at_max_explosion_positions()
 
 
+_last_session_close_backstop_mono = 0.0
+
+
+async def run_session_close_backstop_cycle() -> int:
+    """Background-loop backstop: flatten legs still OPEN past session close (data or not)."""
+    global _last_session_close_backstop_mono
+    settings = get_settings()
+    retry = float(getattr(settings, "session_close_backstop_retry_seconds", 10.0) or 10.0)
+    if time.monotonic() - _last_session_close_backstop_mono < retry:
+        return 0
+    _last_session_close_backstop_mono = time.monotonic()
+    from app.engines.auto_trader import run_session_close_backstop
+
+    snaps = dict(_cache.snapshots) if _cache is not None and _cache.snapshots else {}
+    try:
+        overlays = overlay_snapshot_live(
+            snaps, max_age_seconds=settings.tick_overlay_max_age_seconds,
+        ) if snaps else {}
+    except Exception:
+        overlays = snaps
+    return await run_session_close_backstop(overlays, client=UpstoxClient())
+
+
 def can_run_tick_fast() -> bool:
     settings = get_settings()
     if not settings.tick_fast_exit_enabled or not _cache or not _cache.dataReady:

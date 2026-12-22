@@ -87,6 +87,14 @@ class Settings(BaseSettings):
     live_session_close_force_exit_enabled: bool = True
     live_session_close_force_exit_hour: int = 15
     live_session_close_force_exit_minute: int = 15
+    # Session-close backstop: at/after the close above, a leg with no fresh quote (no snapshot,
+    # no premium, rejected mark) is still flattened — MARKET sell live, booked at a ≤15 s real
+    # tick or the last good mark — instead of being skipped until data returns. And if any leg
+    # is still OPEN this many seconds after the close, the always-on background loop runs the
+    # exit pass itself (the tick-fast / scan cycles stop when the data cache is not ready).
+    session_close_backstop_enabled: bool = True
+    session_close_backstop_grace_seconds: float = 30.0
+    session_close_backstop_retry_seconds: float = 10.0
     # Planned stop = hard price stop (#1041). Once P&L reaches the trade's own exitPlan
     # stopPoints (from 10s after entry), exit — no 300s/600s min-hold, no adaptive deferral.
     # Real trades Nov25–Dec02: +₹20.5k. 0–1 DTE owned by near_expiry_price_stop (#1004). CE = PE.

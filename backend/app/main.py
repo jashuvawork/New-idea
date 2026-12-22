@@ -49,6 +49,7 @@ async def _background_monitor():
         run_building_ltp_entry_cycle,
         entry_scan_skippable,
         run_entry_scan_on_cache,
+        run_session_close_backstop_cycle,
         run_tick_fast_cycle,
         run_ws_overlay_cycle,
         schedule_chain_refresh,
@@ -86,6 +87,13 @@ async def _background_monitor():
             else settings.market_poll_interval_ms
         )
         debounce_s = max(0.01, settings.tick_wake_debounce_ms / 1000.0)
+
+        # Session-close backstop: runs every pass, before (and independent of) the data
+        # cycles below, which do nothing while the market-data cache is not ready.
+        try:
+            await run_session_close_backstop_cycle()
+        except Exception as exc:  # never let the backstop break the monitor loop
+            logger.error("session-close backstop failed: %s", exc)
 
         try:
             if settings.background_market_monitor_enabled:

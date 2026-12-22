@@ -77,6 +77,49 @@ def live_session_close_force_exit_applies(
     return _phase_allows_session_close(phase, trade, now)
 
 
+def session_close_stale_premium(trade: Any, settings: Settings | None = None) -> Optional[float]:
+    """Price to book a forced session-close exit at when the leg has NO fresh quote.
+
+    Returns None unless the session-close flatten applies to this trade right now. The live
+    exit is a MARKET order (the broker sets the real fill); this price is only the mark for
+    the record: the trade's last good mark, else its entry premium.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "session_close_backstop_enabled", True)):
+        return None
+    if not live_session_close_force_exit_applies(settings, trade=trade):
+        return None
+    for raw in (getattr(trade, "currentPremium", None), getattr(trade, "entryPremium", None)):
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return None
+
+
+def session_close_backstop_due(open_trades: list[Any], settings: Settings | None = None) -> bool:
+    """True when legs are still OPEN past session close + grace (normal exit path failed)."""
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "session_close_backstop_enabled", True)):
+        return False
+    live = [t for t in open_trades if getattr(t, "status", "OPEN") == "OPEN"]
+    if not live:
+        return False
+    grace = float(getattr(settings, "session_close_backstop_grace_seconds", 30.0) or 0.0)
+    now = datetime.now(IST)
+    close_at = now.replace(
+        hour=int(getattr(settings, "live_session_close_force_exit_hour", 15)),
+        minute=int(getattr(settings, "live_session_close_force_exit_minute", 35)),
+        second=0,
+        microsecond=0,
+    )
+    if (now - close_at).total_seconds() < grace:
+        return False
+    return any(live_session_close_force_exit_applies(settings, trade=t) for t in live)
+
+
 def live_session_close_force_exit(
     trade: Any,
     exit_premium: float,
