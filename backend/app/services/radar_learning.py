@@ -2142,7 +2142,9 @@ def build_funnel_report(date: str) -> dict[str, Any]:
 
     radars = read_archive_entries(date)
     drain_deferred_funnel_rows()
-    blocked_rows = _read_jsonl(funnel_path(date))
+    # After the 16:00 finalize the intraday file is purged into the ZIP — read it there,
+    # or every finished day reports 0 blocked / 0 selected (Dec 22).
+    blocked_rows = _read_shadow_jsonl(funnel_path(date), date, "funnel_events.jsonl")
     trades = list((trade_store.get_day_detail(date) or {}).get("trades") or [])
     blockers: dict[str, list[dict[str, Any]]] = defaultdict(list)
     events_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)

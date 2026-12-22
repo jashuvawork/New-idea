@@ -474,7 +474,9 @@ def _explosion_candidates(
 
     out: list[EntryCandidate] = []
 
-    def _log_candidate_skip(reason: str, alert_row: Any = None) -> None:
+    def _log_candidate_skip(
+        reason: str, alert_row: Any = None, extra: Optional[dict[str, Any]] = None,
+    ) -> None:
         """Write a throttled GATED funnel row. Logging only — no behaviour change."""
         row = alert_row if isinstance(alert_row, dict) else (alert if isinstance(alert, dict) else {})
         try:
@@ -486,6 +488,7 @@ def _explosion_candidates(
                 float(row.get("strike") or 0),
                 str(reason or "candidate_skipped"),
                 stage="SELECTOR_GATE",
+                extra=extra,
                 dedupe_seconds=int(
                     getattr(settings, "radar_funnel_candidate_skip_dedupe_seconds", 180) or 180
                 ),
@@ -997,7 +1000,7 @@ def _explosion_candidates(
         blocked = state.calibrationBlocks.get(event.side.value, False)
         moment, _ = index_moment_active(snap)
         moment_surge = moment and side_aligned_with_index_moment(event.side, snap)
-        passed, _ = check_explosion_entry(
+        passed, entry_reason = check_explosion_entry(
             event, suggestion, snap.breadth, blocked,
             index_moment=moment_surge,
             chart=snap.spotChart,
@@ -1005,7 +1008,12 @@ def _explosion_candidates(
             alert=alert if isinstance(alert, dict) else None,
         )
         if not passed:
-            _log_candidate_skip("explosion_entry_check_failed")
+            # Keep the check's own reason (Dec 22: 65 of 75 missed moves logged only the
+            # generic label). Prefix kept so existing counts still group them.
+            _log_candidate_skip(
+                f"explosion_entry_check_failed:{entry_reason}" if entry_reason
+                else "explosion_entry_check_failed"
+            )
             continue
 
         from app.engines.rally_capture import cross_side_chase_blocked
@@ -1207,6 +1215,7 @@ def _explosion_candidates(
         from app.engines.explosion_entry_guards import (
             detect_fake_explosion_trap,
             explosion_entry_window_blocked,
+            explain_effective_local_base,
             extended_session_chase_blocked,
             immature_explosion_blocked,
             live_explosion_confirmation_blocked,
@@ -1331,7 +1340,10 @@ def _explosion_candidates(
             elif not with_day_chase_waiver(
                 symbol, event.side, snap, reason=_ext_reason or "",
             )[0]:
-                _log_candidate_skip(_ext_reason or "extended_session_chase")
+                _log_candidate_skip(
+                    _ext_reason or "extended_session_chase",
+                    extra={"chaseAnchor": explain_effective_local_base(event, ict)},
+                )
                 continue
         # Don't chase the exhaustion of a completed move (symmetric CE/PE). Surgical: a
         # genuine near-base entry is exempt by construction (current sits at the window low),
