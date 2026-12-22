@@ -151,6 +151,12 @@ def shadow_opening_drive_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_opening_drive.jsonl"
 
 
+def shadow_day_continuation_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_day_continuation.jsonl"
+
+
 def shadow_open_setup_v2_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -232,6 +238,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_against_trend_path(date),
         shadow_early_window_path(date),
         shadow_opening_drive_path(date),
+        shadow_day_continuation_path(date),
         shadow_open_setup_v2_path(date),
         shadow_strong_index_path(date),
         shadow_index_turn_lift_path(date),
@@ -972,6 +979,28 @@ def _observe_opening_drive_shadow(
         logger.debug("opening-drive shadow skipped: %s", exc)
 
 
+def _observe_day_continuation_shadow(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+) -> None:
+    """Shadow-only day-continuation lane (09:45 bias → 12:00/13:30): JSONL only, never orders."""
+    try:
+        from app.engines.day_continuation_shadow import observe_tape_batch
+
+        events = observe_tape_batch(current, contracts)
+        if events:
+            _append_jsonl_lines(
+                shadow_day_continuation_path(date),
+                [
+                    json.dumps({"ts": current.isoformat(), **ev}, default=str, separators=(",", ":"))
+                    for ev in events
+                ],
+            )
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("day-continuation shadow skipped: %s", exc)
+
+
 def _observe_strong_index_shadow(
     current: datetime,
     date: str,
@@ -1083,6 +1112,7 @@ def record_market_observations(
     _observe_against_trend_shadow(current, date, snapshots)
     _observe_early_window_shadow(current, date, contracts)
     _observe_opening_drive_shadow(current, date, contracts)
+    _observe_day_continuation_shadow(current, date, contracts)
     _observe_open_setup_v2_shadow(current, date, contracts)
     _observe_strong_index_shadow(current, date, contracts)
     _observe_index_turn_lift_and_chase_shadows(current, date, contracts)
@@ -1179,6 +1209,11 @@ def _read_shadow_jsonl(path: Path, date: str, member: str) -> list[dict[str, Any
 def read_steady_climb_shadow(date: str) -> list[dict[str, Any]]:
     """Shadow steady-climb events for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(shadow_steady_climb_path(date), date, "shadow_steady_climb.jsonl")
+
+
+def read_day_continuation_shadow(date: str) -> list[dict[str, Any]]:
+    """Shadow day-continuation events for a date (live telemetry, or the archived ZIP)."""
+    return _read_shadow_jsonl(shadow_day_continuation_path(date), date, "shadow_day_continuation.jsonl")
 
 
 def read_opening_drive_shadow(date: str) -> list[dict[str, Any]]:
@@ -2447,6 +2482,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     opening_drive_file = shadow_opening_drive_path(date)
     if opening_drive_file.exists():
         artifacts["shadow_opening_drive.jsonl"] = _read_bytes_locked(opening_drive_file)
+    day_cont_file = shadow_day_continuation_path(date)
+    if day_cont_file.exists():
+        artifacts["shadow_day_continuation.jsonl"] = _read_bytes_locked(day_cont_file)
     open_v2_file = shadow_open_setup_v2_path(date)
     if open_v2_file.exists():
         artifacts["shadow_open_setup_v2.jsonl"] = _read_bytes_locked(open_v2_file)
