@@ -14,12 +14,16 @@ that the time that reads the DAY's direction best is not the time to buy it:
 That evidence comes from one study that compared many timings (selection bias), so this
 lane only RECORDS forward evidence next to the real book before anyone considers trading it:
 
+0. Opening profiles (corrected opening study): 09:18 early momentum (≥ 0.20 %) and the
+   09:25 drive at 0.20 / 0.25 / 0.30 %, all with a 15-min hold variant — the study found
+   15 min kept the opening gain that 30/60 min gave back. Each index needs its own open
+   reference within 45 s of the session's first batch (``OPEN_REF_MISSING`` otherwise).
 1. ``DAY_BIAS`` at 09:45 (per index): direction memory + 09:15–09:45 opening range.
-2. At each checkpoint (default 12:00 and 13:30) the strongest index whose move from the
+2. At each later profile (default 12:00 and 13:30) the strongest index whose move from the
    open is ≥ threshold is followed on the tape with an ATM / slightly-ITM option:
    ``biasAgrees=True`` rows are the candidate strategy, ``biasAgrees=False`` rows are the
    control group (the losing "morning confirmation absent" case), so both stay measured.
-3. Each entry is exited twice, independently: 30-min and 60-min hold variants, same planned
+3. Each entry is exited per hold variant (15 / 30 / 60 min), independently, same planned
    stop (18 % of premium, 9–40 pts, capped by the ₹ risk budget) and trail (+20 % arms,
    keeps half the peak gain), flat 15:15, slippage each way, real Indian F&O charges.
 
@@ -46,9 +50,15 @@ class DayContinuationParams:
     open_hm: str = "09:15"
     bias_hm: str = "09:45"
     bias_min_pct: float = 0.25
-    checkpoints: str = "12:00,13:30"  # HH:MM list; each is evaluated once per day
+    # "HH:MM@min_move_pct" list; each profile is decided once per day and simulated on its
+    # own (research, not a position limit). Before bias_hm a profile is an OPENING entry
+    # (09:18 early momentum, 09:25 drive at three thresholds); after it, entries are split
+    # into biasAgrees (candidate) vs control.
+    profiles: str = "09:18@0.20,09:25@0.20,09:25@0.25,09:25@0.30,12:00@0.25,13:30@0.25"
     decision_window_minutes: float = 5.0  # first tape batch in [hm, hm + window]
-    min_move_pct: float = 0.25
+    # An index's open reference must arrive within this many seconds of the session's first
+    # batch, else that index is excluded for the day (never a late, wrong "open").
+    open_ref_max_seconds: float = 45.0
     itm_min_steps: float = -0.6
     itm_max_steps: float = 1.4
     itm_target_steps: float = 0.4
@@ -61,7 +71,7 @@ class DayContinuationParams:
     stop_cap_points: float = 40.0
     trail_arm_pct: float = 20.0
     trail_keep: float = 0.5
-    hold_minutes: str = "30,60"  # independent exit variants per entry
+    hold_minutes: str = "15,30,60"  # independent exit variants per entry
     flat_hm: str = "15:15"
     slippage_frac: float = 0.005
     feed_gap_seconds: float = 120.0
@@ -88,13 +98,24 @@ def _num(v: Any) -> float:
         return 0.0
 
 
-def _hm_list(raw: str) -> list[str]:
-    out = []
+def parse_profiles(raw: str) -> list[tuple[str, float]]:
+    """'09:25@0.25,12:00@0.25' -> [('09:25', 0.25), ('12:00', 0.25)] (bad parts skipped)."""
+    out = set()
     for part in str(raw or "").split(","):
-        part = part.strip()
-        if len(part) == 5 and part[2] == ":":
-            out.append(part)
-    return sorted(set(out))
+        hm, _, pct = part.strip().partition("@")
+        if len(hm) != 5 or hm[2] != ":":
+            continue
+        try:
+            th = float(pct)
+        except ValueError:
+            continue
+        if th > 0:
+            out.add((hm, th))
+    return sorted(out)
+
+
+def profile_name(hm: str, threshold: float) -> str:
+    return f"{hm}@{threshold:.2f}"
 
 
 def _plus_minutes(hm: str, minutes: float) -> str:
@@ -163,7 +184,7 @@ class DayContinuationShadow:
 
     def __init__(self, params: Optional[DayContinuationParams] = None) -> None:
         self.p = params or DayContinuationParams()
-        self._checkpoints = _hm_list(self.p.checkpoints)
+        self._profiles = parse_profiles(self.p.profiles)
         self._holds = sorted({int(x) for x in _hm_list_ints(self.p.hold_minutes)}) or [30]
         self._day: Optional[str] = None
         self._reset()
@@ -172,9 +193,11 @@ class DayContinuationShadow:
         self._open: dict[str, float] = {}
         self._range: dict[str, list[float]] = {}  # sym -> [high, low] during 09:15–bias
         self.bias: dict[str, dict[str, Any]] = {}
-        self._done: set[str] = set()  # "bias" and checkpoint HH:MM already decided
+        self._done: set[str] = set()  # "bias" and profiles already decided
         self._pos: list[dict[str, Any]] = []
         self._last_t: Optional[float] = None
+        self._session_t0: Optional[float] = None
+        self._missing_ref: set[str] = set()
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -216,16 +239,19 @@ class DayContinuationShadow:
             events.append({"event": "DAY_BIAS", "lane": LANE, **snap})
         return events
 
-    def _checkpoint(self, hm: str, now: datetime, t: float, spots: dict[str, float],
+    def _checkpoint(self, hm: str, threshold: float, now: datetime, t: float, spots: dict[str, float],
                     rows: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
         p = self.p
-        base = {"lane": LANE, "checkpoint": hm, "at": now.isoformat()}
+        opening = hm < p.bias_hm
+        prof = profile_name(hm, threshold)
+        base = {"lane": LANE, "checkpoint": hm, "profile": prof, "minMovePct": threshold,
+                "phase": "opening" if opening else "continuation", "at": now.isoformat()}
         cands = []
         for sym, spot in spots.items():
             if sym not in self._open:
                 continue
             move = self._move(sym, spot)
-            side = side_for_move(move, p.min_move_pct)
+            side = side_for_move(move, threshold)
             if side is None:
                 continue
             bias_side = (self.bias.get(sym) or {}).get("side", "NONE")
@@ -234,10 +260,12 @@ class DayContinuationShadow:
             moves = {s: round(self._move(s, v), 3) for s, v in spots.items() if s in self._open}
             return [{"event": "CONT_SKIP", "reason": "move_below_threshold", "moves": moves, **base}]
         # prefer an index that agrees with its own 09:45 direction, then the stronger move
+        # (before 09:45 there is no direction yet: simply the stronger move)
         cands.sort(key=lambda c: (c[0], c[1]), reverse=True)
         agrees, _, sym, side, move, bias_side, spot = cands[0]
+        group = "opening" if opening else ("confirmed" if agrees else "control")
         info = {"symbol": sym, "side": side, "movePct": round(move, 3), "biasSide": bias_side,
-                "biasAgrees": agrees, "group": "confirmed" if agrees else "control", **base}
+                "biasAgrees": agrees, "group": group, **base}
         c = pick_contract(sym, side, spot, rows, p)
         if c is None:
             return [{"event": "CONT_SKIP", "reason": "no_atm_itm_contract", **info}]
@@ -248,7 +276,7 @@ class DayContinuationShadow:
             return [{"event": "CONT_SKIP", "reason": why, "key": key, "entryPremium": round(entry, 2), **info}]
         for hold in self._holds:
             self._pos.append({
-                "key": key, "symbol": sym, "side": side, "checkpoint": hm, "hold": hold,
+                "key": key, "symbol": sym, "side": side, "checkpoint": hm, "profile": prof, "hold": hold,
                 "biasAgrees": agrees, "group": info["group"], "entryAt": now.isoformat(), "entryTs": t,
                 "entryPremium": round(entry, 2), "stopPoints": stop, "qty": qty, "peak": entry,
                 "feedGap": False,
@@ -273,10 +301,18 @@ class DayContinuationShadow:
         spots = self._spots(rows)
         events: list[dict[str, Any]] = []
 
+        if hm >= p.open_hm and spots and self._session_t0 is None:
+            self._session_t0 = t
         for sym, s in spots.items():
-            if hm < p.open_hm:
+            if hm < p.open_hm or sym in self._missing_ref:
                 continue
             if sym not in self._open:
+                if self._session_t0 is not None and t - self._session_t0 > p.open_ref_max_seconds:
+                    self._missing_ref.add(sym)
+                    events.append({"event": "OPEN_REF_MISSING", "lane": LANE, "symbol": sym,
+                                   "firstSeenAt": current.isoformat(),
+                                   "secondsAfterSessionStart": round(t - self._session_t0, 1)})
+                    continue
                 self._open[sym] = s
                 self._range[sym] = [s, s]
             elif hm < p.bias_hm:
@@ -287,11 +323,12 @@ class DayContinuationShadow:
             self._done.add("bias")
             events += self._record_bias(current, spots)
 
-        for cp in self._checkpoints:
-            if cp in self._done or not (cp <= hm <= _plus_minutes(cp, p.decision_window_minutes)):
+        for cp, th in self._profiles:
+            name = profile_name(cp, th)
+            if name in self._done or not (cp <= hm <= _plus_minutes(cp, p.decision_window_minutes)):
                 continue
-            self._done.add(cp)
-            events += self._checkpoint(cp, current, t, spots, rows)
+            self._done.add(name)
+            events += self._checkpoint(cp, th, current, t, spots, rows)
 
         if self._pos:
             events += self._exits(current, hm, t, rows, gap)
@@ -328,7 +365,8 @@ class DayContinuationShadow:
             charges = _charges(e, px, pos["qty"])
             events.append({
                 "event": "CONT_EXIT", "lane": LANE, "key": pos["key"], "symbol": pos["symbol"],
-                "side": pos["side"], "checkpoint": pos["checkpoint"], "hold": pos["hold"],
+                "side": pos["side"], "checkpoint": pos["checkpoint"], "profile": pos["profile"],
+                "hold": pos["hold"],
                 "biasAgrees": pos["biasAgrees"], "group": pos["group"],
                 "entryAt": pos["entryAt"], "exitAt": now.isoformat(), "reason": reason,
                 "entryPremium": e, "exitPremium": round(px, 2), "peakPremium": round(pos["peak"], 2),
@@ -357,7 +395,7 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     exits = [e for e in ev if e.get("event") == "CONT_EXIT"]
     groups: dict[str, dict[str, Any]] = {}
     for e in exits:
-        name = f"{e.get('checkpoint')}|{e.get('group')}|{e.get('hold')}m"
+        name = f"{e.get('profile')}|{e.get('group')}|{e.get('hold')}m"
         g = groups.setdefault(name, {"trades": 0, "wins": 0, "netInr": 0.0, "feedGapTrades": 0})
         g["trades"] += 1
         g["wins"] += 1 if _num(e.get("netInr")) > 0 else 0
@@ -401,14 +439,15 @@ def status_summary() -> dict[str, Any]:
         "shadowOnly": True,
         "biasAt": p.bias_hm,
         "biasMinPct": p.bias_min_pct,
-        "checkpoints": _hm_list(p.checkpoints),
-        "minMovePct": p.min_move_pct,
+        "profiles": [profile_name(h, th) for h, th in parse_profiles(p.profiles)],
+        "openRefMaxSeconds": p.open_ref_max_seconds,
         "holdVariantsMin": _hm_list_ints(p.hold_minutes),
         "budgetInr": p.budget_inr,
         "riskBudgetInr": p.risk_budget_inr,
         "todayBias": dict(_live.bias) if _live is not None else {},
         "openPositions": len(_live._pos) if _live is not None else 0,
-        "rule": "09:45 index ≥ bias% from open sets the day direction; at each checkpoint the "
-                "strongest index ≥ min% from open is followed (ATM/slightly ITM, 1 lot); "
-                "biasAgrees=False rows are the control group. CALL/PUT mirrored. No orders.",
+        "rule": "Each HH:MM@min% profile follows the strongest index ≥ min% from its own open "
+                "(ATM/slightly ITM, 1 lot, 15/30/60-min exit variants). Before 09:45 = opening "
+                "entries; 09:45 sets the day direction; later entries are biasAgrees (candidate) "
+                "vs control. CALL/PUT mirrored. No orders.",
     }

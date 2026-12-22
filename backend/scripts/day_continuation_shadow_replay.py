@@ -3,11 +3,11 @@
 
 Usage (from backend/):
   .venv/bin/python scripts/day_continuation_shadow_replay.py --zips DIR [--from D --to D]
-  .venv/bin/python scripts/day_continuation_shadow_replay.py --zips DIR --checkpoints 11:30,12:00 --hold 30,60
+  .venv/bin/python scripts/day_continuation_shadow_replay.py --zips DIR --profiles 09:25@0.25,12:00@0.25 --hold 15,30
 
 Streams premium_tape.jsonl from each radar-YYYY-MM-DD.zip through DayContinuationShadow and
-prints the 09:45 direction, every entry/exit and grouped totals (checkpoint | confirmed or
-control | hold). Read-only; never touches production.
+prints the 09:45 direction, every entry/exit and grouped totals (profile | opening,
+confirmed or control | hold). Read-only; never touches production.
 """
 
 from __future__ import annotations
@@ -56,18 +56,15 @@ def main() -> int:
     ap.add_argument("--zips", required=True)
     ap.add_argument("--from", dest="date_from", default="0000-00-00")
     ap.add_argument("--to", dest="date_to", default="9999-99-99")
-    ap.add_argument("--checkpoints", default=None, help="comma list of HH:MM (default 12:00,13:30)")
+    ap.add_argument("--profiles", default=None, help="comma list of HH:MM@min_move_pct")
     ap.add_argument("--hold", default=None, help="comma list of hold minutes (default 30,60)")
-    ap.add_argument("--min-move", type=float, default=None)
     ap.add_argument("--json", dest="json_out", default=None, help="write all events to this file")
     a = ap.parse_args()
     params = DayContinuationParams()
-    if a.checkpoints:
-        params = replace(params, checkpoints=a.checkpoints)
+    if a.profiles:
+        params = replace(params, profiles=a.profiles)
     if a.hold:
         params = replace(params, hold_minutes=a.hold)
-    if a.min_move is not None:
-        params = replace(params, min_move_pct=a.min_move, bias_min_pct=a.min_move)
     seen: dict[str, Path] = {}
     for p in sorted(Path(a.zips).rglob("radar-*.zip")):
         d = p.name[6:16]
@@ -84,9 +81,9 @@ def main() -> int:
             if e["event"] == "DAY_BIAS":
                 print(f"{d} {e['symbol']:6} 09:45 bias {e['direction']:8} move {e['movePct']:+.2f}%")
             elif e["event"] == "CONT_ENTRY":
-                print(f"{d} {e['checkpoint']} {e['group']:9} {e['key']:22} @ {e['entryPremium']:8.2f} move {e['movePct']:+.2f}%")
+                print(f"{d} {e['profile']} {e['group']:9} {e['key']:22} @ {e['entryPremium']:8.2f} move {e['movePct']:+.2f}%")
             elif e["event"] == "CONT_EXIT":
-                print(f"{d} {e['checkpoint']}   exit {e['hold']}m {e['reason']:13} net {e['netInr']:+9.2f}{' FEEDGAP' if e['feedGap'] else ''}")
+                print(f"{d} {e['profile']}   exit {e['hold']}m {e['reason']:13} net {e['netInr']:+9.2f}{' FEEDGAP' if e['feedGap'] else ''}")
     if a.json_out:
         Path(a.json_out).write_text(json.dumps(all_ev, default=str))
     print(f"\nTOTAL {len(seen)} sessions: {json.dumps(summarize(all_ev), indent=1)}")

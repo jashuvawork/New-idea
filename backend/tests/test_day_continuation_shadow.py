@@ -39,7 +39,7 @@ def _chain(sym, spot, step=50, strikes=range(-4, 5), base=150.0, slope=25.0):
 
 def _run(paths, *, minutes=330, params=None, every=60, skip=()):
     """paths: {sym: (open_spot, fn(minute) -> pct move from open)}."""
-    lane = DayContinuationShadow(params or DayContinuationParams(checkpoints="12:00"))
+    lane = DayContinuationShadow(params or DayContinuationParams(profiles="12:00@0.25", hold_minutes="30,60"))
     ev = []
     for m in range(0, minutes + 1):
         if m % (every // 60 or 1) or m in skip:
@@ -158,7 +158,7 @@ def test_sizing_never_widens_and_skips_over_budget():
 
 
 def test_unaffordable_contract_logged_as_skip():
-    p = DayContinuationParams(checkpoints="12:00", budget_inr=5000.0)
+    p = DayContinuationParams(profiles="12:00@0.25", budget_inr=5000.0)
     _, ev = _run({"NIFTY": (26000.0, lambda m: 0.4)}, params=p)
     assert _of(ev, "CONT_SKIP")[0]["reason"].startswith("unaffordable_one_lot")
     assert not _of(ev, "CONT_ENTRY")
@@ -176,7 +176,41 @@ def test_summarize_groups_by_checkpoint_group_and_hold():
     s = summarize(ev)
     assert s["bias"] == {"NIFTY": "BULLISH"}
     assert s["entries"] == 1 and s["closed"] == 2
-    assert set(s["groups"]) == {"12:00|confirmed|30m", "12:00|confirmed|60m"}
+    assert set(s["groups"]) == {"12:00@0.25|confirmed|30m", "12:00@0.25|confirmed|60m"}
+
+
+@pytest.mark.parametrize("direction,side", [(1, "CALL"), (-1, "PUT")])
+def test_opening_profiles_09_18_and_09_25_thresholds(direction, side):
+    p = DayContinuationParams(profiles="09:18@0.20,09:25@0.20,09:25@0.25,09:25@0.30", hold_minutes="15,30")
+    # 20-min ramp to 0.54 %: ~0.08 % at 09:18, 0.27 % at 09:25 (clears 0.20 / 0.25, not 0.30)
+    _, ev = _run({"NIFTY": (26000.0, lambda m: direction * 0.54)}, minutes=90, params=p)
+    entries = {e["profile"]: e for e in _of(ev, "CONT_ENTRY")}
+    assert set(entries) == {"09:25@0.20", "09:25@0.25"}
+    assert all(e["group"] == "opening" and e["phase"] == "opening" and e["side"] == side for e in entries.values())
+    skips = {e["profile"]: e["reason"] for e in _of(ev, "CONT_SKIP")}
+    assert skips == {"09:18@0.20": "move_below_threshold", "09:25@0.30": "move_below_threshold"}
+    holds = sorted((x["profile"], x["hold"]) for x in _of(ev, "CONT_EXIT"))
+    assert holds == [("09:25@0.20", 15), ("09:25@0.20", 30), ("09:25@0.25", 15), ("09:25@0.25", 30)]
+
+
+def test_parse_profiles_skips_bad_parts():
+    assert dcs.parse_profiles("09:25@0.25, 9:25@0.2,12:00@x,12:00@0, 13:30@0.3,09:25@0.25") == [
+        ("09:25", 0.25), ("13:30", 0.3),
+    ]
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_late_index_reference_is_excluded(direction):
+    lane = DayContinuationShadow(DayContinuationParams(profiles="09:25@0.25"))
+    ev = []
+    for m in range(0, 15):
+        rows = _chain("NIFTY", 26000 * (1 + direction * 0.004 * min(1.0, m / 5)))
+        if m >= 2:  # SENSEX first seen 2 minutes after the session's first batch
+            rows += _chain("SENSEX", 84000 * (1 + direction * 0.006), step=100, base=400.0, slope=60.0)
+        ev += lane.observe(OPEN + timedelta(minutes=m), rows)
+    missing = _of(ev, "OPEN_REF_MISSING")
+    assert [e["symbol"] for e in missing] == ["SENSEX"] and "SENSEX" not in lane._open
+    assert _of(ev, "CONT_ENTRY")[0]["symbol"] == "NIFTY"
 
 
 # ------------------------------------------------------------------ live hook
@@ -185,7 +219,7 @@ def test_summarize_groups_by_checkpoint_group_and_hold():
 def _settings(tmp_path, enabled=True):
     return SimpleNamespace(trade_store_dir=str(tmp_path), radar_archive_dir="",
                            day_continuation_shadow_enabled=enabled,
-                           day_continuation_shadow_checkpoints="12:00")
+                           day_continuation_shadow_profiles="12:00@0.25")
 
 
 def _hook(tmp_path, settings):
@@ -246,12 +280,15 @@ def test_defaults_and_status_summary():
     s = Settings()
     assert s.day_continuation_shadow_enabled is True
     p = dcs.params_from_settings(s)
-    assert p.bias_hm == "09:45" and p.checkpoints == "12:00,13:30" and p.hold_minutes == "30,60"
+    assert p.bias_hm == "09:45" and p.hold_minutes == "15,30,60"
+    assert dcs.parse_profiles(p.profiles) == [
+        ("09:18", 0.2), ("09:25", 0.2), ("09:25", 0.25), ("09:25", 0.3), ("12:00", 0.25), ("13:30", 0.25),
+    ]
     dcs._live = None
     with patch("app.config.get_settings", return_value=s):
         st = dcs.status_summary()
-    assert st["shadowOnly"] is True and st["checkpoints"] == ["12:00", "13:30"]
-    assert st["holdVariantsMin"] == [30, 60] and st["todayBias"] == {}
+    assert st["shadowOnly"] is True and "09:25@0.25" in st["profiles"] and "12:00@0.25" in st["profiles"]
+    assert st["holdVariantsMin"] == [15, 30, 60] and st["todayBias"] == {}
 
 
 def test_health_flag_never_raises():
