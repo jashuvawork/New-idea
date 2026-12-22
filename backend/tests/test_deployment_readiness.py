@@ -94,7 +94,7 @@ def test_readiness_uses_cached_snapshot_and_shared_risk_engine():
         "WINNER_LOCAL_BASE",
         "BUILDING_RIP_FTV",
     ]
-    assert policy["strictS"]["maxCapitalPct"] == 0.9
+    assert policy["strictS"]["maxCapitalPct"] == 0.85
     assert policy["topFtvA"]["requiresOptionCvdAcceleration"] is True
     assert policy["topFtvA"]["maxCapitalPct"] == 0.9
     assert policy["buildingRipFtv"]["requiresHelpers"] is True

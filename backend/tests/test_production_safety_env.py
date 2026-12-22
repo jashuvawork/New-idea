@@ -49,7 +49,7 @@ def test_production_template_uses_bounded_loss_policy():
     assert env["POWER_HOUR_TOP_ONLY_ENABLED"] == "false"
     assert env["WORST_DAY_PAUSE_ENABLED"] == "true"
     assert env["EXPIRY_WORST_DAY_HALT_ENTRIES"] == "true"
-    assert env["PER_TRADE_CAPITAL_PCT"] == "0.90"
+    assert env["PER_TRADE_CAPITAL_PCT"] == "0.85"
     assert env["ORDINARY_ENTRY_MAX_CAPITAL_PCT"] == "0.35"
     assert env["FULL_SLEEVE_REQUIRES_ARMED_LAUNCH"] == "true"
     assert env["FULL_SLEEVE_REQUIRES_CVD"] == "true"
