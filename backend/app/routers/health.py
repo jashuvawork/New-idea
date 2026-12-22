@@ -81,6 +81,15 @@ def _early_window_shadow_status() -> dict:
         return {"enabled": False, "error": str(exc)}
 
 
+def _day_continuation_shadow_status() -> dict:
+    try:
+        from app.engines.day_continuation_shadow import status_summary
+
+        return status_summary()
+    except Exception as exc:  # status page must never fail on a shadow lane
+        return {"enabled": False, "error": str(exc)}
+
+
 def _index_session_extremes_status() -> dict:
     try:
         from app.engines.index_tick_helpers import index_session_extremes_summary
@@ -296,6 +305,7 @@ async def deployment_status():
             "dipEntryShadow": _dip_entry_shadow_status(),
             "againstTrendShadow": _against_trend_shadow_status(),
             "earlyWindowShadow": _early_window_shadow_status(),
+            "dayContinuationShadow": _day_continuation_shadow_status(),
             "indexSessionExtremes": _index_session_extremes_status(),
             "indexTurnLiftShadow": _index_turn_lift_shadow_status(settings),
             "chaseShadow": _chase_shadow_status(),

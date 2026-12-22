@@ -4849,6 +4849,16 @@ class Settings(BaseSettings):
     opening_drive_shadow_enabled: bool = True
     opening_drive_shadow_decision_hm: str = "09:25"
     opening_drive_shadow_min_drive_pct: float = 0.25
+    # Day-continuation lane — SHADOW ONLY (app/engines/day_continuation_shadow.py). 09:45
+    # direction memory per index (≥ 0.25 % from open), then at 12:00 / 13:30 follows the
+    # strongest index ≥ 0.25 % from open with an ATM/slightly-ITM option, tagged
+    # biasAgrees (candidate) vs not (control), 30- and 60-min exit variants, ₹ after costs.
+    # Replay Nov 02–Dec 21 (34 sessions): 12:00 agreeing 19 trades +₹9.5k (30m), control
+    # 6 trades −₹2.0k; 13:30 negative from Dec. Forward evidence only — never orders.
+    day_continuation_shadow_enabled: bool = True
+    day_continuation_shadow_bias_hm: str = "09:45"
+    day_continuation_shadow_checkpoints: str = "12:00,13:30"
+    day_continuation_shadow_hold_minutes: str = "30,60"
     # Order-book depth recorder — RESEARCH ONLY (app/services/depth_recorder.py). Samples
     # Upstox full quotes (top-5 depth, total buy/sell qty, volume, OI) for ATM ± N strikes,
     # CALL and PUT, every N seconds in live market → telemetry/{date}.depth_tape.jsonl

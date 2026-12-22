@@ -516,6 +516,22 @@ async def opening_drive_shadow(date: str):
     return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
 
 
+@router.get("/day-continuation-shadow/{date}")
+async def day_continuation_shadow(date: str):
+    """Shadow-only day continuation: 09:45 direction memory, 12:00/13:30 agreeing vs control."""
+    from app.engines.day_continuation_shadow import status_summary, summarize
+    from app.services.radar_learning import read_day_continuation_shadow
+
+    try:
+        events = await asyncio.to_thread(read_day_continuation_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "date": date, "shadowOnly": True, "params": status_summary(),
+        "summary": summarize(events), "events": events,
+    }
+
+
 @router.get("/dip-entry-shadow/{date}")
 async def dip_entry_shadow(date: str):
     """Shadow-only dip entry after a spike on a choppy index vs buying at the signal: no orders."""
