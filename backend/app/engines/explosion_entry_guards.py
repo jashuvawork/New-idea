@@ -272,6 +272,46 @@ def effective_local_base_move_pct(
     return 0.0
 
 
+def explain_effective_local_base(explosion_event: Any = None, ict: Any = None) -> dict[str, Any]:
+    """Which base the chase % was measured from, for the funnel row. Logging only.
+
+    Mirrors ``effective_local_base_move_pct`` step by step (ICT pad → recent-window low
+    → session low) and records the anchor premium, so a replay can tell an old base
+    (earlier run-up still inside the window) from a fresh one. Never raises.
+    """
+    out: dict[str, Any] = {"source": "none"}
+    try:
+        prem = float(getattr(explosion_event, "premium", 0) or 0)
+        out["premium"] = round(prem, 2)
+        out["movePct"] = round(float(effective_local_base_move_pct(explosion_event, ict)), 1)
+        ict_move = trustworthy_local_base_move(ict)
+        if ict_move > 0:
+            out["source"] = "ict_pad"
+            out["basePremium"] = round(prem / (1 + ict_move / 100.0), 2) if prem > 0 else None
+            return out
+        recent = _recent_local_base_move(explosion_event)
+        if recent >= 0:
+            from app.engines.expiry_cycle_local_base import resolve_local_base_window_seconds
+            from app.engines.explosion_detector import local_base_premium
+
+            sym = str(getattr(explosion_event, "symbol", "") or "")
+            window = resolve_local_base_window_seconds(symbol=sym)
+            out["source"] = "recent_window_low"
+            out["windowSeconds"] = int(window)
+            out["basePremium"] = round(float(local_base_premium(
+                sym, float(getattr(explosion_event, "strike", 0) or 0),
+                getattr(explosion_event, "side", None), window_seconds=window,
+            ) or 0), 2)
+            return out
+        off_low = _off_low_move_pct(explosion_event)
+        if off_low > 0:
+            out["source"] = "session_low"
+            out["basePremium"] = round(prem / (1 + off_low / 100.0), 2) if prem > 0 else None
+    except Exception:
+        out["source"] = "error"
+    return out
+
+
 def structured_early_ict_ready(ict: Any) -> bool:
     """ICT swing/flat→vertical with heat — may use the nearer-base 10–65% band."""
     settings = get_settings()
