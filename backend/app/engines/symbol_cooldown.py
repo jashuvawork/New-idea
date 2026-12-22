@@ -11,6 +11,25 @@ IST = ZoneInfo("Asia/Kolkata")
 _cooldown_until: dict[str, datetime] = {}
 _consecutive_losses: dict[str, int] = {}
 _last_win_at: dict[str, Optional[datetime]] = {}
+_session_date: Optional[str] = None
+
+
+def _roll_session() -> None:
+    """Loss streaks, cooldowns and win stamps are per session (IST day).
+
+    Every sibling brake (whipsaw, chop, directional lock, instrument cooldown, pre-order
+    suppression) already rolls at the day boundary; this one did not. A process that lived
+    across midnight kept yesterday's streak: Dec 21's one −₹182 NIFTY loss made every
+    NIFTY CALL on Dec 22 require bullish breadth (1,007 blocks from 10:00) plus a +5
+    score penalty, with no trade taken that day. Startup replay already scopes to today.
+    """
+    global _session_date
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    if _session_date != today:
+        _session_date = today
+        _cooldown_until.clear()
+        _consecutive_losses.clear()
+        _last_win_at.clear()
 
 _EMERGENCY_EXITS = frozenset({
     "simple_emergency_inr_stop",
@@ -34,6 +53,7 @@ def record_symbol_result(
 
     ``at`` = when the trade closed (startup replay); defaults to now.
     """
+    _roll_session()
     settings = get_settings()
     sym = symbol.upper()
     now = at or datetime.now(IST)
@@ -53,6 +73,7 @@ def record_symbol_result(
 
 
 def symbol_in_cooldown(symbol: str) -> tuple[bool, str]:
+    _roll_session()
     sym = symbol.upper()
     until = _cooldown_until.get(sym)
     if not until:
@@ -68,6 +89,7 @@ def symbol_in_cooldown(symbol: str) -> tuple[bool, str]:
 
 def entry_score_penalty(symbol: str) -> int:
     """Extra explosion/TQS points required after recent losses on this symbol."""
+    _roll_session()
     settings = get_settings()
     streak = _consecutive_losses.get(symbol.upper(), 0)
     return streak * settings.reentry_score_penalty_per_loss
@@ -75,6 +97,7 @@ def entry_score_penalty(symbol: str) -> int:
 
 def recent_win_rank_bonus(symbol: str) -> float:
     """Prefer symbols that just produced a winner."""
+    _roll_session()
     settings = get_settings()
     won = _last_win_at.get(symbol.upper())
     if not won:
@@ -88,7 +111,8 @@ def recent_win_rank_bonus(symbol: str) -> float:
 
 
 def requires_breadth_alignment(symbol: str) -> bool:
-    """After a loss on this symbol, demand breadth alignment before re-entry."""
+    """After a loss on this symbol today, demand breadth alignment before re-entry."""
+    _roll_session()
     return _consecutive_losses.get(symbol.upper(), 0) >= 1
 
 
@@ -103,6 +127,8 @@ def side_aligned_with_breadth(side: str, breadth_bias: str) -> bool:
 
 
 def reset_symbol_cooldowns() -> None:
+    global _session_date
+    _session_date = None
     _cooldown_until.clear()
     _consecutive_losses.clear()
     _last_win_at.clear()
