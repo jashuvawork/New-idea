@@ -1443,9 +1443,13 @@ def scan_session_extremes_from_tape(
     from app.engines.explosion_detector import _open_key, session_move_min_baseline
     from app.models.schemas import Side
 
+    from app.engines.explosion_detector import post_open_cutoff_reached
+
     floor = session_move_min_baseline()
     latest = current + timedelta(minutes=1)
     acc: dict[str, list[float]] = {}
+    post_open_lows: dict[str, float] = {}
+    out["postOpenLows"] = post_open_lows
     samples = 0
     batches = 0
     last_ts: datetime | None = None
@@ -1464,6 +1468,7 @@ def scan_session_extremes_from_tape(
                 continue
             batches += 1
             last_ts = ts
+            after_open = post_open_cutoff_reached(ts)
             for contract in batch.get("contracts") or []:
                 if not isinstance(contract, dict):
                     continue
@@ -1475,6 +1480,10 @@ def scan_session_extremes_from_tape(
                 if not symbol or side not in {"CALL", "PUT"} or strike <= 0 or premium < floor:
                     continue
                 key = _open_key(symbol, strike, Side(side))
+                if after_open:
+                    prev = post_open_lows.get(key)
+                    if prev is None or premium < prev:
+                        post_open_lows[key] = premium
                 row = acc.get(key)
                 if row is None:
                     acc[key] = [premium, premium, premium]

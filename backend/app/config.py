@@ -1179,6 +1179,11 @@ class Settings(BaseSettings):
     # confirmed lift; grade-S near-strike armed launch gets a higher cap (23750 path).
     explosion_session_trough_late_chase_enabled: bool = True
     explosion_session_trough_late_chase_min_lift_pct: float = 0.50
+    # Owner (Dec 22): on a gap open the 09:15–09:16 auction prints are not the session's
+    # real trough — PUTs read 250–300% "above the low" all day after a 09:16 print. The
+    # trough late-chase check measures from the low seen after 09:15 + this many minutes
+    # (CE and PE alike). 0 = old behaviour (low includes the opening prints / day OHLC).
+    explosion_session_trough_ignore_open_minutes: float = 5.0
     explosion_session_trough_late_chase_grade_s_max_lift_pct: float = 0.60
     explosion_session_trough_late_chase_grade_s_max_steps: int = 2
     # first_lift stamp only waives trough chase when still near the session low.

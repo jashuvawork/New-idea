@@ -326,6 +326,11 @@ async def _restore_session_extremes_on_startup(settings: Any) -> dict[str, Any]:
         return {"enabled": True, "error": str(exc)[:200]}
     extremes = scan.get("extremes") or {}
     changed = restore_session_extremes(extremes) if extremes else 0
+    post_open_lows = scan.get("postOpenLows") or {}
+    if post_open_lows:
+        from app.engines.explosion_detector import restore_session_post_open_lows
+
+        restore_session_post_open_lows(post_open_lows)
     summary = {
         "enabled": True,
         "date": scan.get("date"),
