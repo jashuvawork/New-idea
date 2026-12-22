@@ -2719,6 +2719,11 @@ class Settings(BaseSettings):
     symbol_emergency_cooldown_seconds: int = 300
     symbol_streak_cooldown_seconds: int = 600
     reentry_score_penalty_per_loss: int = 5
+    # Owner rule (Dec 22): the three symbol gates above (cooldown, breadth alignment after a
+    # loss, score penalty) only apply once today's realized loss crosses the daily loss stop
+    # (daily_loss_stop_capital_pct, 25 %). A smaller loss never blocks the next trade.
+    # false = old behaviour (any loss arms them).
+    symbol_loss_gates_require_daily_loss_stop: bool = True
     instrument_loss_cooldown_seconds: int = 300
     instrument_micro_win_cooldown_seconds: int = 180
     instrument_win_cooldown_seconds: int = 90

@@ -30,6 +30,9 @@ def _settings():
     s.auto_trading_enabled = True
     s.symbol_loss_cooldown_seconds = 600
     s.reentry_score_penalty_per_loss = 5
+    # Day-roll mechanics with the any-loss gates on; the 25 % rule is covered in
+    # test_symbol_loss_gates_daily_stop.py.
+    s.symbol_loss_gates_require_daily_loss_stop = False
     return s
 
 

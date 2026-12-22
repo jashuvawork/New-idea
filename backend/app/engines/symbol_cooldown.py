@@ -12,6 +12,7 @@ _cooldown_until: dict[str, datetime] = {}
 _consecutive_losses: dict[str, int] = {}
 _last_win_at: dict[str, Optional[datetime]] = {}
 _session_date: Optional[str] = None
+_session_realized_pnl: float = 0.0
 
 
 def _roll_session() -> None:
@@ -23,10 +24,11 @@ def _roll_session() -> None:
     NIFTY CALL on Dec 22 require bullish breadth (1,007 blocks from 10:00) plus a +5
     score penalty, with no trade taken that day. Startup replay already scopes to today.
     """
-    global _session_date
+    global _session_date, _session_realized_pnl
     today = datetime.now(IST).strftime("%Y-%m-%d")
     if _session_date != today:
         _session_date = today
+        _session_realized_pnl = 0.0
         _cooldown_until.clear()
         _consecutive_losses.clear()
         _last_win_at.clear()
@@ -53,10 +55,12 @@ def record_symbol_result(
 
     ``at`` = when the trade closed (startup replay); defaults to now.
     """
+    global _session_realized_pnl
     _roll_session()
     settings = get_settings()
     sym = symbol.upper()
     now = at or datetime.now(IST)
+    _session_realized_pnl += float(pnl_inr or 0)
 
     if pnl_inr < 0:
         streak = _consecutive_losses.get(sym, 0) + 1
@@ -72,8 +76,35 @@ def record_symbol_result(
         _last_win_at[sym] = now
 
 
+def loss_gates_active(settings=None) -> bool:
+    """Post-loss symbol gates (cooldown, breadth alignment, score penalty) apply only once
+    today's realized loss has crossed the daily loss stop (25 % of the sizing book).
+
+    Owner rule (Dec 22): a loss below the 25 % daily limit must not stop the next trade —
+    Dec 21's −₹182 NIFTY loss had locked every NIFTY CALL out of the Dec 22 rally.
+    ``symbol_loss_gates_require_daily_loss_stop=false`` restores the old any-loss gates.
+    """
+    _roll_session()
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "symbol_loss_gates_require_daily_loss_stop", True)):
+        return True
+    from app.engines.capital_allocator import resolve_daily_loss_stop_inr
+
+    stop = float(resolve_daily_loss_stop_inr() or 0)
+    if stop <= 0:
+        return False
+    return _session_realized_pnl <= -stop
+
+
+def session_realized_pnl() -> float:
+    _roll_session()
+    return _session_realized_pnl
+
+
 def symbol_in_cooldown(symbol: str) -> tuple[bool, str]:
     _roll_session()
+    if not loss_gates_active():
+        return False, "ok"
     sym = symbol.upper()
     until = _cooldown_until.get(sym)
     if not until:
@@ -91,6 +122,8 @@ def entry_score_penalty(symbol: str) -> int:
     """Extra explosion/TQS points required after recent losses on this symbol."""
     _roll_session()
     settings = get_settings()
+    if not loss_gates_active(settings):
+        return 0
     streak = _consecutive_losses.get(symbol.upper(), 0)
     return streak * settings.reentry_score_penalty_per_loss
 
@@ -111,8 +144,11 @@ def recent_win_rank_bonus(symbol: str) -> float:
 
 
 def requires_breadth_alignment(symbol: str) -> bool:
-    """After a loss on this symbol today, demand breadth alignment before re-entry."""
+    """After a loss on this symbol today, demand breadth alignment before re-entry —
+    only once the day's loss has crossed the daily loss stop (see ``loss_gates_active``)."""
     _roll_session()
+    if not loss_gates_active():
+        return False
     return _consecutive_losses.get(symbol.upper(), 0) >= 1
 
 
@@ -127,8 +163,9 @@ def side_aligned_with_breadth(side: str, breadth_bias: str) -> bool:
 
 
 def reset_symbol_cooldowns() -> None:
-    global _session_date
+    global _session_date, _session_realized_pnl
     _session_date = None
+    _session_realized_pnl = 0.0
     _cooldown_until.clear()
     _consecutive_losses.clear()
     _last_win_at.clear()

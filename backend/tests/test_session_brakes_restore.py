@@ -123,13 +123,16 @@ def test_expired_cooldown_stays_expired_after_replay_ce_pe(side):
     old = _trade("t1", side, opened_min_ago=40, closed_min_ago=30, pnl=-4000,
                  exit_reason="simple_stop_loss")
 
-    restore_session_brakes(_state(closed=[old]))
+    legacy = get_settings().model_copy(update={"symbol_loss_gates_require_daily_loss_stop": False})
+    with patch("app.engines.symbol_cooldown.get_settings", return_value=legacy):
+        restore_session_brakes(_state(closed=[old]))
 
-    assert instrument_in_cooldown("NIFTY", side, 25950.0)[0] is False
-    assert symbol_in_cooldown("NIFTY")[0] is False
-    # ...but the loss streak (re-entry quality brake) is remembered.
-    assert requires_breadth_alignment("NIFTY") is True
-    assert entry_score_penalty("NIFTY") == get_settings().reentry_score_penalty_per_loss
+        assert instrument_in_cooldown("NIFTY", side, 25950.0)[0] is False
+        assert symbol_in_cooldown("NIFTY")[0] is False
+        # ...but the loss streak (re-entry quality brake) is remembered (any-loss mode;
+        # by default it only arms past the 25 % daily loss stop).
+        assert requires_breadth_alignment("NIFTY") is True
+        assert entry_score_penalty("NIFTY") == get_settings().reentry_score_penalty_per_loss
 
 
 @pytest.mark.parametrize("side", SIDES)
