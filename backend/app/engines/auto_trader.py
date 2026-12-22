@@ -4015,6 +4015,7 @@ async def _process_open_trades(
     skipped: list[dict[str, Any]] = []
 
     from app.engines.moment_stage_trail import sync_cycle_moment_peaks
+    from app.engines.session_close_guard import session_close_stale_premium
 
     sync_cycle_moment_peaks(state.openPaperTrades, settings=settings)
 
@@ -4023,9 +4024,16 @@ async def _process_open_trades(
             continue
         lot_mult = lot_multiplier(trade.symbol)
         snap = snapshots.get(trade.symbol)
+        # Session close: a leg with no fresh quote is still flattened (MARKET sell live),
+        # booked at the last good mark — never skipped past the close while data is down.
+        stale_close: Optional[float] = None
+        stale_reason = ""
         if not snap or not snap.dataAvailable:
             note_exit_eval_gap(trade, "no_snapshot", settings)
-            continue
+            stale_close = session_close_stale_premium(trade, settings)
+            if stale_close is None:
+                continue
+            stale_reason, snap = "no_snapshot", None
 
         broker_ctx = dict(trade.entryContext or {})
         is_live_book = settings.enable_live_trading and settings.auto_trading_enabled
@@ -4040,8 +4048,10 @@ async def _process_open_trades(
             if not proceed:
                 continue
             broker_ctx = dict(trade.entryContext or {})
-        raw_ltp = resolve_trade_premium(
-            snap, trade.strike, trade.side, broker_ctx.get("instrumentKey"),
+        raw_ltp = (
+            resolve_trade_premium(snap, trade.strike, trade.side, broker_ctx.get("instrumentKey"))
+            if snap is not None
+            else None
         )
         if raw_ltp is None and broker_ctx.get("instrumentKey"):
             # Contract left the heatmap window and its 1s tick is older than 1s:
@@ -4052,19 +4062,46 @@ async def _process_open_trades(
                     getattr(settings, "open_trade_exit_fallback_ltp_max_age_seconds", 15.0)
                 ),
             )
-        if raw_ltp is None:
+        if raw_ltp is None and stale_close is None:
             note_exit_eval_gap(trade, "no_premium", settings)
-            continue
+            stale_close = session_close_stale_premium(trade, settings)
+            if stale_close is None:
+                continue
+            stale_reason = "no_premium"
 
-        current = _mark_open_trade_ltp(
-            trade,
-            raw_ltp,
-            snap=snap,
-            instrument_key=broker_ctx.get("instrumentKey"),
-        )
-        if current is None:
+        if raw_ltp is not None and snap is not None:
+            current = _mark_open_trade_ltp(
+                trade,
+                raw_ltp,
+                snap=snap,
+                instrument_key=broker_ctx.get("instrumentKey"),
+            )
+        elif raw_ltp is not None:
+            current = float(raw_ltp)  # real ≤15 s tick while the snapshot is missing
+        else:
+            current = None
+        if current is None and stale_close is None:
             note_exit_eval_gap(trade, "mark_rejected", settings)
-            continue
+            stale_close = session_close_stale_premium(trade, settings)
+            if stale_close is None:
+                continue
+            stale_reason = "mark_rejected"
+        if current is None:
+            current = stale_close
+        if stale_reason:
+            logger.error(
+                "SESSION_CLOSE_STALE_FLATTEN %s %s %s %s reason=%s mark=%.2f — flattening without a fresh quote",
+                trade.id, trade.symbol, getattr(trade.side, "value", trade.side), trade.strike,
+                stale_reason, float(current),
+            )
+            ctx_stale = dict(trade.entryContext or {})
+            ctx_stale["sessionCloseStaleQuote"] = {
+                "reason": stale_reason,
+                "markPremium": round(float(current), 2),
+                "freshTick": raw_ltp is not None,
+                "at": datetime.now(IST).isoformat(),
+            }
+            trade.entryContext = ctx_stale
 
         trade.currentPremium = current
         clear_exit_eval_gap(trade)
@@ -4083,7 +4120,7 @@ async def _process_open_trades(
             trade.bestPnlPoints = max(trade.bestPnlPoints, trade.pnlPoints)
             eval_premium = current
 
-        profile = snap.optimizedProfile or get_session_targets()
+        profile = (snap.optimizedProfile if snap is not None else None) or get_session_targets()
         is_explosion = trade.strategyType == StrategyType.EXPLOSIVE
         is_swing = trade.strategyType == StrategyType.SWING
         plan_dict = (trade.entryContext or {}).get("exitPlan")
@@ -4091,18 +4128,19 @@ async def _process_open_trades(
             plan_dict or trade.strategyType == StrategyType.EXPLOSIVE
         )
 
-        live_vel = _trade_premium_velocity_points(snap, trade)
+        live_vel = _trade_premium_velocity_points(snap, trade) if snap is not None else 0.0
         if trade.entryContext is None:
             trade.entryContext = {}
-        try:
-            trade.entryContext["liveVelocity3s"] = round(float(live_vel or 0.0), 3)
-            trade.entryContext["liveVelocity3sPct"] = round(
-                float(_trade_premium_velocity(snap, trade) or 0.0), 3
-            )
-        except (TypeError, ValueError):
-            trade.entryContext["liveVelocity3s"] = 0.0
-        refresh_open_trade_chart_plan(trade, snap)
-        update_live_chart_trail(trade, snap)
+        if snap is not None:
+            try:
+                trade.entryContext["liveVelocity3s"] = round(float(live_vel or 0.0), 3)
+                trade.entryContext["liveVelocity3sPct"] = round(
+                    float(_trade_premium_velocity(snap, trade) or 0.0), 3
+                )
+            except (TypeError, ValueError):
+                trade.entryContext["liveVelocity3s"] = 0.0
+            refresh_open_trade_chart_plan(trade, snap)
+            update_live_chart_trail(trade, snap)
         plan_dict = (trade.entryContext or {}).get("exitPlan") or plan_dict
         exit_reason, pnl = None, 0.0
         if is_live_book and client is not None and broker_ctx.get("brokerExitOrderId"):
@@ -4573,6 +4611,33 @@ def entry_chart_confidence_lots(
     if conf <= 0 or conf >= full_at:
         return lots
     return max(1, int(lots) // 2)
+
+
+async def run_session_close_backstop(
+    snapshots: dict[str, SymbolSnapshot],
+    client: Optional[UpstoxClient] = None,
+) -> int:
+    """Exit pass for legs still OPEN past session close + grace. Returns legs closed.
+
+    Called from the always-on background loop, independent of the tick-fast / entry-scan
+    cycles (which stop while the market-data cache is not ready). Only runs the open-trade
+    exit loop — no entries, no gate/state rebuild; legs without a fresh quote take the
+    session-close stale-quote flatten inside that loop.
+    """
+    from app.engines.session_close_guard import session_close_backstop_due
+
+    state = get_state()
+    settings = get_settings()
+    if not session_close_backstop_due(list(state.openPaperTrades), settings):
+        return 0
+    before = sum(1 for t in state.openPaperTrades if t.status == "OPEN")
+    logger.error(
+        "SESSION_CLOSE_BACKSTOP %d leg(s) still OPEN past the session close — running exit pass",
+        before,
+    )
+    await _process_open_trades(state, snapshots or {}, client)
+    after = sum(1 for t in state.openPaperTrades if t.status == "OPEN")
+    return max(0, before - after)
 
 
 async def process_exits_only(
