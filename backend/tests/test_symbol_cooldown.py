@@ -49,6 +49,7 @@ def test_symbol_cooldown_after_loss_when_enabled(mock_settings):
     settings.symbol_emergency_cooldown_seconds = 600
     settings.symbol_streak_cooldown_seconds = 900
     settings.reentry_score_penalty_per_loss = 0
+    settings.symbol_loss_gates_require_daily_loss_stop = False  # any-loss mechanics
     reset_symbol_cooldowns()
     record_symbol_result("NIFTY", -1000, "simple_emergency_inr_stop")
     blocked, reason = symbol_in_cooldown("NIFTY")
@@ -63,6 +64,7 @@ def test_score_penalty_after_loss_streak(mock_settings):
     settings.symbol_emergency_cooldown_seconds = 0
     settings.symbol_streak_cooldown_seconds = 0
     settings.reentry_score_penalty_per_loss = 6
+    settings.symbol_loss_gates_require_daily_loss_stop = False  # any-loss mechanics
     reset_symbol_cooldowns()
     record_symbol_result("NIFTY", -1000, "adaptive_sl")
     assert entry_score_penalty("NIFTY") >= 6
