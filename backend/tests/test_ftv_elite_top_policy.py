@@ -250,9 +250,13 @@ def test_max_lots_never_exceed_ninety_percent_of_available_capital(side):
     ):
         lots = max_lots_for_capital_pct("NIFTY", premium, 0.90)
 
+    # A 0.90 sleeve is capped at the per-trade budget (owner Dec 22: 85% per trade).
+    from app.config import get_settings
+
+    cap_pct = min(0.90, get_settings().per_trade_capital_pct)
     assert side in {Side.CALL, Side.PUT}
-    assert lots * premium * lot_size <= available * 0.90
-    assert (lots + 1) * premium * lot_size > available * 0.90
+    assert lots * premium * lot_size <= available * cap_pct
+    assert (lots + 1) * premium * lot_size > available * cap_pct
 
 
 AUG18_SIX_A_PATTERNS = [

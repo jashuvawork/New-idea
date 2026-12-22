@@ -4199,7 +4199,7 @@ class Settings(BaseSettings):
     capital_tier_symbols_below_inr_csv: str = "SENSEX"
     # Below ₹2L: default SENSEX-only — add NIFTY when no SENSEX explosion alert is in premium band.
     capital_tier_nifty_oob_fallback_enabled: bool = False
-    per_trade_capital_pct: float = 0.90
+    per_trade_capital_pct: float = 0.85
     ftv_ranked_allocation_enabled: bool = True
     ftv_allocation_weights_csv: str = "0.60,0.25,0.10"
     ftv_allocation_remaining_pct: float = 0.90

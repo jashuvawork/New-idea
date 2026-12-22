@@ -657,6 +657,12 @@ def max_lots_for_capital_pct(symbol: str, premium: float, capital_pct: float) ->
     if premium <= 0 or mult <= 0:
         return 1
     pct = max(0.0, min(1.0, float(capital_pct or 0.0)))
+    # Owner (Dec 22): no sleeve sizes past the per-trade budget (PER_TRADE_CAPITAL_PCT).
+    # The risk engine rejects any entry over it, so a 90% sleeve under an 85% budget
+    # would turn a good pick into a per_trade_capital_exceeded reject instead of fewer lots.
+    per_trade_pct = float(getattr(get_settings(), "per_trade_capital_pct", 0) or 0)
+    if per_trade_pct > 0:
+        pct = min(pct, per_trade_pct)
     budget = _effective_capital_inr(cap.availableMarginInr) * pct
     return max(1, int(budget / (premium * mult)))
 

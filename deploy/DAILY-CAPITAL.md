@@ -60,4 +60,4 @@ Or patch `backend/.env` with `FALLBACK_CAPITAL_INR` / `MAX_SIZING_CAPITAL_INR` a
 - `FALLBACK_CAPITAL_INR` and `MAX_SIZING_CAPITAL_INR` in production env
 - In-memory sizing via `POST /api/auto-trader/capital` (`allocatedInr`). Runtime book cannot exceed env `MAX_SIZING_CAPITAL_INR` until env is updated (use `set-daily-capital.sh` for both).
 - Daily loss stop uses **25%** of this book when `DAILY_LOSS_STOP_CAPITAL_PCT=0.25` (₹20k → ₹5k). It is a hard stop on every day, expiry included (`EXPIRY_DAILY_LOSS_STOP_BYPASS_ENABLED=false`).
-- Per-trade sleeve uses **90%** of the book when `PER_TRADE_CAPITAL_PCT=0.90`
+- Per-trade sleeve uses **85%** of the book when `PER_TRADE_CAPITAL_PCT=0.85` (₹20k → ₹17k per trade)
