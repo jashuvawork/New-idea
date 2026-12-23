@@ -272,6 +272,41 @@ def _update_chain_day_ohlc(
         _chain_day_ohlc[key] = (out_low, out_high)
 
 
+def _note_unscanned_day_extremes(
+    symbol: str,
+    strike: float,
+    side: Side | str,
+    premium: float,
+    *,
+    settings: Any = None,
+) -> None:
+    """Keep the day low/high of a strike the entry scan skips (OTM), CE and PE alike.
+
+    Dec 23 SENSEX 83000 CE: OTM all morning while it ran ₹114→₹230, so it was never
+    scanned. It joined near the money at ~₹230 and its session low started there:
+    a +127% run read as a fresh +12% (sessionMovePct 12.5, localBase 0%), the
+    session-trough chase check saw no chase, and it was bought at the day high
+    (never green, −₹2,436). The chain carries no day OHLC for these legs, so the
+    observed LTP is remembered here and seeds the true low/high when the strike
+    becomes eligible (same path as chain day OHLC: merge-only, never raises a low).
+    """
+    if settings is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+    if not bool(getattr(settings, "explosion_track_unscanned_day_extremes_enabled", True)):
+        return
+    if side is None or not symbol or float(strike or 0) <= 0:
+        return
+    if not _is_meaningful_premium(premium, settings):
+        return
+    side_v = side if isinstance(side, Side) else Side(str(side).upper())
+    _update_chain_day_ohlc(symbol, strike, side_v, premium, premium)
+    _update_session_low_post_open(
+        _open_key(symbol, strike, side_v), float(premium), datetime.now(IST),
+    )
+
+
 def _cached_day_extremes(
     symbol: str,
     strike: float,
@@ -2690,6 +2725,9 @@ def scan_chain_explosions(
                     symbol,
                     settings,
                 ):
+                    _note_unscanned_day_extremes(
+                        symbol, float(strike), side, float(premium), settings=settings,
+                    )
                     continue
 
             prior_close = prior_close_from_option_leg(opt)

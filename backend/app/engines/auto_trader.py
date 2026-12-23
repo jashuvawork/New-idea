@@ -401,6 +401,7 @@ def _attach_exit_plan(
     entry_velocity_3s: Optional[float] = None,
     explosion_tier: Optional[str] = None,
     local_base_premium: Optional[float] = None,
+    strike: Optional[float] = None,
 ) -> dict[str, Any]:
     """Build ML + psychology adaptive SL/TP plan for a new trade."""
     settings = get_settings()
@@ -436,11 +437,10 @@ def _attach_exit_plan(
     )
     from app.engines.chart_exit_levels import merge_chart_into_exit_plan
 
-    # Prefer explicit ICT base; else snap topExplosion ictBasePremium.
+    # Prefer explicit ICT base; else snap topExplosion ictBasePremium (same contract only).
     base_prem = float(local_base_premium or 0)
     if base_prem <= 0:
-        top = snap.topExplosion or {}
-        base_prem = float(top.get("ictBasePremium") or 0)
+        base_prem = top_explosion_base_for_contract(snap, side, strike)
 
     # Return full merged dict (not AdaptiveExitPlan) so localSupportStopPoints /
     # chartExitSources / naturalStopPoints survive into the trade exit plan.
@@ -451,6 +451,46 @@ def _attach_exit_plan(
         float(entry_premium or snap.spot or 50),
         local_base_premium=base_prem if base_prem > 0 else None,
     )
+
+
+def top_explosion_base_for_contract(
+    snap: SymbolSnapshot,
+    side: Any,
+    strike: Optional[float],
+) -> float:
+    """ICT base of ``snap.topExplosion`` only when it is the same contract (CE and PE).
+
+    Dec 23 SENSEX 83000 CE @₹259 had no ICT base of its own and borrowed the radar top
+    alert's base ₹564.8 — another strike — for sizing, the exit plan and the entry
+    context. ``strike=None`` keeps the legacy any-top fallback for callers without one.
+    """
+    top = snap.topExplosion or {}
+    if not top:
+        return 0.0
+    try:
+        base = float(top.get("ictBasePremium") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if base <= 0:
+        return 0.0
+    if strike is None or not bool(
+        getattr(get_settings(), "top_alert_base_same_contract_only", True)
+    ):
+        return base
+    side_v = str(getattr(side, "value", side) or "").upper()
+    if str(top.get("side") or "").upper() != side_v:
+        return 0.0
+    try:
+        top_strike = float(top.get("strike") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if top_strike <= 0 or abs(top_strike - float(strike)) > 0.5:
+        return 0.0
+    top_sym = str(top.get("symbol") or "").upper()
+    snap_sym = str(getattr(snap, "symbol", "") or "").upper()
+    if top_sym and snap_sym and top_sym != snap_sym:
+        return 0.0
+    return base
 
 
 def _trade_premium_velocity(snap: SymbolSnapshot, trade: PaperTrade) -> float:
@@ -670,6 +710,7 @@ def _exit_plan_for_trade(
         entry_premium=trade.entryPremium,
         entry_velocity_3s=float(ctx.get("velocity3s") or 0) or None,
         explosion_tier=ctx.get("explosionTier"),
+        strike=trade.strike,
     )
 
 
@@ -2389,8 +2430,9 @@ async def _open_from_candidate(
         except Exception:
             local_base_prem = 0.0
     if local_base_prem <= 0:
-        top = snap.topExplosion or {}
-        local_base_prem = float(top.get("ictBasePremium") or 0)
+        local_base_prem = top_explosion_base_for_contract(
+            snap, candidate.side, candidate.strike,
+        )
 
     # Size so a normal retest to the local base can't trip the per-trade/daily stop and shake
     # the winner out (Aug31 24150 CE: full-capital size → the ₹37→₹33.6 base retest hit the
@@ -2414,6 +2456,7 @@ async def _open_from_candidate(
             candidate.explosion_event.tier if candidate.explosion_event else None
         ),
         local_base_premium=local_base_prem if local_base_prem > 0 else None,
+        strike=candidate.strike,
     )
     # A final-policy-authorized rank-1 top explosion may keep every cash-affordable
     # sleeve lot when its calculated stop exceeds the standard 8% sleeve-risk budget.

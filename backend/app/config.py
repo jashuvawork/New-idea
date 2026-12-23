@@ -4036,6 +4036,14 @@ class Settings(BaseSettings):
     # between sparse LTP polls (Aug12 SENSEX 77800 PE ~120 trough / ~238 peak).
     session_day_ohlc_extremes_enabled: bool = True
     session_day_ohlc_max_dev_mult: float = 8.0
+    # Dec 23 SENSEX 83000 CE: OTM strikes are skipped by the entry scan, so a strike that
+    # ran while OTM joined with its session low at the join price (₹230, not the ₹114
+    # day low) — a +127% chase read as a fresh +12% base and was bought at the day high
+    # (−₹2,436). Remember skipped strikes' observed day low/high (CE and PE alike).
+    explosion_track_unscanned_day_extremes_enabled: bool = True
+    # Only use snap.topExplosion's ICT base for the traded contract itself — never
+    # another strike's base (Dec 23: 83000 CE @259 stamped base ₹564.8 from the top alert).
+    top_alert_base_same_contract_only: bool = True
     # Mid-session restart: rebuild each contract's session open/low/peak from today's
     # premium tape. Without it a restart forgets the morning (Dec 9 13:53 restart:
     # SENSEX 84400 CE peak 735.65 -> 333, offLow 6.7% -> 0.2%, false session post-peak
