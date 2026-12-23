@@ -2609,6 +2609,14 @@ class Settings(BaseSettings):
         "explosion_extended_chase_local"
     )
     with_day_chase_waiver_explosion_day_types_csv: str = "GOOD,ELITE"
+    # WORST only from the sideways-session check (index CHOP / RANGE_BOUND + bearish or neutral
+    # breadth): the side breadth is not against reads the day type without that check (Dec 23:
+    # day mode MOMENTUM RALLY, both indices CHOP + BEARISH → WORST all session; NIFTY/SENSEX PEs
+    # ran +60 % to +150 % while 11,065 explosion chase waivers were held on WORST). PUT: BEARISH or
+    # NEUTRAL breadth; CALL mirror: BULLISH or NEUTRAL. Expiry-worst, CHOP day mode, low-tier chop
+    # and breadth against the side stay WORST. None of the 12 real WORST-day trades (Nov 02–Dec 21,
+    # incl. Nov 02 PE −₹26.7k CHOP + RALLY and Dec 17 25600 CE) fall in this case.
+    with_day_chase_waiver_sideways_worst_enabled: bool = True
     # Chase waiver momentum check (Dec 17, owner's call — tightens the waiver, never loosens it):
     # the index must also NOT be moving against the trade over the last 5 minutes (CALL: index
     # now ≥ index 5 min ago; PUT mirror: index now ≤ 5 min ago). 31-session replay, chase the

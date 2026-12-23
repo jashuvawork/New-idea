@@ -200,6 +200,18 @@ def with_day_chase_waiver(
         day_type = session_day_type(sym, snap, settings=settings)
         meta.update({"lane": "explosion", "dayType": day_type or None,
                      "explosionDayTypes": sorted(allowed)})
+        if day_type == "WORST" and bool(
+            getattr(settings, "with_day_chase_waiver_sideways_worst_enabled", True)
+        ):
+            # WORST only from the sideways-session check: the side breadth is not against reads
+            # the day type the session has without that check (CE/PE mirrored).
+            side_dt, info = sideways_worst_side_day_type(sym, read["side"], snap, settings=settings)
+            meta["sidewaysWorst"] = info
+            if side_dt and side_dt in allowed:
+                meta["dayTypeForSide"] = side_dt
+                day_type = side_dt
+                if record:
+                    _note("chaseSidewaysWorst", meta, current)
         if not day_type or day_type not in allowed:
             # WORST / CHOP / NORMAL (or unknown) day: explosion chase checks stay on.
             meta["dayTypeHeld"] = True
@@ -211,6 +223,54 @@ def with_day_chase_waiver(
     if record:
         _note("chase", meta, current)
     return True, meta
+
+
+def sideways_worst_side_day_type(
+    symbol: str,
+    side: Any,
+    snap: Any,
+    *,
+    settings: Any = None,
+) -> tuple[str, dict[str, Any]]:
+    """Day type for ``side`` when the session reads WORST only because of the sideways check.
+
+    ``is_bearish_sideways_session`` (index range-bound / chop + bearish or neutral breadth) marks the
+    session WORST for both sides — yet on a slow bearish drift the PE premiums are the ones that run.
+    When that check is the only reason for WORST and breadth is **not against** the side (PUT:
+    BEARISH or NEUTRAL; CALL mirror: BULLISH or NEUTRAL), the side reads the day type the session
+    has without it (e.g. MOMENTUM RALLY → GOOD). A predicted worst expiry, an EXPIRY WORST /
+    CHOP day mode, a low-confidence chop session, or breadth against the side keep WORST ('').
+    Returns ('', info) when it does not apply or cannot be read (fails closed).
+    """
+    info: dict[str, Any] = {}
+    try:
+        from app.engines.auto_trader import get_state
+        from app.engines.day_adaptive_engine import classify_day_type_with_cause
+        from app.engines.entry_day_adaptive import resolve_entry_day_policy
+
+        side_v = _side_val(side)
+        sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
+        if side_v not in ("CALL", "PUT") or not sym or snap is None:
+            return "", info
+        settings = settings or get_settings()
+        state = get_state()
+        snaps = {sym: snap}
+        policy = resolve_entry_day_policy(snapshots=snaps, state=state, settings=settings)
+        dm = str(getattr(policy, "day_mode", "") or "")
+        tier = str(getattr(policy, "confidence_tier", "") or "")
+        day_type, cause = classify_day_type_with_cause(dm, tier, snaps, state)
+        bias = str(getattr(getattr(snap, "breadth", None), "bias", "") or "NEUTRAL").upper()
+        against = (side_v == "CALL" and bias == "BEARISH") or (side_v == "PUT" and bias == "BULLISH")
+        info = {"dayType": day_type, "cause": cause, "dayMode": dm, "confidenceTier": tier,
+                "breadthBias": bias, "breadthAgainstSide": against}
+        if day_type != "WORST" or cause != "bearish_sideways" or against:
+            return "", info
+        without, why = classify_day_type_with_cause(dm, tier, snaps, state, skip_sideways=True)
+        info.update({"dayTypeWithoutSideways": without, "causeWithoutSideways": why})
+        return str(without or "").upper(), info
+    except Exception as exc:  # fail closed: WORST hold stays on
+        info["error"] = str(exc)[:120]
+        return "", info
 
 
 def _explosion_day_types(settings: Any) -> set[str]:
@@ -320,6 +380,11 @@ def with_day_waivers_summary(settings: Any = None, *, now: Optional[datetime] = 
             "last": _last.get("chase"),
             "explosionHeldByDayTypeToday": _counts.get("chaseDayTypeHeld", 0),
             "lastExplosionHeldByDayType": _last.get("chaseDayTypeHeld"),
+            "sidewaysWorstForSide": bool(
+                getattr(settings, "with_day_chase_waiver_sideways_worst_enabled", True)
+            ),
+            "explosionSidewaysWorstWaivedToday": _counts.get("chaseSidewaysWorst", 0),
+            "lastExplosionSidewaysWorst": _last.get("chaseSidewaysWorst"),
         },
         "premiumFade": {
             "enabled": bool(getattr(settings, "with_day_fade_waiver_enabled", True)),

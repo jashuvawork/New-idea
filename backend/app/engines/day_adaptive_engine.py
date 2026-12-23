@@ -50,6 +50,23 @@ def classify_day_type(
     state: Optional[AutoTraderState] = None,
 ) -> str:
     """WORST | CHOP | NORMAL | GOOD | ELITE — drives strategy routing."""
+    return classify_day_type_with_cause(day_mode, confidence_tier, snapshots, state)[0]
+
+
+def classify_day_type_with_cause(
+    day_mode: str,
+    confidence_tier: str,
+    snapshots: dict[str, SymbolSnapshot],
+    state: Optional[AutoTraderState] = None,
+    *,
+    skip_sideways: bool = False,
+) -> tuple[str, str]:
+    """``classify_day_type`` plus the rule that decided it.
+
+    Causes: expiry_worst_mode | predicted_worst_expiry | expiry_post_win_fomo | bearish_sideways |
+    low_tier_chop | chop_mode | elite | good | normal. ``skip_sideways=True`` leaves out the
+    bearish-sideways session check only (what the day would read without it).
+    """
     dm = (day_mode or "NORMAL").upper()
     tier = (confidence_tier or "MEDIUM").upper()
 
@@ -58,34 +75,34 @@ def classify_day_type(
     from app.engines.chop_day_guards import in_momentum_rally_window, is_chop_session
 
     if "EXPIRY WORST" in dm:
-        return "WORST"
+        return "WORST", "expiry_worst_mode"
     if state is not None:
         worst, _, _ = predict_worst_expiry_day(state, snapshots)
         if worst:
-            return "WORST"
+            return "WORST", "predicted_worst_expiry"
         # Sep03: morning EXPIRY WORST scalp won → afternoon relabeled GOOD → 38-lot trap.
         from app.engines.expiry_day_guards import expiry_post_win_afternoon_fomo_risk
 
         expiry_fomo, _ = expiry_post_win_afternoon_fomo_risk(state)
         if expiry_fomo:
-            return "CHOP"
-    if is_bearish_sideways_session(snapshots):
-        return "WORST"
+            return "CHOP", "expiry_post_win_fomo"
+    if not skip_sideways and is_bearish_sideways_session(snapshots):
+        return "WORST", "bearish_sideways"
     if tier == "LOW" and is_chop_session(snapshots) and not in_momentum_rally_window():
-        return "WORST"
+        return "WORST", "low_tier_chop"
 
     if "CHOP" in dm or "PRE-10" in dm:
-        return "CHOP"
+        return "CHOP", "chop_mode"
 
     rally = in_momentum_rally_window() or "RALLY" in dm
     directional = any(x in dm for x in ("BULLISH", "BEARISH"))
 
     if tier == "ELITE" and (directional or rally):
-        return "ELITE"
+        return "ELITE", "elite"
     if tier in ("HIGH", "ELITE") or rally or directional:
-        return "GOOD"
+        return "GOOD", "good"
 
-    return "NORMAL"
+    return "NORMAL", "normal"
 
 
 def build_day_adaptive_profile(
