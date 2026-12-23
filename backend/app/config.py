@@ -2729,6 +2729,10 @@ class Settings(BaseSettings):
     # (daily_loss_stop_capital_pct, 25 %). A smaller loss never blocks the next trade.
     # false = old behaviour (any loss arms them).
     symbol_loss_gates_require_daily_loss_stop: bool = True
+    # Same owner rule for the session brakes #1125 left on any loss: same-side re-entry
+    # cooldown / elevated bar and the longer after-loss entry gap (Dec 23: a −₹2,436 loss,
+    # 12 % of the book, blocked every CALL pick 12:48–13:47). false = any loss arms them.
+    session_loss_brakes_require_daily_loss_stop: bool = True
     instrument_loss_cooldown_seconds: int = 300
     instrument_micro_win_cooldown_seconds: int = 180
     instrument_win_cooldown_seconds: int = 90

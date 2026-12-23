@@ -88,12 +88,33 @@ def loss_gates_active(settings=None) -> bool:
     settings = settings or get_settings()
     if not bool(getattr(settings, "symbol_loss_gates_require_daily_loss_stop", True)):
         return True
+    return _past_daily_loss_stop()
+
+
+def _past_daily_loss_stop() -> bool:
+    """True once today's realized PnL (wins offset losses) has crossed the daily loss stop."""
     from app.engines.capital_allocator import resolve_daily_loss_stop_inr
 
     stop = float(resolve_daily_loss_stop_inr() or 0)
     if stop <= 0:
         return False
     return _session_realized_pnl <= -stop
+
+
+def post_loss_brakes_active(settings=None) -> bool:
+    """Session post-loss brakes apply only past the 25 % daily loss stop (owner rule, CE+PE).
+
+    Covers the brakes #1125 left on any loss: the same-side re-entry cooldown (15 min), the
+    same-side elevated bar (to 60 min) and the longer after-loss entry gap. Dec 23: a
+    −₹2,436 loss (12 % of the book) blocked every CALL pick 12:48–13:47 and every PUT
+    pick 12:48–12:53. The normal post-exit gap and the same-strike block are unchanged.
+    ``session_loss_brakes_require_daily_loss_stop=false`` restores the any-loss brakes.
+    """
+    _roll_session()
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "session_loss_brakes_require_daily_loss_stop", True)):
+        return True
+    return _past_daily_loss_stop()
 
 
 def session_realized_pnl() -> float:

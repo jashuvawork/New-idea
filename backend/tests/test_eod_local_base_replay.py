@@ -547,6 +547,7 @@ def test_structural_gates_block_same_strike_reentry():
         eod_replay_structural_gates_enabled=True,
         session_same_strike_loss_reentry_enabled=True,
         session_same_strike_loss_reentry_min_loss_inr=500.0,
+        session_loss_brakes_require_daily_loss_stop=False,  # any-loss mechanics
     )
     state = AutoTraderState(
         closedPaperTrades=[
@@ -579,9 +580,13 @@ def test_structural_gates_block_same_strike_reentry():
         "explosionScore": 75.0,
     }
     snap = _snap(side="PUT", chart=_bearish_chart())
-    ok, reason = evaluate_replay_structural_gates(
-        alert, snap, state, {"NIFTY": snap}, settings=cfg,
-    )
+    # The session re-entry gates read the global settings; pin them to cfg (any-loss mode).
+    with patch("app.engines.session_mode_feedback.get_settings", return_value=cfg), patch(
+        "app.engines.symbol_cooldown.get_settings", return_value=cfg,
+    ):
+        ok, reason = evaluate_replay_structural_gates(
+            alert, snap, state, {"NIFTY": snap}, settings=cfg,
+        )
     assert ok is False
     assert reason in (
         "session_same_strike_loss_reentry_blocked",
