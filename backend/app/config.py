@@ -2513,6 +2513,22 @@ class Settings(BaseSettings):
     index_turn_lift_shadow_enabled: bool = True
     index_turn_lift_shadow_max_open: int = 4
     index_turn_lift_shadow_counter_trend_tiers_csv: str = "ELITE,EXPLODING"
+    # SHADOW ONLY (app/engines/plus50_pick_shadow.py): selector picks with the index in the top
+    # 15 % of its day range in the trade's direction (CE near day high, PE near day low), option
+    # under Rs 100 and causal rank >= 90, 10:00-14:45, followed on the tape with their own exit
+    # (+50 % target, -25 % stop, flat 15:15) — order-time checks are not applied. Never orders.
+    # Logs every qualifying pick plus the realistic one-per-index book (solo rows). Nov 02-Dec 22
+    # replay, 1 lot: all picks +Rs 21.4k (PF 1.9); one-at-a-time +Rs 10.3k (PF 1.6).
+    # telemetry/{date}.shadow_plus50.jsonl, /api/ai/plus50-shadow/{date}, flags.plus50Shadow.
+    plus50_shadow_enabled: bool = True
+    plus50_shadow_min_index_pos: float = 0.85
+    plus50_shadow_max_premium: float = 100.0
+    plus50_shadow_min_causal_rank: float = 90.0
+    plus50_shadow_start_hm: str = "10:00"
+    plus50_shadow_end_hm: str = "14:45"
+    plus50_shadow_target_pct: float = 50.0
+    plus50_shadow_stop_pct: float = 25.0
+    plus50_shadow_max_open_per_index: int = 4
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the

@@ -580,6 +580,19 @@ async def early_window_shadow(date: str):
     }
 
 
+@router.get("/plus50-shadow/{date}")
+async def plus50_shadow(date: str):
+    """Shadow-only: +50 % pick lane (index at its extreme our way, option < Rs 100, rank >= 90)."""
+    from app.engines.plus50_pick_shadow import summarize
+    from app.services.radar_learning import read_plus50_shadow
+
+    try:
+        events = await asyncio.to_thread(read_plus50_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
+
+
 @router.get("/index-turn-lift-shadow/{date}")
 async def index_turn_lift_shadow(date: str):
     """Shadow-only: picks the index-already-turned waivers lifted (or would have), on the tape."""
