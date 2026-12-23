@@ -4060,7 +4060,14 @@ class Settings(BaseSettings):
     # ran while OTM joined with its session low at the join price (₹230, not the ₹114
     # day low) — a +127% chase read as a fresh +12% base and was bought at the day high
     # (−₹2,436). Remember skipped strikes' observed day low/high (CE and PE alike).
-    explosion_track_unscanned_day_extremes_enabled: bool = True
+    # OFF since Dec 23 night (owner: "check those hidden bugs fully"). The true low is right
+    # as data, but the trough chase check (≥50% off the post-09:20 low) then blocks the
+    # trend-continuation trades on strikes that ran while OTM and came near the money.
+    # Whole-chain replay of all 57 real trades Nov 2–Dec 23, fix off vs on: 19 trades
+    # newly blocked (clean before) — 15 winners, net +₹121.2k (+₹58.7k without the two
+    # biggest); NIFTY Nov 8 trades +₹134.0k, SENSEX 9 trades −₹12.8k, Dec 5 trades −₹6.4k.
+    # Off = exactly the day-low behaviour every past trade was taken with. CE and PE alike.
+    explosion_track_unscanned_day_extremes_enabled: bool = False
     # Only use snap.topExplosion's ICT base for the traded contract itself — never
     # another strike's base (Dec 23: 83000 CE @259 stamped base ₹564.8 from the top alert).
     top_alert_base_same_contract_only: bool = True
