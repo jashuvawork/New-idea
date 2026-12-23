@@ -526,6 +526,12 @@ def cap_lots_to_allocation(
         and budget < unit_cost <= remaining
     ):
         budget = remaining
+    # Never above the per-trade cap (PER_TRADE_CAPITAL_PCT; the risk engine allows +2%).
+    # A lot over it was sized here, then rejected as per_trade_capital_exceeded, burning
+    # the cycle's only attempt (owner Dec 23: 85% per trade; ranked sleeve is still 90%).
+    per_trade_inr = float(getattr(get_capital_snapshot(), "perTradeCapitalInr", 0) or 0)
+    if per_trade_inr > 0:
+        budget = min(budget, per_trade_inr * 1.02)
 
     if budget <= 0:
         return 0

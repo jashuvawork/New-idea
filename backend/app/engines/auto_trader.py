@@ -168,6 +168,8 @@ _process_running: bool = False
 UNAFFORDABLE_REJECT_REASONS = frozenset({
     "ftv_capital_insufficient_for_one_lot",
     "ftv_allocation_below_one_lot",
+    # One lot costs more than the per-trade cap: try the next-best pick, do not burn the cycle.
+    "per_trade_capital_exceeded",
 })
 
 
