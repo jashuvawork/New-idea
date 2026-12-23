@@ -294,7 +294,7 @@ def _note_unscanned_day_extremes(
         from app.config import get_settings
 
         settings = get_settings()
-    if not bool(getattr(settings, "explosion_track_unscanned_day_extremes_enabled", True)):
+    if not bool(getattr(settings, "explosion_track_unscanned_day_extremes_enabled", False)):
         return
     if side is None or not symbol or float(strike or 0) <= 0:
         return

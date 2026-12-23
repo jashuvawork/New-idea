@@ -32,6 +32,9 @@ def _row(strike: float, *, ce: float, pe: float) -> dict:
 def scan_env():
     ed.reset_detector_state_for_tests()
     s = settings_mock()
+    # Off by default since Dec 23 night (replay: blocks past trend winners); these tests
+    # pin the behaviour when it is switched on.
+    s.explosion_track_unscanned_day_extremes_enabled = True
     with patch("app.config.get_settings", return_value=s), patch(
         "app.engines.explosion_entry_guards.get_settings", return_value=s,
     ), patch(
@@ -182,9 +185,9 @@ def test_top_alert_missing_or_bad_base(base_env):
     assert top_explosion_base_for_contract(snap, Side.CALL, 83000.0) == 0.0
 
 
-def test_defaults_on():
+def test_defaults_day_low_tracking_off_same_contract_base_on():
     from app.config import Settings
 
     s = Settings()
-    assert s.explosion_track_unscanned_day_extremes_enabled is True
+    assert s.explosion_track_unscanned_day_extremes_enabled is False
     assert s.top_alert_base_same_contract_only is True
