@@ -205,6 +205,12 @@ def shadow_vwap_wave_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_vwap_wave.jsonl"
 
 
+def shadow_plus50_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_plus50.jsonl"
+
+
 def depth_tape_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -247,6 +253,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_base_depth_path(date),
         shadow_base_lifecycle_path(date),
         shadow_vwap_wave_path(date),
+        shadow_plus50_path(date),
         depth_tape_path(date),
         footprint_path(date),
         shadow_absorption_path(date),
@@ -862,6 +869,15 @@ def record_index_turn_lift_shadow(
     _append_shadow_rows(shadow_index_turn_lift_path(date), events, current)
 
 
+def record_plus50_shadow(
+    date: str,
+    events: list[dict[str, Any]],
+    current: datetime | None = None,
+) -> None:
+    """Append PLUS50_SHADOW rows (+50 % pick lane followed on the tape)."""
+    _append_shadow_rows(shadow_plus50_path(date), events, current)
+
+
 def record_chase_shadow(
     date: str,
     events: list[dict[str, Any]],
@@ -935,6 +951,20 @@ def _observe_vwap_wave_shadow(
         _append_shadow_rows(shadow_vwap_wave_path(date), observe_tape_batch(current, contracts), current)
     except Exception as exc:  # shadow research must never disturb the live loop
         logger.debug("vwap-wave shadow skipped: %s", exc)
+
+
+def _observe_plus50_shadow(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+) -> None:
+    """Fill / exit the +50 % pick shadow lane on each tape batch. Never orders."""
+    try:
+        from app.engines.plus50_pick_shadow import observe_tape_batch
+
+        record_plus50_shadow(date, observe_tape_batch(current, contracts), current)
+    except Exception as exc:  # shadow research must never disturb the live loop
+        logger.debug("plus50 shadow skipped: %s", exc)
 
 
 def _observe_index_turn_lift_and_chase_shadows(
@@ -1119,6 +1149,7 @@ def record_market_observations(
     _observe_base_depth_shadow(current, date, contracts, snapshots)
     _observe_base_lifecycle_shadow(current, date, contracts, snapshots)
     _observe_vwap_wave_shadow(current, date, contracts)
+    _observe_plus50_shadow(current, date, contracts)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
             from app.services.depth_recorder import note_contracts
@@ -1279,6 +1310,11 @@ def read_base_lifecycle_shadow(date: str) -> list[dict[str, Any]]:
     return _read_shadow_jsonl(
         shadow_base_lifecycle_path(date), date, "shadow_base_lifecycle.jsonl",
     )
+
+
+def read_plus50_shadow(date: str) -> list[dict[str, Any]]:
+    """+50 % pick shadow rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(shadow_plus50_path(date), date, "shadow_plus50.jsonl")
 
 
 def read_vwap_wave_shadow(date: str) -> list[dict[str, Any]]:
@@ -2511,6 +2547,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     vwap_file = shadow_vwap_wave_path(date)
     if vwap_file.exists():
         artifacts["shadow_vwap_wave.jsonl"] = _read_bytes_locked(vwap_file)
+    plus50_file = shadow_plus50_path(date)
+    if plus50_file.exists():
+        artifacts["shadow_plus50.jsonl"] = _read_bytes_locked(plus50_file)
     depth_file = depth_tape_path(date)
     if depth_file.exists():
         artifacts["depth_tape.jsonl"] = _read_bytes_locked(depth_file)

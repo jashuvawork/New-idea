@@ -5915,6 +5915,12 @@ async def _process_locked(
                         ),
                         **fresh_fb,
                     })
+                    try:
+                        from app.engines.plus50_pick_shadow import note_selected
+
+                        note_selected(best, causal_rank=selected_ranking.get("rankScore"))
+                    except Exception:  # shadow only — never blocks the live pick
+                        pass
                     if fresh_fb.get("sameStrikePostWinFreshBase"):
                         await _record_funnel_event_safe({
                             "event": "FRESH_BASE_REENTRY",
