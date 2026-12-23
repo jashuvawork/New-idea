@@ -1964,6 +1964,11 @@ def session_same_side_loss_reentry_blocked(
     meta: dict[str, Any] = {"applied": False}
     if not getattr(settings, "session_same_side_loss_reentry_enabled", True):
         return False, meta
+    from app.engines.symbol_cooldown import post_loss_brakes_active
+
+    if not post_loss_brakes_active(settings):
+        # Owner rule: a loss below the 25 % daily loss stop never blocks the next trade.
+        return False, {**meta, "skip": "below_daily_loss_stop"}
     prior = _latest_same_side_loss_close(state, side=side)
     if prior is None or getattr(prior, "closedAt", None) is None:
         return False, meta

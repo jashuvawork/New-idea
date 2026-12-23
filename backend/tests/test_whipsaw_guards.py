@@ -33,6 +33,7 @@ def _settings():
     s = MagicMock()
     s.ftv_elite_top_only_enabled = False
     s.whipsaw_guards_enabled = True
+    s.session_loss_brakes_require_daily_loss_stop = False  # any-loss mechanics
     s.opposite_side_cooldown_seconds = 420
     s.opposite_side_cooldown_after_loss_seconds = 600
     s.ce_pe_whipsaw_velocity_threshold = 1.2

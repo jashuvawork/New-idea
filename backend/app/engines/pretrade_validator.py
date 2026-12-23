@@ -272,6 +272,11 @@ def check_min_entry_interval(
 
     pnl = float(last.get("pnlInr", 0) or 0)
     after_loss = pnl < 0
+    if after_loss:
+        from app.engines.symbol_cooldown import post_loss_brakes_active
+
+        # Owner rule: below the 25 % daily loss stop a loss gets the normal post-exit gap.
+        after_loss = post_loss_brakes_active(settings)
 
     from app.engines.aligned_explosion_bypass import (
         entry_interval_gap_seconds,

@@ -39,6 +39,7 @@ def _settings_mock(**overrides):
     s.session_same_side_loss_reentry_cooldown_seconds = 900
     s.session_same_side_loss_reentry_elevated_bar_seconds = 3600
     s.session_same_side_loss_reentry_elevated_min_grade = "S"
+    s.session_loss_brakes_require_daily_loss_stop = False  # any-loss mechanics
     for k, v in overrides.items():
         setattr(s, k, v)
     return s
