@@ -1354,7 +1354,24 @@ def _with_day_chase_waive(reason: str, evidence: Mapping[str, Any], side: str, s
 
     sym = str(evidence.get("symbol") or getattr(snap, "symbol", "") or "").upper()
     ok, _meta = with_day_chase_waiver(sym, side, snap, reason=reason)
-    return ok
+    return ok or _dip_recovery_chase_waive(reason, evidence, side, snap)
+
+
+def _dip_recovery_chase_waive(
+    reason: str, evidence: Mapping[str, Any], side: str, snap: Any = None,
+) -> bool:
+    """Same contract was cancelled for a dipping premium; it is now 8–25 % off that low."""
+    try:
+        from app.engines.dip_recovery_waiver import dip_recovery_chase_waiver
+
+        sym = str(evidence.get("symbol") or getattr(snap, "symbol", "") or "").upper()
+        ok, _meta = dip_recovery_chase_waiver(
+            sym, side, evidence.get("strike"),
+            reason=reason, premium=evidence.get("premium"),
+        )
+        return bool(ok)
+    except Exception:  # pragma: no cover - a waiver must never break the entry rule
+        return False
 
 
 def _note_live_chase_block(reason: str, evidence: Mapping[str, Any], side: str) -> None:
@@ -2045,6 +2062,8 @@ def elite_entry_allowed(
     )
     if perfect_blocked and not continuation_waive:
         if _chase_gate_shadow_bypass(perfect_reason, evidence, resolved_side):
+            perfect_blocked = False
+        elif _dip_recovery_chase_waive(perfect_reason, evidence, resolved_side, mirror_snap):
             perfect_blocked = False
     if perfect_blocked and not continuation_waive:
         assessment = {**assessment, "side": resolved_side, "mustTake": must_take}

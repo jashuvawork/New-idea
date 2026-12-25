@@ -3607,6 +3607,11 @@ async def _open_from_candidate(
     _steady_grant = _steady_climb_grant(symbol, candidate.strike, candidate.side)
     if _steady_grant:
         ctx_extra["callSteadyClimbWaiver"] = _steady_grant
+    from app.engines.dip_recovery_waiver import recent_grant as _dip_recovery_grant
+
+    _dip_grant = _dip_recovery_grant(symbol, candidate.strike, candidate.side)
+    if _dip_grant:
+        ctx_extra["dipRecoveryChaseWaiver"] = _dip_grant
     ctx = _build_context(snap, ctx_extra)
     from app.engines.entry_context import annotate_breadth_bypass, merge_execution_chart_context
 
@@ -3626,6 +3631,10 @@ async def _open_from_candidate(
         from app.engines.call_steady_climb import record_call_steady_climb_entry
 
         record_call_steady_climb_entry(symbol, candidate.strike, candidate.side, at=paper.openedAt)
+    if _dip_grant:
+        from app.engines.dip_recovery_waiver import record_dip_recovery_entry
+
+        record_dip_recovery_entry(symbol, candidate.strike, candidate.side, at=paper.openedAt)
     if bool(getattr(settings, "elite_trade_engine_enabled", False)):
         from app.engines.elite_trade_budget import record_elite_trade_entry
 
@@ -3815,6 +3824,9 @@ def reset_session_calibration() -> None:
     from app.engines.put_higher_low_rearm import reset_put_higher_low_rearm
 
     reset_put_higher_low_rearm()
+    from app.engines.dip_recovery_waiver import reset_dip_recovery_waiver
+
+    reset_dip_recovery_waiver()
 
 
 def reset_session(*, preserve_open_trades: bool = True) -> None:
@@ -5382,6 +5394,12 @@ async def _process_locked(
         observe_put_higher_low_rearm(snapshots, settings=settings)
     except Exception as exc:
         logger.warning("put higher-low re-arm observe failed: %s", exc)
+    try:
+        from app.engines.dip_recovery_waiver import observe_dip_recovery
+
+        observe_dip_recovery(snapshots, settings=settings)
+    except Exception as exc:
+        logger.warning("dip-recovery waiver observe failed: %s", exc)
 
     market_live = effective_market_phase_for_session() == "LIVE_MARKET"
     profit_gate = update_daily_profit_gate(state, snapshots)
@@ -6027,6 +6045,12 @@ async def _process_locked(
                             arm_on_fade_reject(best, str(reason or ""), settings=settings)
                         except Exception as exc:
                             logger.warning("put higher-low re-arm arm failed: %s", exc)
+                        try:
+                            from app.engines.dip_recovery_waiver import note_fade_reject
+
+                            note_fade_reject(best, str(reason or ""), settings=settings)
+                        except Exception as exc:
+                            logger.warning("dip-recovery waiver note failed: %s", exc)
                         reject_evt: dict[str, Any] = {
                             "event": "ORDER_REJECTED",
                             "key": radar_key,

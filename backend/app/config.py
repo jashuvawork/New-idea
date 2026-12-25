@@ -4814,6 +4814,33 @@ class Settings(BaseSettings):
     put_higher_low_rearm_max_entries_per_day: int = 2
     put_higher_low_rearm_min_gap_minutes: float = 15.0
     put_higher_low_rearm_retry_min_interval_seconds: float = 20.0
+    # Dip-recovery chase waiver (app/engines/dip_recovery_waiver.py) — LIVE + paper (same book).
+    # Owner (Dec 25): "after the dip is over it should be picked again". A contract cancelled at
+    # the order step for premium fading is remembered for 40 min; when the selector picks it again
+    # 8–25 % above its post-cancel low, the ELITE chase checks below step aside (explosion-lane
+    # chase checks, order-step checks, stops and sizing unchanged). Max 1 trade/day.
+    # 37 sessions Nov 02–Dec 24, first re-pick per day, 20 % stop + keep 65 % after +20 %:
+    # CALL 26 days, 16 wins, PF 2.06 (Nov 1.52 / Dec 11–24 3.97; w/o two best days 1.36).
+    # PUT same rule PF 0.70 over 503 cases (first/day 1.08, 0.88 w/o two best) → CALL only
+    # (documented CE/PE asymmetry; puts keep put_higher_low_rearm). "CALL,PUT" mirrors it.
+    dip_recovery_waiver_enabled: bool = True
+    dip_recovery_waiver_sides_csv: str = "CALL"
+    dip_recovery_waiver_fade_reasons_csv: str = (
+        "exec_mtf_premium_1m_fading,exec_mtf_premium_5m_fading,exec_premium_fading,"
+        "exec_premium_chart_fading"
+    )
+    dip_recovery_waiver_reasons_csv: str = (
+        "elite_fvq_chase_above_ceiling,elite_chase_past_local_base_window,"
+        "elite_call_chase_past_local_base_window,elite_put_chase_past_local_base_window,"
+        "elite_explosive_chase_local,elite_perfect_score_chase_blocked"
+    )
+    dip_recovery_waiver_window_minutes: float = 40.0
+    dip_recovery_waiver_min_lift_pct: float = 8.0
+    dip_recovery_waiver_max_lift_pct: float = 25.0
+    dip_recovery_waiver_start_hm: str = "10:00"
+    dip_recovery_waiver_dip_end_hm: str = "14:45"
+    dip_recovery_waiver_end_hm: str = "15:05"
+    dip_recovery_waiver_max_entries_per_day: int = 1
     # Falling premium + weak index → no entry (lift_confirm_entry.falling_weak_index_blocked).
     # When the premium is ≥10 % below its 5-min high AND the index has moved < 0.5 % since the
     # open in the trade's direction, do not arm a lift wait — skip. CE = PE. Nov 25–26 SENSEX
