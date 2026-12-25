@@ -54,6 +54,15 @@ def _put_higher_low_rearm_status(settings) -> dict:
         return {"error": str(exc)}
 
 
+def _dip_recovery_waiver_status(settings) -> dict:
+    try:
+        from app.engines.dip_recovery_waiver import dip_recovery_waiver_summary
+
+        return dip_recovery_waiver_summary(settings)
+    except Exception as exc:  # pragma: no cover - observability only
+        return {"error": str(exc)}
+
+
 def _dip_entry_shadow_status() -> dict:
     try:
         from app.engines.dip_entry_shadow import params_summary
@@ -306,6 +315,7 @@ async def deployment_status():
             "indexSlideCaptureLane": index_slide_capture_lane_summary(settings),
             "callSteadyClimbChaseWaiver": _call_steady_climb_status(settings),
             "putHigherLowRearm": _put_higher_low_rearm_status(settings),
+            "dipRecoveryChaseWaiver": _dip_recovery_waiver_status(settings),
             "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
             "indexWithDayEntryGate": _index_with_day_entry_gate_status(settings),
             "withDayWaivers": _with_day_waivers_status(settings),
