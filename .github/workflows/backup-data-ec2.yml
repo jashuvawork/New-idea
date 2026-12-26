@@ -1,0 +1,96 @@
+name: Back up server data to the private repo
+
+# AWS shutdown (Dec 2026): copy every file under /opt/nexusquant/data (and the daily capital
+# book) from the EC2 server to the owner's private repo jashuvawork/nexusquant-backup.
+# Runs deploy/backup_data_to_github.py on the server through SSM — read-only on the data;
+# the running bot, its settings and its files are not touched, and no secret is copied.
+#   step=prepare  list what is on disk, make a one-off key and print only its PUBLIC half
+#                 (added to the backup repo as a deploy key, then removed after the push)
+#   step=push     pack everything into .tar.xz parts and push to server-data/<date>/
+
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: prepare or push
+        required: true
+        default: prepare
+        type: choice
+        options: [prepare, push]
+
+concurrency:
+  group: backup-data-ec2
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  EC2_INSTANCE_ID: i-0f3f9e5e67815c21b
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Run the backup step on EC2 via SSM
+        id: ssm
+        env:
+          STEP: ${{ inputs.step }}
+        run: |
+          set -euo pipefail
+          case "$STEP" in prepare|push) ;; *) echo "bad step"; exit 1 ;; esac
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "${{ env.EC2_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Server data backup: $STEP" \
+            --timeout-seconds 600 \
+            --parameters "{\"executionTimeout\":[\"7200\"],\"commands\":[
+              \"set -euo pipefail\",
+              \"export HOME=/root\",
+              \"git config --global --add safe.directory /opt/nexusquant/New-idea\",
+              \"cd /opt/nexusquant/New-idea\",
+              \"git fetch -q origin main\",
+              \"git show FETCH_HEAD:deploy/backup_data_to_github.py > /var/tmp/nq_backup.py\",
+              \"nice -n 10 python3 /var/tmp/nq_backup.py $STEP\"
+            ]}" \
+            --query Command.CommandId --output text)
+          echo "command_id=$CMD_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Wait and show the result
+        run: |
+          set -euo pipefail
+          CMD_ID="${{ steps.ssm.outputs.command_id }}"
+          for i in $(seq 1 760); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" \
+              --instance-id "${{ env.EC2_INSTANCE_ID }}" --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in
+              Success|Failed|Cancelled|TimedOut) break ;;
+            esac
+            sleep 10
+          done
+          OUT=$(aws ssm get-command-invocation --command-id "$CMD_ID" \
+            --instance-id "${{ env.EC2_INSTANCE_ID }}" --query StandardOutputContent --output text)
+          ERR=$(aws ssm get-command-invocation --command-id "$CMD_ID" \
+            --instance-id "${{ env.EC2_INSTANCE_ID }}" --query StandardErrorContent --output text)
+          echo "$OUT"
+          echo "$ERR" >&2
+          {
+            echo "### Backup step: ${{ inputs.step }} — $STATUS"
+            echo '```'
+            echo "$OUT" | tail -n 120
+            echo "$ERR" | tail -n 20
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Short lines as annotations so they can be read without the log page.
+          echo "$OUT" | grep -E '^(PUBKEY|FILES|RADAR_ZIPS|FREE_DISK_MB|GITHUB_22|PUSHED|KEY_DELETED|DONE)' | head -n 9 | while read -r line; do
+            echo "::notice title=backup::$line"
+          done
+          echo "$OUT" | grep -E '^(DIR|NOT_COPIED)' | head -n 30 | paste -sd '|' - | cut -c1-3900 | sed 's/^/::notice title=backup-dirs::/' || true
+          echo "$ERR" | tail -n 3 | paste -sd '|' - | cut -c1-1000 | sed 's/^/::notice title=backup-stderr::/' || true
+          [ "$STATUS" = "Success" ]
