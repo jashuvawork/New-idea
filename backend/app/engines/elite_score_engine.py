@@ -2067,7 +2067,7 @@ def elite_entry_allowed(
             perfect_blocked = False
         elif fresh_chase_waive:
             # This check measures from the morning base; the fresh-base rule already
-            # measured this rise from its fresh base (8–25 %) — one rule decides (Dec 26).
+            # measured this rise from its fresh base (8–40 %) — one rule decides (Dec 26).
             perfect_blocked = False
             assessment = {**assessment, "freshBaseOwnsRise": perfect_reason}
     if perfect_blocked and not continuation_waive:
@@ -2106,8 +2106,8 @@ def elite_entry_allowed(
     if local > max_local + 1e-6 and continuation_waive:
         _note_steady_waived("elite_chase_past_local_base_window")
     if local > max_local + 1e-6 and fresh_chase_waive and not continuation_waive:
-        # The fresh-base rule's own 25 % cap already held for this pad; a 15–20 % cap here
-        # would sit inside its 8–25 % band and veto what it allowed (Dec 26).
+        # The fresh-base rule's own 40 % cap already held for this pad; a 15–20 % cap here
+        # would sit inside its 8–40 % band and veto what it allowed (Dec 26).
         assessment = {**assessment, "freshBaseOwnsRise": "elite_chase_past_local_base_window"}
     if local > max_local + 1e-6 and not continuation_waive and not fresh_chase_waive:
         from app.engines.best_trade_policy import symmetric_best_trade_capture_active

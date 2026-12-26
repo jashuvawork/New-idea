@@ -214,7 +214,7 @@ def local_base_pullback_blocks_entry(
         meta["localBasePullbackFill"] = "dip_recovery_owns_rise"
         meta["dipRecoveryOwnsRise"] = owned_meta
         return False, "ok", meta
-    # Rising 8–25 % off a fresh base (set in the last 30 min, index agreeing): above this 7 %
+    # Rising 8–40 % off a fresh base (set in the last 60 min, index agreeing): above this 7 %
     # cap by construction — the fresh-base rule decides that distance (Dec 26).
     from app.engines.chase_fresh_base import fresh_base_owns_rise_for
 

@@ -6,9 +6,9 @@ A "strong rally from a fresh base" is, precisely, all of:
 
 1. Tier ELITE or EXPLODING on CALL/PUT.
 2. A fresh ICT local base: ``ictBasePremium`` > 0 armed at ``ictBaseArmedAt`` no more
-   than ``chase_fresh_base_max_age_minutes`` (30) before now.
+   than ``chase_fresh_base_max_age_minutes`` (60) before now.
 3. Premium has lifted from that base by at least ``chase_fresh_base_min_lift_pct`` (8%)
-   and at most ``chase_fresh_base_max_pad_pct`` (25%) — pad is measured from the fresh
+   and at most ``chase_fresh_base_max_pad_pct`` (40%) — pad is measured from the fresh
    base, not the morning/session base.
 4. The base is genuinely later than the session base: the session move
    (``dailyMovePct``) exceeds the fresh pad by ``chase_fresh_base_min_session_excess_pct``
@@ -26,6 +26,7 @@ One rule decides the distance (Dec 26): a pass is noted per contract for
 ``chase_fresh_base_owner_ttl_seconds``. While noted, the later checks whose own caps sit
 below this rule's 8 % floor (``chase_fresh_base_owns_rise_reasons_csv``: the 7 %/₹20
 near-base wait, the 8 % promoted-pad cap) step aside — see :func:`fresh_base_owns_rise`.
+Limits are measured from the radar archives (see the comment on the settings in config.py).
 """
 
 from __future__ import annotations
@@ -178,12 +179,12 @@ def _evaluate(
             "freshBasePadPct": round(pad, 2),
         }
     )
-    max_age = _num(getattr(settings, "chase_fresh_base_max_age_minutes", 30.0)) or 30.0
+    max_age = _num(getattr(settings, "chase_fresh_base_max_age_minutes", 60.0)) or 60.0
     if age_min < 0 or age_min > max_age + 1e-9:
         meta["freshBaseReason"] = "base_stale"
         return False, meta
     min_lift = _num(getattr(settings, "chase_fresh_base_min_lift_pct", 8.0))
-    max_pad = _num(getattr(settings, "chase_fresh_base_max_pad_pct", 25.0)) or 25.0
+    max_pad = _num(getattr(settings, "chase_fresh_base_max_pad_pct", 40.0)) or 40.0
     if pad < min_lift - 1e-9:
         meta["freshBaseReason"] = "lift_too_small"
         return False, meta
@@ -288,10 +289,10 @@ def fresh_base_summary(settings: Any = None) -> dict[str, Any]:
     return {
         "enabled": bool(getattr(settings, "chase_fresh_base_enabled", False)),
         "sides": sorted(fresh_base_sides(settings)),
-        "maxAgeMinutes": _num(getattr(settings, "chase_fresh_base_max_age_minutes", 30.0)),
+        "maxAgeMinutes": _num(getattr(settings, "chase_fresh_base_max_age_minutes", 60.0)),
         "liftPct": [
             _num(getattr(settings, "chase_fresh_base_min_lift_pct", 8.0)),
-            _num(getattr(settings, "chase_fresh_base_max_pad_pct", 25.0)),
+            _num(getattr(settings, "chase_fresh_base_max_pad_pct", 40.0)),
         ],
         "ownsRise": {
             "enabled": bool(getattr(settings, "chase_fresh_base_owns_rise_enabled", True)),

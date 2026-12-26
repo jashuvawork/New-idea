@@ -1,5 +1,5 @@
 """One rule decides the distance (Dec 26): when the fresh-base rule accepts a rise
-(8–25 % off a base set in the last 30 min, index agreeing), the distance checks whose own
+(8–40 % off a base set in the last 60 min, index agreeing), the distance checks whose own
 caps sit below its 8 % floor step aside for that contract (CE, with the PE mirror)."""
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def _alert(side: Side, **kw):
     a = {
         "side": side.value, "tier": "ELITE", "premium": 113.0, "ictBasePremium": 100.0,
         "ictBaseArmedAt": (T0 - timedelta(minutes=12)).isoformat(),
-        "dailyMovePct": 60.0, "velocity3s": 1.0, "velocity9s": 2.0,
+        "dailyMovePct": 70.0, "velocity3s": 1.0, "velocity9s": 2.0,
     }
     a.update(kw)
     return a
@@ -93,9 +93,9 @@ def test_defaults_call_on_put_off_and_limits():
     s = Settings()
     assert s.chase_fresh_base_enabled is True
     assert F.fresh_base_sides(s) == {"CALL"}
-    # The rule's own band: too early below 8 %, too far above 25 % — floor below cap.
-    assert s.chase_fresh_base_min_lift_pct == 8.0 < s.chase_fresh_base_max_pad_pct == 25.0
-    assert s.chase_fresh_base_max_age_minutes == 30.0
+    # The rule's own band: too early below 8 %, too far above 40 % — floor below cap.
+    assert s.chase_fresh_base_min_lift_pct == 8.0 < s.chase_fresh_base_max_pad_pct == 40.0
+    assert s.chase_fresh_base_max_age_minutes == 60.0
     # The checks it owns are exactly the ones whose caps sit below its 8 % floor.
     assert s.local_base_pullback_max_chase_pct < s.chase_fresh_base_min_lift_pct
     assert s.tier_promotion_pad_chase_min_base_rel_pct <= s.chase_fresh_base_min_lift_pct
@@ -144,8 +144,8 @@ def test_other_checks_still_decide(side, reason):
     "kw, why",
     [
         ({"premium": 104.0}, "lift_too_small"),          # 4 % off the base: too early
-        ({"premium": 130.0}, "pad_above_max"),           # 30 % off the base: too far
-        ({"ictBaseArmedAt": (T0 - timedelta(minutes=45)).isoformat()}, "base_stale"),
+        ({"premium": 145.0}, "pad_above_max"),           # 45 % off the base: too far
+        ({"ictBaseArmedAt": (T0 - timedelta(minutes=75)).isoformat()}, "base_stale"),
         ({"velocity3s": -0.5}, "lift_not_live"),
         ({"dailyMovePct": 15.0}, "not_fresher_than_session_base"),
     ],
@@ -225,7 +225,7 @@ def test_summary_shape():
     _owns(Side.CALL, "local_base_pullback_wait")
     out = F.fresh_base_summary(Settings())
     assert out["enabled"] is True and out["sides"] == ["CALL"]
-    assert out["liftPct"] == [8.0, 25.0] and out["maxAgeMinutes"] == 30.0
+    assert out["liftPct"] == [8.0, 40.0] and out["maxAgeMinutes"] == 60.0
     assert out["ownsRise"]["liveNotes"] == 1 and out["ownsRise"]["ownedSinceStart"] == 1
 
 
@@ -344,8 +344,8 @@ def test_elite_perfect_score_cap_steps_aside_only_for_a_fresh_base_pass(monkeypa
 
 
 def test_elite_window_cap_does_not_veto_inside_the_fresh_band(monkeypatch):
-    # Fresh pad 22 %: inside the rule's 8–25 % band but above the 20 % window cap.
-    ok, reason, ass = _elite_gate(monkeypatch, fresh_pad=22.0, perfect=False, local=60.0)
+    # Fresh pad 35 %: inside the rule's 8–40 % band but above the 20 % window cap.
+    ok, reason, ass = _elite_gate(monkeypatch, fresh_pad=35.0, perfect=False, local=60.0)
     assert ok is True and ass["freshBaseOwnsRise"] == "elite_chase_past_local_base_window"
     ok, reason, _ = _elite_gate(monkeypatch, fresh_pad=None, perfect=False, local=60.0)
     assert ok is False and "chase_past_local_base_window" in reason

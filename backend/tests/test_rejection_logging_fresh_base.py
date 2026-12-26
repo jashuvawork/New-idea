@@ -72,7 +72,7 @@ def test_fresh_base_waives_strong_rally_from_fresh_low():
 
 
 def test_fresh_base_rejects_stale_base():
-    ev = _evidence(ictBaseArmedAt=(T0 - timedelta(minutes=45)).isoformat())
+    ev = _evidence(ictBaseArmedAt=(T0 - timedelta(minutes=75)).isoformat())
     ok, meta = fresh_base_chase_waiver(ev, side="CALL", snap=_snap(), now=T0, settings=_on())
     assert ok is False and meta["freshBaseReason"] == "base_stale"
 

@@ -413,18 +413,22 @@ class Settings(BaseSettings):
     # Dec 26 (owner: "it says chased, chased, but it is still on the base"): ON for CALL.
     # Dec 2–24 elite chase blocks: 387 of 414 CALL blocks counted the pad from the morning
     # base (70 %+ "chased"); the ones still 0–15 % off a fresh 30-min low won (PF 1.77, n 56).
-    # Replaying this rule's own fields with the index check: CALL 35 trades PF 1.40, PUT 51
-    # trades PF 0.99. Tape-only rebuild over all 37 days: CALL Nov PF 1.82 / Dec PF 1.35,
-    # PUT Nov 1.12 / Dec 0.68 — so PUT stays off (sides CSV), same limits for both.
+    # Limits measured, not guessed (standard exit, one position at a time, 25 % day stop):
+    #   too early  < 8 % lift: CALL blocks the rule rejects for this won PF 0.93 → keep 8 %.
+    #   too far    > 40 %: cap 25 → 40 lifts the tape PF (Dec 1.35 → 1.81); 55/70 add nothing.
+    #   base age   ≤ 60 min: the rule's own logged fields PF 1.40 (30 min) → 1.62 (60 min).
+    # At 60 min / 8–40 %: CALL tape Nov PF 2.54 (1.77 w/o 2 best days), Dec PF 2.25 (1.53);
+    # logged-field replay Dec 44 trades PF 1.62 (1.25). PUT at the same limits: tape Nov 0.95,
+    # Dec 0.87 — so PUT stays off (sides CSV); both sides share these limits.
     chase_fresh_base_enabled: bool = True
     chase_fresh_base_sides_csv: str = "CALL"
-    chase_fresh_base_max_age_minutes: float = 30.0
+    chase_fresh_base_max_age_minutes: float = 60.0
     chase_fresh_base_min_lift_pct: float = 8.0
-    chase_fresh_base_max_pad_pct: float = 25.0
+    chase_fresh_base_max_pad_pct: float = 40.0
     chase_fresh_base_min_session_excess_pct: float = 10.0
     chase_fresh_base_require_index_agree: bool = True
     # One rule decides the distance (owner, Dec 26): when the fresh-base rule accepts a rise
-    # (8–25 % off a fresh base), the later distance checks whose caps sit below its 8 % floor
+    # (8–40 % off a fresh base), the later distance checks whose caps sit below its 8 % floor
     # — the 7 %/₹20 near-base wait and the 8 % promoted-pad cap — step aside for that contract
     # for this many seconds. The 13 of 42 replayed CALL picks the near-base wait would still
     # have stopped were the best of them (PF 2.62).

@@ -458,8 +458,8 @@ def tier_promotion_pad_chase_blocked(
 def _dip_recovery_owns(explosion_event: Any, reason: str) -> bool:
     """Another rule already decided this rise, so this distance check steps aside.
 
-    The dip-recovery rule (rising off a dip-stop) or the fresh-base rule (8–25 % off a base
-    set in the last 30 min) — each only for the reasons in its own owns-rise list.
+    The dip-recovery rule (rising off a dip-stop) or the fresh-base rule (8–40 % off a base
+    set in the last 60 min) — each only for the reasons in its own owns-rise list.
     """
     from app.engines.chase_fresh_base import fresh_base_owns_rise_for
     from app.engines.dip_recovery_waiver import dip_recovery_owns_rise_for
