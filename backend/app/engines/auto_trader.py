@@ -3498,6 +3498,19 @@ async def _open_from_candidate(
         lc_blocked, lc_reason, lc_meta = False, "put_higher_low_rearm", {}
     else:
         lc_blocked, lc_reason, lc_meta = lift_confirm_blocked(candidate, settings=settings)
+        if lc_blocked:
+            from app.engines.dip_recovery_waiver import dip_recovery_owns_rise_for
+
+            # Rising 8–25 % off its dip-stop low: lift-confirm reads the pre-dip 5-min high as
+            # "still falling" and would wait for a second 12 % lift — the dip-recovery rule
+            # already waited for the lift, so it decides (Dec 26, same as the re-arm above).
+            _owned, _owned_meta = dip_recovery_owns_rise_for(candidate, "lift_confirm")
+            if _owned:
+                from app.engines.lift_confirm_entry import clear_lift_confirm_key
+
+                clear_lift_confirm_key(candidate)
+                lc_meta = {**(lc_meta or {}), "dipRecoveryOwnsRise": _owned_meta}
+                lc_blocked, lc_reason = False, "dip_recovery_owns_rise"
     if lc_meta:
         ctx_extra["liftConfirm"] = lc_meta
     if lc_blocked:

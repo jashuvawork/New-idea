@@ -32,11 +32,20 @@ such re-pick per day):
   not waived.
 * CALL more than 25 % above the low: PF 0.65 → the upper bound.
 * PUT, same rule: PF 0.70 over 503 cases; first per day 1.08, 0.88 without the two best days →
-  PUT off by default (documented CE/PE asymmetry; puts keep ``put_higher_low_rearm``). The rule
-  is mirrored by construction: adding "PUT" to the sides CSV enables it for puts.
+  PUT off by default (documented CE/PE asymmetry). The rule is mirrored by construction:
+  adding "PUT" to the sides CSV enables it, and the ownership below, for puts.
 
-Best case: later order-step checks may still stop some of these buys, and live prices can sit
-slightly above minute prices.
+One rule decides the rise (Dec 26, owner: "any one thing should run, not both"). The replay
+above bought the re-pick outright, but live, five older checks then stopped the same rise,
+each by its own threshold: the 7 %/₹20 near-base cap (an 8 % lift is above 7 %), the 8 %
+promoted-pad cap, post-peak chase (a rise off the dip low is "near the top of a run"), the
+5-min premium candle still printing the dip, and lift-confirm re-arming on the pre-dip 5-min
+high and waiting for a second 12 % lift. Dec 02–23, 9 of the 12 re-picks with a logged pad sat
+above the 8 % pad cap. While the contract is in the band, :func:`dip_recovery_owns_rise` makes
+those checks (``dip_recovery_owns_rise_reasons_csv``) step aside; the 1-a-day cap counts it.
+
+Best case: index-direction and selection-quality checks still stop some of these buys, and
+live prices can sit slightly above minute prices.
 """
 
 from __future__ import annotations
@@ -52,7 +61,7 @@ META_KEY = "dipRecoveryChaseWaiver"
 _dips: dict[str, dict[str, Any]] = {}
 _grants: dict[str, dict[str, Any]] = {}
 _entries: list[tuple[float, str]] = []
-_counts: dict[str, int] = {"dipsNoted": 0, "waived": 0}
+_counts: dict[str, int] = {"dipsNoted": 0, "waived": 0, "ownedRise": 0}
 _last: dict[str, Any] = {}
 _day: Optional[str] = None
 
@@ -230,27 +239,17 @@ def _entries_today() -> int:
     return len(_entries)
 
 
-def dip_recovery_chase_waiver(
+def _evaluate(
     symbol: Any,
-    side: Any,
+    side_u: str,
     strike: Any,
     *,
     reason: str,
-    premium: Any = None,
-    settings: Any = None,
-    now: Optional[float] = None,
-    record: bool = True,
+    premium: Any,
+    settings: Any,
+    ts: float,
 ) -> tuple[bool, dict[str, Any]]:
-    """True when the elite chase block ``reason`` should step aside for this re-pick."""
-    settings = _settings(settings)
-    if not _enabled(settings):
-        return False, {}
-    if not _prefix_match(reason, getattr(settings, "dip_recovery_waiver_reasons_csv", "")):
-        return False, {}
-    side_u = _side_u(side)
-    if side_u not in _sides(settings):
-        return False, {}
-    ts = _ts(now)
+    """The dip-then-rise band for one contract: noted dip, in hours, under the cap, 8–25 % up."""
     _roll_day(ts)
     _expire(settings, ts)
     k = _key(symbol, strike, side_u)
@@ -294,12 +293,109 @@ def dip_recovery_chase_waiver(
         return False, {**meta, "held": "still_near_low"}
     if lift + 1e-9 >= max_lift:
         return False, {**meta, "held": "ran_too_far"}
-    if record:
-        _grants[k] = {**meta, "grantTs": ts}
-        _counts["waived"] = _counts.get("waived", 0) + 1
-        _last.clear()
-        _last.update({**meta, "at": datetime.fromtimestamp(ts, IST).strftime("%H:%M:%S")})
     return True, meta
+
+
+def _grant(meta: dict[str, Any], ts: float, counter: str) -> None:
+    k = str(meta.get("key") or "")
+    prev = _grants.get(k) or {}
+    waived = list(prev.get("waivedReasons") or [])
+    if prev.get("waivedReason") and prev["waivedReason"] not in waived:
+        waived.append(prev["waivedReason"])
+    if meta.get("waivedReason") and meta["waivedReason"] not in waived:
+        waived.append(meta["waivedReason"])
+    _grants[k] = {**meta, "waivedReasons": waived, "grantTs": ts}
+    _counts[counter] = _counts.get(counter, 0) + 1
+    _last.clear()
+    _last.update({**meta, "at": datetime.fromtimestamp(ts, IST).strftime("%H:%M:%S")})
+
+
+def dip_recovery_chase_waiver(
+    symbol: Any,
+    side: Any,
+    strike: Any,
+    *,
+    reason: str,
+    premium: Any = None,
+    settings: Any = None,
+    now: Optional[float] = None,
+    record: bool = True,
+) -> tuple[bool, dict[str, Any]]:
+    """True when the elite chase block ``reason`` should step aside for this re-pick."""
+    settings = _settings(settings)
+    if not _enabled(settings):
+        return False, {}
+    if not _prefix_match(reason, getattr(settings, "dip_recovery_waiver_reasons_csv", "")):
+        return False, {}
+    side_u = _side_u(side)
+    if side_u not in _sides(settings):
+        return False, {}
+    ts = _ts(now)
+    ok, meta = _evaluate(
+        symbol, side_u, strike, reason=reason, premium=premium, settings=settings, ts=ts,
+    )
+    if ok and record:
+        _grant(meta, ts, "waived")
+    return ok, meta
+
+
+def _owns_enabled(settings: Any) -> bool:
+    return _enabled(settings) and bool(getattr(settings, "dip_recovery_owns_rise_enabled", True))
+
+
+def dip_recovery_owns_rise(
+    symbol: Any,
+    side: Any,
+    strike: Any,
+    *,
+    reason: str,
+    premium: Any = None,
+    settings: Any = None,
+    now: Optional[float] = None,
+    record: bool = True,
+) -> tuple[bool, dict[str, Any]]:
+    """One rule decides the rise after a dip (owner, Dec 26: "any one thing should run").
+
+    While this contract sits in its dip-recovery band (fade-cancelled, now 8–25 % off the
+    post-cancel low), the older checks whose own thresholds read that very rise as a chase
+    or as still fading (``dip_recovery_owns_rise_reasons_csv``) step aside: the 7 %/₹20
+    near-base cap, the 8 % promoted-pad cap, post-peak chase, the 5-min fade still printing
+    the dip, and the second lift-confirm wait. Same band, hours and 1-a-day cap as the elite
+    chase waiver; stops, sizing, index-direction and every other check are unchanged.
+    """
+    settings = _settings(settings)
+    if not _owns_enabled(settings):
+        return False, {}
+    if not _prefix_match(reason, getattr(settings, "dip_recovery_owns_rise_reasons_csv", "")):
+        return False, {}
+    side_u = _side_u(side)
+    if side_u not in _sides(settings):
+        return False, {}
+    ts = _ts(now)
+    ok, meta = _evaluate(
+        symbol, side_u, strike, reason=reason, premium=premium, settings=settings, ts=ts,
+    )
+    if ok:
+        meta = {**meta, "mode": "dip_recovery_owns_rise"}
+        if record:
+            _grant(meta, ts, "ownedRise")
+    return ok, meta
+
+
+def dip_recovery_owns_rise_for(obj: Any, reason: str) -> tuple[bool, dict[str, Any]]:
+    """Same as :func:`dip_recovery_owns_rise` for a candidate or explosion event; never raises."""
+    if obj is None:
+        return False, {}
+    try:
+        return dip_recovery_owns_rise(
+            getattr(obj, "symbol", ""),
+            getattr(obj, "side", None),
+            getattr(obj, "strike", 0),
+            reason=reason,
+            premium=getattr(obj, "premium", None),
+        )
+    except Exception:  # pragma: no cover - a waiver must never break an entry check
+        return False, {}
 
 
 def recent_grant(
@@ -348,6 +444,11 @@ def dip_recovery_waiver_summary(settings: Any = None, now: Optional[float] = Non
         "dipCancelUntil": str(getattr(settings, "dip_recovery_waiver_dip_end_hm", "14:45")),
         "maxEntriesPerDay": int(_f(settings, "dip_recovery_waiver_max_entries_per_day", 1)),
         "reasons": _csv(getattr(settings, "dip_recovery_waiver_reasons_csv", "")),
+        "ownsRise": {
+            "enabled": _owns_enabled(settings),
+            "reasons": _csv(getattr(settings, "dip_recovery_owns_rise_reasons_csv", "")),
+            "ownedToday": _counts.get("ownedRise", 0),
+        },
         "watching": sorted(_dips),
         "entriesToday": _entries_today(),
         "dipsNotedToday": _counts.get("dipsNoted", 0),

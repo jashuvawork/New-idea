@@ -205,4 +205,14 @@ def local_base_pullback_blocks_entry(
         meta["localBasePullbackFill"] = "pullback_from_high"
         return False, "ok", meta
 
+    # Rising off a dip-stop: an 8–25 % lift off the post-cancel low is above this 7 % cap by
+    # construction — the dip-recovery rule decides that rise, not this check (Dec 26).
+    from app.engines.dip_recovery_waiver import dip_recovery_owns_rise_for
+
+    owned, owned_meta = dip_recovery_owns_rise_for(candidate, "local_base_pullback_wait")
+    if owned:
+        meta["localBasePullbackFill"] = "dip_recovery_owns_rise"
+        meta["dipRecoveryOwnsRise"] = owned_meta
+        return False, "ok", meta
+
     return True, "local_base_pullback_wait", meta

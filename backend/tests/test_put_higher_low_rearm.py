@@ -38,7 +38,8 @@ class _Cand:
 
 
 def _s(**kw):
-    return Settings(**kw)
+    # Off by default since Dec 26 (old checks decide puts); these tests cover the rule itself.
+    return Settings(**{"put_higher_low_rearm_enabled": True, **kw})
 
 
 @pytest.fixture(autouse=True)
@@ -58,9 +59,21 @@ def _dec10(s, *, session_low=117.0, window_high=250.55, lifted=190.8):
                                session_low=session_low, window_high=window_high)
 
 
-def test_defaults_put_only_and_enabled():
+def test_defaults_put_only_and_off():
     st = Settings()
-    assert st.put_higher_low_rearm_enabled is True
+    # Dec 26: its ≥10 % lift always sat above the 7 % near-base cap (122 live tries, 0 trades);
+    # letting it decide instead lost 4 of 5 → off, the older checks decide puts.
+    assert st.put_higher_low_rearm_enabled is False
+
+
+def test_off_by_default_arms_nothing():
+    c = _Cand("SENSEX", Side.PUT, 84500.0, 164.05)
+    assert M.arm_on_fade_reject(c, FADE, settings=Settings(), now=_ts("12:16")) is False
+    assert M._pending == {}
+
+
+def test_defaults_put_only_when_enabled():
+    st = _s()
     assert st.put_higher_low_rearm_sides_csv == "PUT"
     assert st.put_higher_low_rearm_max_entries_per_day == 2
     assert st.put_higher_low_rearm_min_lift_pct == 10.0

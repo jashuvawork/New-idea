@@ -4797,7 +4797,14 @@ class Settings(BaseSettings):
     # 27-session replay of the module: PUT 17 trades, 10 wins, PF ≈1.6 with an 18 % stop +
     # trail (both halves > 1; tight 12–15 % stop ≈ breakeven); same code on CALL PF < 0.5 →
     # PUT only (documented CE/PE asymmetry). Max 2/day, 15 min apart, 10:00–14:45.
-    put_higher_low_rearm_enabled: bool = True
+    # OFF since Dec 26 (owner: "any one thing should run, not both"). Its ≥10 % lift always
+    # sits above the 7 %/₹20 near-base cap, so live (Dec 22–24) all 122 re-arm tries were
+    # rejected (near-base cap 53, post-peak 18, shallow-chop 14, 5-min fade 14, MACD 10) and
+    # it never traded. Letting it decide instead: the 5 tries blocked only by those checks
+    # would have made 1 win, 4 stops (PF 0.17) — the older checks were right for puts. Its
+    # failed fade tries also blocked calls on the same index for 3 min each (Dec 23 ≈11:00:
+    # 40 ELITE SENSEX call picks; 82600 CE ₹263 → ₹678 by 14:26). Old checks decide for puts.
+    put_higher_low_rearm_enabled: bool = False
     put_higher_low_rearm_sides_csv: str = "PUT"
     put_higher_low_rearm_reasons_csv: str = (
         "exec_mtf_premium_1m_fading,exec_mtf_premium_5m_fading,exec_premium_fading_at_execution"
@@ -4841,6 +4848,16 @@ class Settings(BaseSettings):
     dip_recovery_waiver_dip_end_hm: str = "14:45"
     dip_recovery_waiver_end_hm: str = "15:05"
     dip_recovery_waiver_max_entries_per_day: int = 1
+    # One rule decides the rise after a dip (dip_recovery_waiver.dip_recovery_owns_rise). While a
+    # contract sits in the band above, these older checks — whose thresholds read that same rise
+    # as a chase or as still fading — step aside for it: 7 %/₹20 near-base cap, 8 % promoted-pad
+    # cap, post-peak chase, the 5-min premium fade still printing the dip, and lift-confirm's
+    # second 12 % lift wait. Same sides, band, hours and 1-a-day cap as the waiver above.
+    dip_recovery_owns_rise_enabled: bool = True
+    dip_recovery_owns_rise_reasons_csv: str = (
+        "local_base_pullback_wait,tier_promotion_pad_chase_blocked,explosion_post_peak_chase,"
+        "exec_mtf_premium_5m_fading,lift_confirm"
+    )
     # Falling premium + weak index → no entry (lift_confirm_entry.falling_weak_index_blocked).
     # When the premium is ≥10 % below its 5-min high AND the index has moved < 0.5 % since the
     # open in the trade's direction, do not arm a lift wait — skip. CE = PE. Nov 25–26 SENSEX
