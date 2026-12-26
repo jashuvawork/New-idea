@@ -456,10 +456,18 @@ def tier_promotion_pad_chase_blocked(
 
 
 def _dip_recovery_owns(explosion_event: Any, reason: str) -> bool:
-    """The contract is rising off a dip-stop: the dip-recovery rule decides, not this check."""
+    """Another rule already decided this rise, so this distance check steps aside.
+
+    The dip-recovery rule (rising off a dip-stop) or the fresh-base rule (8–40 % off a base
+    set in the last 60 min) — each only for the reasons in its own owns-rise list.
+    """
+    from app.engines.chase_fresh_base import fresh_base_owns_rise_for
     from app.engines.dip_recovery_waiver import dip_recovery_owns_rise_for
 
-    return dip_recovery_owns_rise_for(explosion_event, reason)[0]
+    return (
+        dip_recovery_owns_rise_for(explosion_event, reason)[0]
+        or fresh_base_owns_rise_for(explosion_event, reason)[0]
+    )
 
 
 def explosion_entry_window_blocked(

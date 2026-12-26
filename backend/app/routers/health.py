@@ -54,6 +54,15 @@ def _put_higher_low_rearm_status(settings) -> dict:
         return {"error": str(exc)}
 
 
+def _fresh_base_status(settings) -> dict:
+    try:
+        from app.engines.chase_fresh_base import fresh_base_summary
+
+        return fresh_base_summary(settings)
+    except Exception as exc:  # pragma: no cover - status must never 500
+        return {"error": str(exc)[:200]}
+
+
 def _dip_recovery_waiver_status(settings) -> dict:
     try:
         from app.engines.dip_recovery_waiver import dip_recovery_waiver_summary
@@ -316,6 +325,7 @@ async def deployment_status():
             "callSteadyClimbChaseWaiver": _call_steady_climb_status(settings),
             "putHigherLowRearm": _put_higher_low_rearm_status(settings),
             "dipRecoveryChaseWaiver": _dip_recovery_waiver_status(settings),
+            "freshBaseChase": _fresh_base_status(settings),
             "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
             "indexWithDayEntryGate": _index_with_day_entry_gate_status(settings),
             "withDayWaivers": _with_day_waivers_status(settings),

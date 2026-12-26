@@ -182,10 +182,12 @@ def _selector_reject_extra(candidate: EntryCandidate, reason: str) -> dict:
             })
             probe.chase_fresh_base_enabled = True
             probe.chase_fresh_base_require_index_agree = False
+            probe.chase_fresh_base_sides_csv = "CALL,PUT"  # telemetry reads both sides
             _ok, meta = fresh_base_chase_waiver(
                 {**alert, "side": candidate.side.value if hasattr(candidate.side, "value") else candidate.side},
                 side=str(getattr(candidate.side, "value", candidate.side)),
                 settings=probe,
+                record=False,
             )
             meta["freshBaseWouldWaiveIgnoringIndex"] = bool(_ok)
             meta["freshBaseFlagOn"] = bool(getattr(settings, "chase_fresh_base_enabled", False))
@@ -1000,6 +1002,14 @@ def _explosion_candidates(
         blocked = state.calibrationBlocks.get(event.side.value, False)
         moment, _ = index_moment_active(snap)
         moment_surge = moment and side_aligned_with_index_moment(event.side, snap)
+        # One rule decides the distance: note whether the fresh-base rule accepts this rise
+        # now, so the distance checks that run before the elite gate read the same decision.
+        from app.engines.chase_fresh_base import note_fresh_base_rise
+
+        note_fresh_base_rise(
+            alert if isinstance(alert, dict) else {},
+            symbol=symbol, side=event.side, strike=event.strike, snap=snap,
+        )
         passed, entry_reason = check_explosion_entry(
             event, suggestion, snap.breadth, blocked,
             index_moment=moment_surge,
