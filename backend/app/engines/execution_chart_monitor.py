@@ -476,6 +476,44 @@ def _note_chart_live_lift_shadow(
         logger.debug("chart-live lift shadow note skipped: %s", exc)
 
 
+def recheck_without_lagging_5m_fade(
+    symbol: str,
+    side: Side,
+    strike: float,
+    index_chart: SpotChart,
+    vec_kwargs: Mapping[str, Any],
+    *,
+    passed: bool,
+    reason: str,
+    mtf_meta: dict[str, Any],
+    meta: dict[str, Any],
+) -> tuple[bool, str, dict[str, Any]]:
+    """Dip-recovery owns the rise: re-check without the 5-min premium read still printing the dip.
+
+    Only when the sole failure is ``exec_mtf_premium_5m_fading`` and the contract sits in its
+    dip-recovery band (Dec 26). Every gate re-runs — the 1-min fade, index and premium checks
+    all still apply; only the lagging 5-min premium candle is left out.
+    """
+    reads = vec_kwargs.get("premium_mtf_reads")
+    if passed or reason != "exec_mtf_premium_5m_fading" or not reads:
+        return passed, reason, mtf_meta
+    from app.engines.dip_recovery_waiver import dip_recovery_owns_rise
+
+    premium_chart = vec_kwargs.get("premium_chart")
+    owned, owned_meta = dip_recovery_owns_rise(
+        symbol, side, strike, reason=reason,
+        premium=getattr(premium_chart, "lastPremium", None),
+    )
+    if not owned:
+        return passed, reason, mtf_meta
+    no_5m = {k: v for k, v in dict(reads).items() if k != "5m"}
+    passed2, reason2, mtf_meta2 = validate_execution_charts(
+        side, index_chart, **{**vec_kwargs, "premium_mtf_reads": no_5m},
+    )
+    meta["dipRecoveryOwnsRise"] = {**owned_meta, "recheck": "passed" if passed2 else reason2}
+    return passed2, reason2, mtf_meta2
+
+
 async def monitor_trade_chart_before_execution(
     client: UpstoxClient,
     symbol: str,
@@ -903,6 +941,11 @@ async def monitor_trade_chart_before_execution(
         with_day_fade_bypass=with_day_fade_bypass,
     )
     passed, reason, mtf_meta = validate_execution_charts(side, index_chart, **vec_kwargs)
+    if not passed:
+        passed, reason, mtf_meta = recheck_without_lagging_5m_fade(
+            symbol, side, strike, index_chart, vec_kwargs,
+            passed=passed, reason=reason, mtf_meta=mtf_meta, meta=meta,
+        )
     if with_day_fade_bypass:
         meta["withDayFadeWaiver"] = with_day_fade_meta
         if passed and (mtf_meta or {}).get("withDayFadeWaived"):

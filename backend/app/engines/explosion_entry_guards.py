@@ -448,8 +448,18 @@ def tier_promotion_pad_chase_blocked(
     )
     base_rel = effective_local_base_move_pct(explosion_event, ict)
     if base_rel > threshold + 1e-6:
-        return True, f"tier_promotion_pad_chase_blocked_{base_rel:.1f}%"
+        reason = f"tier_promotion_pad_chase_blocked_{base_rel:.1f}%"
+        if _dip_recovery_owns(explosion_event, reason):
+            return False, ""
+        return True, reason
     return False, ""
+
+
+def _dip_recovery_owns(explosion_event: Any, reason: str) -> bool:
+    """The contract is rising off a dip-stop: the dip-recovery rule decides, not this check."""
+    from app.engines.dip_recovery_waiver import dip_recovery_owns_rise_for
+
+    return dip_recovery_owns_rise_for(explosion_event, reason)[0]
 
 
 def explosion_entry_window_blocked(
@@ -1088,6 +1098,8 @@ def post_peak_chase_blocked(
     if high <= 0 or current <= 0:
         return False, ""
     if run >= min_run and current >= high * (1.0 - near_top):
+        if _dip_recovery_owns(explosion_event, "explosion_post_peak_chase"):
+            return False, ""
         return True, "explosion_post_peak_chase"
 
     # Session-level post-peak: a SLOW-GRIND rip (e.g. PE 15->100 over hours) shows only a small
@@ -1105,6 +1117,8 @@ def post_peak_chase_blocked(
         if sp > 0 and sl > 0:
             session_run = (sp - sl) / sl
             if session_run >= min_run and current >= sp * (1.0 - near_top):
+                if _dip_recovery_owns(explosion_event, "explosion_post_peak_chase_session"):
+                    return False, ""
                 return True, "explosion_post_peak_chase_session"
     return False, ""
 

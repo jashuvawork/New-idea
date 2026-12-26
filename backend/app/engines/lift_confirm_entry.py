@@ -64,6 +64,14 @@ def reset_lift_confirm() -> None:
     _hist.clear()
 
 
+def clear_lift_confirm_key(candidate: Any) -> None:
+    """Drop this contract's armed wait (another rule already confirmed the lift)."""
+    try:
+        _pending.pop(_key(candidate), None)
+    except Exception:
+        pass
+
+
 def _falling_params(settings: Any) -> tuple[float, float, float]:
     return (
         float(getattr(settings, "lift_confirm_entry_falling_off_high_pct", 10.0) or 0.0),
