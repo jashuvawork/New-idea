@@ -126,6 +126,7 @@ def _reset_all_engine_globals() -> None:
     expiry_day_guards._expiry_session_active = False
 
     _safe(lambda: __import__("app.services.cvd_store", fromlist=["clear"]).clear())
+    _safe(lambda: __import__("app.engines.chase_fresh_base", fromlist=["_reset_for_tests"])._reset_for_tests())
 
 
 @pytest.fixture(autouse=True)

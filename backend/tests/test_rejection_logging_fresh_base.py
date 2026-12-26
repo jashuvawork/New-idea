@@ -41,15 +41,26 @@ def _evidence(**kw):
 
 
 def _on(**kw):
+    kw.setdefault("chase_fresh_base_sides_csv", "CALL,PUT")
     return Settings(chase_fresh_base_enabled=True, **kw)
 
 
 # --- fresh-base definition ----------------------------------------------------------
 
-def test_fresh_base_default_off():
+def test_fresh_base_off_switch():
     ok, meta = fresh_base_chase_waiver(_evidence(), side="CALL", snap=_snap(), now=T0,
-                                       settings=Settings())
+                                       settings=Settings(chase_fresh_base_enabled=False))
     assert ok is False and meta["freshBaseReason"] == "disabled"
+
+
+def test_fresh_base_default_on_for_call_off_for_put():
+    s = Settings()
+    assert s.chase_fresh_base_enabled is True and s.chase_fresh_base_sides_csv == "CALL"
+    ok, _ = fresh_base_chase_waiver(_evidence(), side="CALL", snap=_snap(), now=T0, settings=s)
+    assert ok is True
+    ok, meta = fresh_base_chase_waiver(_evidence(side="PUT"), side="PUT",
+                                       snap=_snap("BEARISH", -0.3), now=T0, settings=s)
+    assert (ok, meta["freshBaseReason"]) == (False, "side_off")
 
 
 def test_fresh_base_waives_strong_rally_from_fresh_low():
@@ -163,7 +174,9 @@ def test_selector_reject_extra_has_fresh_base_probe_for_chase_reasons():
     extra = _selector_reject_extra(cand, "elite_explosive_chase_local_20pct")
     assert extra["rejectContext"]["premium"] == 30.0
     probe = extra["freshBaseProbe"]
-    assert probe["freshBaseFlagOn"] is False
+    from app.config import get_settings
+
+    assert probe["freshBaseFlagOn"] is bool(get_settings().chase_fresh_base_enabled)
     assert "freshBasePadPct" in probe
     assert "freshBaseProbe" not in _selector_reject_extra(cand, "elite_score_below_84")
 

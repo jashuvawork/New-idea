@@ -409,13 +409,30 @@ class Settings(BaseSettings):
     # EOD (12d): 20% cap beats 25% on win rate (+54% vs 47%) and total P&L (+₹410k vs +₹375k).
     elite_trade_max_local_base_pct: float = 20.0
     # Dec 1: measure the elite chase gates' pad from a fresh ICT base during a strong
-    # rally (see app/engines/chase_fresh_base.py). DEFAULT OFF.
-    chase_fresh_base_enabled: bool = False
+    # rally (see app/engines/chase_fresh_base.py).
+    # Dec 26 (owner: "it says chased, chased, but it is still on the base"): ON for CALL.
+    # Dec 2–24 elite chase blocks: 387 of 414 CALL blocks counted the pad from the morning
+    # base (70 %+ "chased"); the ones still 0–15 % off a fresh 30-min low won (PF 1.77, n 56).
+    # Replaying this rule's own fields with the index check: CALL 35 trades PF 1.40, PUT 51
+    # trades PF 0.99. Tape-only rebuild over all 37 days: CALL Nov PF 1.82 / Dec PF 1.35,
+    # PUT Nov 1.12 / Dec 0.68 — so PUT stays off (sides CSV), same limits for both.
+    chase_fresh_base_enabled: bool = True
+    chase_fresh_base_sides_csv: str = "CALL"
     chase_fresh_base_max_age_minutes: float = 30.0
     chase_fresh_base_min_lift_pct: float = 8.0
     chase_fresh_base_max_pad_pct: float = 25.0
     chase_fresh_base_min_session_excess_pct: float = 10.0
     chase_fresh_base_require_index_agree: bool = True
+    # One rule decides the distance (owner, Dec 26): when the fresh-base rule accepts a rise
+    # (8–25 % off a fresh base), the later distance checks whose caps sit below its 8 % floor
+    # — the 7 %/₹20 near-base wait and the 8 % promoted-pad cap — step aside for that contract
+    # for this many seconds. The 13 of 42 replayed CALL picks the near-base wait would still
+    # have stopped were the best of them (PF 2.62).
+    chase_fresh_base_owns_rise_enabled: bool = True
+    chase_fresh_base_owns_rise_reasons_csv: str = (
+        "local_base_pullback_wait,tier_promotion_pad_chase_blocked"
+    )
+    chase_fresh_base_owner_ttl_seconds: float = 90.0
     # Rejection logging: attach exemption flags / pad context to ORDER_REJECTED and
     # selector chase GATED rows; +15/+30 min follow-ups built post-hoc from the
     # premium tape at finalize (no broker calls).
