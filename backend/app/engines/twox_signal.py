@@ -52,6 +52,21 @@ so the rules can be judged forward (``summary.skippedByRules``). Size: like the 
 many lots as the per-trade capital (85 % of the day's capital book) buys, so it grows with the
 capital set each morning; ``risk_per_trade_inr`` > 0 adds a risk cap (0 = none).
 
+Open-window paper setups (``open_setups``, CALL / PUT mirrored), each with its own books:
+
+* ``gap_fade``    — at 09:15:30, if the index opened >= ``open_gap_min_pct`` % away from the
+                    previous close, buy the ATM option against the gap (gap up: PUT; gap down: CALL);
+* ``range_break`` — 09:20-10:00, the first live index price above the 09:15-09:20 high (CALL) or
+                    below its low (PUT) buys the option ``open_break_otm_steps`` strike out of the money.
+
+Buy = first tape price of that strike at/after the decision (+0.5 %, within ``open_fill_wait_s``),
+same 25 % stop, exits and 85 % sizing as the 2X books. One of each per index per day. If the
+tracker first sees an index after 09:16 (restart) that index gets no open setups that day; an
+unknown or implausible previous close (gap over 5 %) means no gap fade. Tape replay of
+Nov 2 - Dec 24, one trade at a time, sell at 2x, after charges: gap fade +Rs 48.3k (25 trades),
+range break +Rs 73.2k (36 trades), both positive in all three periods; most days a small loss,
+the 2x hits carry it. Found among ~30 tested variants on the same days: in-sample, paper only.
+
 The tracker also records how far the index must move for the premium to double, using
 the system's own per-strike delta/gamma (``peak_prediction.resolve_strike_greeks``), and
 how late the observed price was versus the trigger level (``fillGapPct``): fills more
@@ -78,7 +93,10 @@ logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 EVENT = "TWOX_SIGNAL"
 SHAPES = ("breakout", "dip", "v", "flat_vertical", "fast", "day_low", "other")
-ENTRY_TYPES = ("breakout", "with_day")
+ENTRY_TYPES = ("breakout", "with_day", "gap_fade", "range_break")
+OPEN_TYPES = ("gap_fade", "range_break")
+STRIKE_STEP = {"NIFTY": 50.0, "SENSEX": 100.0}
+OPEN_SOD = 9 * 3600 + 15 * 60                     # 09:15:00 IST, seconds of the day
 
 
 @dataclass(frozen=True)
@@ -104,6 +122,13 @@ class TwoXParams:
     skip_rules: bool = True                 # books skip index-against-5m and far-OTM signals
     max_otm_pct: float = 2.0
     index_move_window_s: float = 300.0
+    open_setups: bool = True                # paper: gap fade at 09:15:30 + 09:15-09:20 range break
+    open_gap_min_pct: float = 0.2
+    open_fade_after_s: float = 30.0         # gap fade decided at 09:15:30
+    open_range_end_hm: str = "09:20"
+    open_break_end_hm: str = "10:00"
+    open_break_otm_steps: int = 1
+    open_fill_wait_s: float = 30.0
 
     @property
     def exit_plans(self) -> tuple[str, ...]:
@@ -124,6 +149,17 @@ def _ist(now: datetime) -> datetime:
 
 def _hm(now: datetime) -> str:
     return _ist(now).strftime("%H:%M")
+
+
+def _sod(now: datetime) -> float:
+    """IST seconds of the day."""
+    t = _ist(now)
+    return t.hour * 3600 + t.minute * 60 + t.second + t.microsecond / 1e6
+
+
+def _hm_sod(hm: str) -> float:
+    h, m = hm.split(":")[:2]
+    return int(h) * 3600 + int(m) * 60
 
 
 def _settings() -> Any:
@@ -150,6 +186,8 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         daily_stop_inr=_daily_stop_from_settings(s, d.daily_stop_inr),
         skip_rules=bool(getattr(s, "twox_signal_skip_rules", d.skip_rules)),
         max_otm_pct=float(getattr(s, "twox_signal_max_otm_pct", d.max_otm_pct)),
+        open_setups=bool(getattr(s, "twox_signal_open_setups", d.open_setups)),
+        open_gap_min_pct=float(getattr(s, "twox_signal_open_gap_min_pct", d.open_gap_min_pct)),
     )
 
 
@@ -297,6 +335,8 @@ class TwoXTracker:
         self.followups: list[dict[str, Any]] = []
         self._live_spot: dict[str, tuple[float, float]] = {}    # symbol -> (epoch s, index price)
         self._spot_hist: dict[str, deque] = {}                  # symbol -> live (epoch s, price), ~10 min
+        self._sess: dict[str, dict[str, Any]] = {}              # open setups: per-index 09:15 state
+        self._pending: list[dict[str, Any]] = []                # open-setup buys waiting for a price
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -311,6 +351,7 @@ class TwoXTracker:
         contracts: Iterable[Mapping[str, Any]],
         greeks_for: Any = None,
         index_open_for: Any = None,
+        prev_close_for: Any = None,
     ) -> list[dict[str, Any]]:
         now = _ist(now)
         self._roll(now)
@@ -345,7 +386,7 @@ class TwoXTracker:
         # 1) follow open signals first (a strike can re-signal only after its last one closes)
         for key in list(self._open):
             row = self._open[key]
-            px = prices.get(key)
+            px = prices.get(row["key"])
             closed = self._follow(row, px, now, hm)
             if closed is not None:
                 out.append(closed)
@@ -356,6 +397,9 @@ class TwoXTracker:
             if done is not None:
                 out.append(done)
                 del self._follow_rows[rid]
+        # 1c) open-window paper setups (gap fade at 09:15:30, 09:15-09:20 range break to 10:00)
+        if self.p.open_setups:
+            out += self._open_setups(now, ts, prices, prev_close_for)
         # 2) update every strike and look for fresh launches. Contracts the budget cannot buy
         #    even one lot of (deep ITM, often stale prices) are tracked but never signal.
         sizing: dict[str, tuple[float, float]] = {}
@@ -547,6 +591,137 @@ class TwoXTracker:
             "_lastAll": px,
         }
 
+    # ------------------------------------------------------- open setups
+    def _open_setups(
+        self, now: datetime, ts: float, prices: Mapping[str, float], prev_close_for: Any
+    ) -> list[dict[str, Any]]:
+        p = self.p
+        sod = _sod(now)
+        range_end = _hm_sod(p.open_range_end_hm)
+        break_end = _hm_sod(p.open_break_end_hm)
+        out: list[dict[str, Any]] = []
+        if sod < OPEN_SOD:
+            return out
+        if sod <= break_end:
+            for sym, (seen_ts, spot) in self._live_spot.items():
+                if seen_ts != ts or sym not in STRIKE_STEP:
+                    continue                                   # only a fresh live index price
+                s = self._sess.get(sym)
+                if s is None:
+                    # first live price of the day; after a restart past 09:16 the open is unknown
+                    s = self._sess[sym] = {
+                        "open": spot, "hi": spot, "lo": spot, "fade": False, "brk": False,
+                        "ok": sod <= OPEN_SOD + 60.0, "gapPct": None, "prevClose": None,
+                    }
+                if not s["ok"]:
+                    continue
+                if sod <= range_end:
+                    s["hi"] = max(s["hi"], spot)
+                    s["lo"] = min(s["lo"], spot)
+                if not s["fade"] and sod >= OPEN_SOD + p.open_fade_after_s:
+                    s["fade"] = True
+                    pc = self._prev_close(sym, prev_close_for)
+                    gap = (s["open"] / pc - 1.0) * 100.0 if pc > 0 else None
+                    if gap is not None and abs(gap) > 5.0:
+                        gap = None                             # implausible previous close
+                    s["prevClose"], s["gapPct"] = (pc or None), (round(gap, 3) if gap is not None else None)
+                    if gap is not None and abs(gap) >= p.open_gap_min_pct:
+                        self._queue_open("gap_fade", sym, "PUT" if gap > 0 else "CALL", spot, 0, ts, now, {
+                            "gapPct": round(gap, 3), "prevClose": round(pc, 2), "indexOpen": round(s["open"], 2),
+                        })
+                if not s["brk"] and range_end < sod:
+                    side = "CALL" if spot > s["hi"] else ("PUT" if spot < s["lo"] else None)
+                    if side is not None:
+                        s["brk"] = True
+                        self._queue_open("range_break", sym, side, spot, p.open_break_otm_steps, ts, now, {
+                            "rangeHigh": round(s["hi"], 2), "rangeLow": round(s["lo"], 2),
+                            "indexOpen": round(s["open"], 2),
+                        })
+        # buys: first tape price of the strike at/after the decision, else dropped after the wait
+        for o in list(self._pending):
+            if ts - o["ts"] > p.open_fill_wait_s:
+                self._pending.remove(o)                        # no price in time: no trade
+                continue
+            px = prices.get(o["key"])
+            if px is None or px <= 0:
+                continue
+            self._pending.remove(o)
+            row = self._open_entry(o, px, now, ts)
+            out.append(self._public(row, "signal"))
+        return out
+
+    def _prev_close(self, sym: str, prev_close_for: Any) -> float:
+        if not callable(prev_close_for):
+            return 0.0
+        try:
+            return _num(prev_close_for(sym))
+        except Exception:
+            return 0.0
+
+    def _queue_open(
+        self, et: str, sym: str, side: str, spot: float, otm_steps: int, ts: float, now: datetime,
+        extra: dict[str, Any],
+    ) -> None:
+        step = STRIKE_STEP[sym]
+        strike = round(spot / step) * step + (1 if side == "CALL" else -1) * otm_steps * step
+        self._pending.append({
+            "et": et, "sym": sym, "side": side, "strike": strike, "spot": spot, "ts": ts,
+            "decidedAt": now.isoformat(), "key": f"{sym}:{side}:{int(strike)}", "extra": extra,
+        })
+
+    def _open_entry(self, o: Mapping[str, Any], px: float, now: datetime, ts: float) -> dict[str, Any]:
+        p = self.p
+        sym, side, et = o["sym"], o["side"], o["et"]
+        lot, budget = _lot_and_budget(sym, p)
+        fill = px * (1.0 + p.entry_slip_pct / 100.0)
+        stop = stop_premium(p, sym, fill)
+        lots = lots_for(p, fill, stop, lot, budget)
+        grade = "2X" if lots >= 1 else "WATCH"
+        books: dict[str, list[str]] = {}
+        if grade == "2X":
+            for plan in p.exit_plans:
+                b = self._books[(et, plan)]
+                under_stop = p.daily_stop_inr <= 0 or b["dayPnl"] > -p.daily_stop_inr
+                if ts >= b["busy"] and under_stop:
+                    b["busy"] = float("inf")
+                    books.setdefault(et, []).append(plan)
+        row: dict[str, Any] = {
+            "event": EVENT,
+            "key": o["key"],
+            "symbol": sym,
+            "side": side,
+            "strike": o["strike"],
+            "shape": "open",
+            "grade": grade,
+            "signalAt": now.isoformat(),
+            "decidedAt": o["decidedAt"],
+            "observedPremium": round(px, 2),
+            "fillPremium": round(fill, 2),
+            "fillGapPct": 0.0,
+            "late": False,
+            "solo": False,
+            "books": books,
+            "skipReasons": [],
+            "stopPremium": round(stop, 2),
+            "entryTypes": [et],
+            "indexSpot": round(o["spot"], 2),
+            "lotUnits": int(lot),
+            "lots": lots,
+            "budgetInr": round(budget, 2),
+            "riskInr": round(max(fill - stop, 0.0) * lot * lots, 2),
+            **o["extra"],
+            "peak": fill,
+            "last": px,
+            "_tgt": {str(t): {"done": False} for t in p.targets_pct} if grade == "2X" else {},
+            "_peakAll": fill,
+            "_lastAll": px,
+        }
+        self.signals.append(row)
+        if grade == "2X":
+            self._open[f"open:{et}:{o['key']}"] = row
+            self._follow_rows[id(row)] = row
+        return row
+
     def _release(self, row: Mapping[str, Any], plan: str, now: datetime, pnl: float) -> None:
         """A paper trade closed under this exit plan: free its books and book the result."""
         for et, plans in (row.get("books") or {}).items():
@@ -699,6 +874,10 @@ class TwoXTracker:
                 for et in ENTRY_TYPES
             },
             "summary": summarize([*self.signals_public(), *self.closed, *self.followups]),
+            "openSetups": {
+                sym: {k: s[k] for k in ("open", "hi", "lo", "gapPct", "prevClose", "fade", "brk", "ok")}
+                for sym, s in self._sess.items()
+            },
         }
 
     def signals_public(self) -> list[dict[str, Any]]:
@@ -851,6 +1030,17 @@ def _index_open_lookup(snapshots: Optional[Mapping[str, Any]]):
     return lookup
 
 
+def _prev_close_lookup(snapshots: Optional[Mapping[str, Any]]):
+    """Previous session close from the snapshot's pre-open gap analysis (0 when unknown)."""
+    def lookup(symbol: str) -> float:
+        snap = snapshots.get(symbol) if snapshots else None
+        pm = snap.get("premarket") if isinstance(snap, Mapping) else getattr(snap, "premarket", None)
+        val = pm.get("prevClose") if isinstance(pm, Mapping) else getattr(pm, "prevClose", 0)
+        return _num(val)
+
+    return lookup
+
+
 def observe_tape_batch(
     now: datetime,
     contracts: Iterable[Mapping[str, Any]],
@@ -865,7 +1055,10 @@ def observe_tape_batch(
         tr = _instance()
         if tr._day != _ist(now).strftime("%Y-%m-%d"):
             tr.p = params_from_settings()      # new session: today's settings and daily stop
-        return tr.observe(now, contracts, _greeks_lookup(snapshots), _index_open_lookup(snapshots))
+        return tr.observe(
+            now, contracts, _greeks_lookup(snapshots), _index_open_lookup(snapshots),
+            _prev_close_lookup(snapshots),
+        )
     except Exception as exc:  # pragma: no cover - must never disturb the live loop
         logger.debug("2x signal skipped: %s", exc)
         return []
@@ -877,7 +1070,7 @@ def live_view(limit: int = 40) -> dict[str, Any]:
     if t is None:
         return {
             "date": None, "twoXRows": [], "bookRows": [], "breakoutRows": [], "withDayRows": [],
-            "recentRows": [], "status": None,
+            "openRows": [], "recentRows": [], "status": None,
         }
     closed_by_sig = {(r["key"], r["signalAt"]): r for r in t.closed}
 
@@ -909,6 +1102,7 @@ def live_view(limit: int = 40) -> dict[str, Any]:
         "bookRows": latest(lambda r: bool(r.get("books"))),       # what the paper books took
         "breakoutRows": latest(is_type("breakout")),
         "withDayRows": latest(is_type("with_day")),
+        "openRows": latest(lambda r: r.get("shape") == "open"),
         "recentRows": latest(lambda r: True),
         "status": t.status(),
     }
@@ -931,6 +1125,12 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 f"one trade at a time, each stops for the day at -Rs {p.daily_stop_inr:,.0f}"
             ),
             "dailyStopInr": p.daily_stop_inr,
+            "openSetups": (
+                f"gap fade at 09:15:30 (index opened >= {p.open_gap_min_pct:g}% from the previous close: "
+                "buy the ATM option against the gap); range break 09:20-10:00 (first move past the "
+                f"09:15-09:20 high / low: buy {p.open_break_otm_steps} strike OTM that way)"
+                if p.open_setups else "off"
+            ),
             "skipRules": (
                 f"books skip a signal when the index moved against it over the last "
                 f"{p.index_move_window_s / 60:g} min, or the strike is more than {p.max_otm_pct:g}% "

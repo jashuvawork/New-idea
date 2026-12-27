@@ -2582,6 +2582,12 @@ class Settings(BaseSettings):
     # Found on the losing book trades of the same 37 days (in-sample, paper only).
     twox_signal_skip_rules: bool = True
     twox_signal_max_otm_pct: float = 2.0
+    # Open-window paper setups (own books, paper only): gap fade at 09:15:30 when the index opened
+    # >= twox_signal_open_gap_min_pct % from the previous close (ATM option against the gap), and the
+    # 09:15-09:20 range break until 10:00 (1 strike OTM). Tape replay Nov 2-Dec 24, one at a time,
+    # sell at 2x, after charges: +Rs 48.3k and +Rs 73.2k, all three periods positive (in-sample).
+    twox_signal_open_setups: bool = True
+    twox_signal_open_gap_min_pct: float = 0.2
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the
