@@ -454,6 +454,99 @@ def index_extreme_entry_blocked(
     return False, "ok", meta
 
 
+def index_flat_day_entry_blocked(
+    symbol: str,
+    side: Side | str,
+    snap: SymbolSnapshot,
+    *,
+    settings: Any = None,
+    now: Optional[datetime] = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Stand aside on a going-nowhere day — CE and PE alike.
+
+    Blocks a new entry while the index is still within ±``index_flat_day_band_pct`` % of
+    today's open AND its 1-minute closes have crossed that open at least
+    ``index_flat_day_min_open_crosses`` times. Once the index breaks out of the band (either
+    way) the day is no longer flat and both sides are free again; the other gates decide.
+    Fails open (no block) when today's open, spot or the cross count is unknown.
+    """
+    settings = settings or get_settings()
+    if not bool(getattr(settings, "index_flat_day_entry_block_enabled", True)):
+        return False, "ok", {}
+    side_v = _side_val(side)
+    if side_v not in ("CALL", "PUT"):
+        return False, "ok", {}
+    sym = str(symbol or getattr(snap, "symbol", "") or "").upper()
+    allowed = {
+        s.strip().upper()
+        for s in str(
+            getattr(settings, "index_lift_turn_symbols_csv", "SENSEX,NIFTY,BANKNIFTY") or ""
+        ).split(",")
+        if s.strip()
+    }
+    if allowed and sym not in allowed:
+        return False, "ok", {}
+    local = (now or _with_day_now()).astimezone(IST)
+    minute = local.hour * 60 + local.minute
+    start = _extreme_hm(getattr(settings, "index_flat_day_start_hm", "09:45"), 585)
+    end = _extreme_hm(getattr(settings, "index_flat_day_end_hm", "15:30"), 930)
+    if not (start <= minute < end):
+        return False, "ok", {}
+
+    from app.engines.index_tick_helpers import index_session_extremes, resolve_index_session
+
+    sess = resolve_index_session(sym, snap)
+    day_open = float(sess.get("open") or 0)
+    spot = float(sess.get("last") or 0)
+    crosses_raw = index_session_extremes(sym).get("openCrosses")
+    if day_open <= 0 or spot <= 0 or crosses_raw is None:
+        return False, "ok", {}
+    crosses = int(crosses_raw)
+    move_pct = (spot - day_open) / day_open * 100.0
+    band = float(getattr(settings, "index_flat_day_band_pct", 0.15) or 0.0)
+    min_crosses = int(getattr(settings, "index_flat_day_min_open_crosses", 3) or 0)
+    reason = "index_flat_day_blocks_call" if side_v == "CALL" else "index_flat_day_blocks_put"
+    meta = {
+        "mode": "index_flat_day_entry_block",
+        "symbol": sym,
+        "side": side_v,
+        "spot": round(spot, 2),
+        "dayOpen": round(day_open, 2),
+        "moveFromOpenPct": round(move_pct, 3),
+        "openCrosses": crosses,
+        "bandPct": band,
+        "minOpenCrosses": min_crosses,
+    }
+    if abs(move_pct) < band and crosses >= min_crosses:
+        return True, reason, meta
+    return False, "ok", meta
+
+
+def index_flat_day_entry_block_summary(settings: Any = None) -> dict[str, Any]:
+    settings = settings or get_settings()
+    out: dict[str, Any] = {
+        "enabled": bool(getattr(settings, "index_flat_day_entry_block_enabled", True)),
+        "bandPct": float(getattr(settings, "index_flat_day_band_pct", 0.15) or 0.0),
+        "minOpenCrosses": int(getattr(settings, "index_flat_day_min_open_crosses", 3) or 0),
+        "window": (
+            f"{getattr(settings, 'index_flat_day_start_hm', '09:45')}–"
+            f"{getattr(settings, 'index_flat_day_end_hm', '15:30')} IST"
+        ),
+        "reasons": ["index_flat_day_blocks_call", "index_flat_day_blocks_put"],
+        "openCrosses": {},
+    }
+    try:
+        from app.engines.index_tick_helpers import index_session_extremes
+
+        for sym in ("NIFTY", "SENSEX"):
+            ext = index_session_extremes(sym)
+            if ext:
+                out["openCrosses"][sym] = ext.get("openCrosses")
+    except Exception:  # HUD only
+        pass
+    return out
+
+
 def _with_day_now() -> datetime:
     """Wall clock for the with-the-day gate (the test suite freezes this)."""
     return datetime.now(IST)
@@ -627,6 +720,13 @@ def index_lift_turn_blocks_side(
     """Return (blocked, reason, meta) when side fights an active index V-turn."""
     settings = settings or get_settings()
     side_v = _side_val(side)
+
+    # Going-nowhere day: stand aside on both sides, before every waiver.
+    flat_blocked, flat_reason, flat_meta = index_flat_day_entry_blocked(
+        symbol, side, snap, settings=settings,
+    )
+    if flat_blocked:
+        return True, flat_reason, flat_meta
 
     # Before the option-rip waiver on purpose: the waiver is how flat-at-the-low V-rip CALLs
     # (and the PUT mirror) got through.
