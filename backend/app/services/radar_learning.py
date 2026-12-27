@@ -211,6 +211,12 @@ def shadow_plus50_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_plus50.jsonl"
 
 
+def twox_signal_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.twox_signal.jsonl"
+
+
 def depth_tape_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -254,6 +260,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_base_lifecycle_path(date),
         shadow_vwap_wave_path(date),
         shadow_plus50_path(date),
+        twox_signal_path(date),
         depth_tape_path(date),
         footprint_path(date),
         shadow_absorption_path(date),
@@ -1011,6 +1018,30 @@ def _observe_plus50_shadow(
         logger.debug("plus50 shadow skipped: %s", exc)
 
 
+def record_twox_signal(
+    date: str,
+    events: list[dict[str, Any]],
+    current: datetime | None = None,
+) -> None:
+    """Append TWOX_SIGNAL rows (premium launches, their shape and paper outcome)."""
+    _append_shadow_rows(twox_signal_path(date), events, current)
+
+
+def _observe_twox_signal(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+    snapshots: Mapping[str, Any],
+) -> None:
+    """Detect / follow 2x-signal launches on each tape batch. Never orders."""
+    try:
+        from app.engines.twox_signal import observe_tape_batch
+
+        record_twox_signal(date, observe_tape_batch(current, contracts, snapshots), current)
+    except Exception as exc:  # research must never disturb the live loop
+        logger.debug("2x signal skipped: %s", exc)
+
+
 def _observe_index_turn_lift_and_chase_shadows(
     current: datetime,
     date: str,
@@ -1194,6 +1225,7 @@ def record_market_observations(
     _observe_base_lifecycle_shadow(current, date, contracts, snapshots)
     _observe_vwap_wave_shadow(current, date, contracts)
     _observe_plus50_shadow(current, date, contracts)
+    _observe_twox_signal(current, date, contracts, snapshots)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
             from app.services.depth_recorder import note_contracts
@@ -1359,6 +1391,11 @@ def read_base_lifecycle_shadow(date: str) -> list[dict[str, Any]]:
 def read_plus50_shadow(date: str) -> list[dict[str, Any]]:
     """+50 % pick shadow rows for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(shadow_plus50_path(date), date, "shadow_plus50.jsonl")
+
+
+def read_twox_signal(date: str) -> list[dict[str, Any]]:
+    """2x-signal rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(twox_signal_path(date), date, "twox_signal.jsonl")
 
 
 def read_vwap_wave_shadow(date: str) -> list[dict[str, Any]]:
@@ -2597,6 +2634,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     plus50_file = shadow_plus50_path(date)
     if plus50_file.exists():
         artifacts["shadow_plus50.jsonl"] = _read_bytes_locked(plus50_file)
+    twox_file = twox_signal_path(date)
+    if twox_file.exists():
+        artifacts["twox_signal.jsonl"] = _read_bytes_locked(twox_file)
     depth_file = depth_tape_path(date)
     if depth_file.exists():
         artifacts["depth_tape.jsonl"] = _read_bytes_locked(depth_file)
