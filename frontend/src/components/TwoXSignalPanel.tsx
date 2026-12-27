@@ -29,6 +29,27 @@ interface TwoXRow {
   hit3x?: boolean;
   pnlSizedInr?: number;
   lots?: number;
+  entryTypes?: string[];
+  indexFromOpenPct?: number | null;
+  ranFromLowPct?: number | null;
+  targets?: Record<string, TargetState>;
+  peakAfterSignal?: number | null;
+  books?: Record<string, string[]>;
+}
+
+interface TargetState {
+  done: boolean;
+  reason?: string;
+  resultPct?: number;
+  pnlSizedInr?: number;
+}
+
+interface TargetBook {
+  closed: number;
+  wins: number;
+  hitTarget: number;
+  pnlSizedInr: number;
+  avgResultPct: number;
 }
 
 interface BookStats {
@@ -45,17 +66,29 @@ interface TwoXView {
   date: string | null;
   rule?: Record<string, string | number>;
   twoXRows: TwoXRow[];
+  bookRows?: TwoXRow[];
+  breakoutRows?: TwoXRow[];
+  withDayRows?: TwoXRow[];
   recentRows: TwoXRow[];
   status: {
     strikesWatched: number;
     signals: number;
     byShape: Record<string, number>;
+    byEntryType?: Record<string, number>;
     open: unknown[];
     summary: {
       signals: number;
       twoXSignals: number;
       lateFills: number;
-      twoX: { oneAtATime: BookStats; oneAtATimeCall: BookStats; oneAtATimePut: BookStats; everySignal: BookStats };
+      twoX: {
+        oneAtATime: BookStats;
+        oneAtATimeCall: BookStats;
+        oneAtATimePut: BookStats;
+        everySignal: BookStats;
+        followed?: number;
+        reached2xAfterSignal?: number;
+      };
+      books?: Record<string, Record<string, BookStats | TargetBook>>;
     };
   } | null;
 }
@@ -99,6 +132,62 @@ function outcome(r: TwoXRow): { text: string; cls: string } {
   return { text: `${res > 0 ? '+' : ''}${res.toFixed(0)}% ${why}${tag}`, cls: tone(res) };
 }
 
+const ENTRY_LABEL: Record<string, string> = { breakout: 'Breakout', with_day: 'With day' };
+
+function targetCell(t?: TargetState): { text: string; cls: string } {
+  if (!t) return { text: '—', cls: 'text-nexus-muted' };
+  if (!t.done) return { text: 'open', cls: 'text-nexus-accent' };
+  const res = t.resultPct ?? 0;
+  const why = t.reason === 'target' ? 'hit' : t.reason === 'stop' ? 'stop' : 'flat';
+  return { text: `${res > 0 ? '+' : ''}${res.toFixed(0)}% ${why}`, cls: tone(res) };
+}
+
+const PLANS: [string, string][] = [
+  ['trail', 'Trail exit'],
+  ['50', 'Sell at +50%'],
+  ['100', 'Sell at 2×'],
+];
+
+function BookGrid({ books }: { books?: Record<string, Record<string, BookStats | TargetBook>> }) {
+  if (!books) return null;
+  return (
+    <table className="w-full text-[11px] font-mono">
+      <thead>
+        <tr className="text-left text-[10px] uppercase text-nexus-muted">
+          <th className="pr-2 font-normal">Paper book</th>
+          {PLANS.map(([k, label]) => (
+            <th key={k} className="pr-2 font-normal">
+              {label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {Object.entries(ENTRY_LABEL).map(([et, label]) => (
+          <tr key={et} className="border-t border-nexus-border/60">
+            <td className="py-1 pr-2 text-nexus-muted">{label}</td>
+            {PLANS.map(([k]) => {
+              const b = books[et]?.[k];
+              return (
+                <td key={k} className="py-1 pr-2 text-gray-300">
+                  {b ? (
+                    <>
+                      {b.closed} done · {b.wins} won{' '}
+                      <span className={`font-bold ${tone(b.pnlSizedInr)}`}>{inr(b.pnlSizedInr)}</span>
+                    </>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+              );
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function BookLine({ label, b }: { label: string; b?: BookStats }) {
   if (!b) return null;
   return (
@@ -114,20 +203,44 @@ function BookLine({ label, b }: { label: string; b?: BookStats }) {
 
 function RowLine({ r }: { r: TwoXRow }) {
   const o = outcome(r);
+  const t50 = targetCell(r.targets?.['50']);
+  const t100 = targetCell(r.targets?.['100']);
   return (
     <tr className="border-t border-nexus-border/60">
       <td className="py-1 pr-2 font-mono text-gray-400">{hhmm(r.signalAt)}</td>
       <td className={`py-1 pr-2 font-mono ${r.side === 'CALL' ? 'text-nexus-green' : 'text-nexus-red'}`}>
         {r.symbol} {r.strike} {r.side === 'CALL' ? 'CE' : 'PE'}
       </td>
-      <td className="py-1 pr-2 text-gray-300">{SHAPE_LABEL[r.shape] ?? r.shape}</td>
+      <td className="py-1 pr-2 text-gray-300">
+        {(r.entryTypes ?? []).map((et) => (
+          <span key={et} className="mr-1 rounded border border-nexus-accent/60 px-1 text-[10px] text-nexus-accent">
+            {ENTRY_LABEL[et] ?? et}
+          </span>
+        ))}
+        <span className="text-nexus-muted">{SHAPE_LABEL[r.shape] ?? r.shape}</span>
+        {r.books && Object.keys(r.books).length ? (
+          <span
+            className="ml-1 rounded bg-nexus-yellow/20 px-1 text-[10px] text-nexus-yellow"
+            title={Object.entries(r.books)
+              .map(([et, plans]) => `${ENTRY_LABEL[et] ?? et}: ${plans.join(', ')}`)
+              .join(' · ')}
+          >
+            paper trade
+          </span>
+        ) : null}
+      </td>
       <td className="py-1 pr-2 font-mono text-gray-300">
         {r.fillPremium.toFixed(1)}
         {r.late ? <span className="ml-1 text-nexus-yellow" title="Price was more than 5% past the trigger">late</span> : null}
       </td>
+      <td className="py-1 pr-2 font-mono text-gray-400">
+        {r.ranFromLowPct != null ? `+${Math.round(r.ranFromLowPct)}%` : '—'}
+      </td>
       <td className="py-1 pr-2 font-mono text-gray-400">{r.stopPremium.toFixed(1)}</td>
       <td className="py-1 pr-2 font-mono text-gray-400">{r.indexPtsTo2x != null ? `${Math.round(r.indexPtsTo2x)} pts` : '—'}</td>
-      <td className={`py-1 font-mono ${o.cls}`}>{o.text}</td>
+      <td className={`py-1 pr-2 font-mono ${o.cls}`}>{o.text}</td>
+      <td className={`py-1 pr-2 font-mono ${t50.cls}`}>{t50.text}</td>
+      <td className={`py-1 font-mono ${t100.cls}`}>{t100.text}</td>
     </tr>
   );
 }
@@ -135,7 +248,7 @@ function RowLine({ r }: { r: TwoXRow }) {
 export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
   const [data, setData] = useState<TwoXView | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [showAll, setShowAll] = useState(false);
+  const [view, setView] = useState<'book' | 'breakout' | 'with_day' | 'all'>('book');
 
   const load = useCallback(async () => {
     try {
@@ -156,30 +269,57 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
 
   const st = data?.status;
   const sum = st?.summary;
-  const rows = showAll ? data?.recentRows ?? [] : data?.twoXRows ?? [];
+  const rows =
+    view === 'book'
+      ? data?.bookRows ?? []
+      : view === 'breakout'
+        ? data?.breakoutRows ?? []
+        : view === 'with_day'
+          ? data?.withDayRows ?? []
+          : data?.recentRows ?? [];
+  const VIEWS: [typeof view, string][] = [
+    ['book', 'Paper trades'],
+    ['breakout', 'Breakout'],
+    ['with_day', 'With day'],
+    ['all', 'All launches'],
+  ];
+  const emptyText: Record<typeof view, string> = {
+    book: 'No paper trades yet today.',
+    breakout: 'No breakout 2× signals yet today.',
+    with_day: 'No with-day 2× signals yet today.',
+    all: 'No launches yet today.',
+  };
 
   return (
     <Panel title="2× Signal — premium launch tracker" badge="NO ORDERS" badgeColor="bg-nexus-yellow">
       <div className="space-y-3 text-xs">
         <p className="text-nexus-muted leading-relaxed">
-          Fires when a premium the budget can buy jumps 15% off its 15-min low. Graded{' '}
-          <b className="text-white">2×</b> only when the jump breaks the premium&apos;s own day high — the one shape
-          that made money on 37 past days — and is marked late when the price is over 5% past the trigger (late
-          fills lost). Paper exit: stop 25%, keep 40% of the gain from +15%, your ratchet from +50%.
+          Fires when a premium the budget can buy jumps 15% off its 15-min low (10:00–15:00). A{' '}
+          <b className="text-white">2×</b> entry is either a <b className="text-white">breakout</b> through the
+          premium&apos;s own day high, or a launch <b className="text-white">with the day</b> (index already 0.8%+
+          our way since the open). Joining a move already running is fine; a buy more than 5% past the trigger is
+          marked late (late fills lost). Each entry type has its own paper books — trail exit, sell at +50%, sell at
+          2× — each one trade at a time with the same 25% stop, and each stops for the day at the daily loss stop.
         </p>
         {err ? <div className="text-nexus-red">Could not load: {err}</div> : null}
         {!st ? (
           <div className="text-nexus-muted">Waiting for today&apos;s tape (starts 10:00 IST after 15 min of prices).</div>
         ) : (
           <>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-4 gap-2">
               <div className="rounded-md border border-nexus-border bg-black/20 p-2">
                 <div className="text-[10px] uppercase text-nexus-muted">Launches</div>
                 <div className="text-lg font-mono font-bold text-white">{st.signals}</div>
               </div>
               <div className="rounded-md border border-nexus-border bg-black/20 p-2">
-                <div className="text-[10px] uppercase text-nexus-muted">2× signals</div>
-                <div className="text-lg font-mono font-bold text-nexus-accent">{sum?.twoXSignals ?? 0}</div>
+                <div className="text-[10px] uppercase text-nexus-muted">Breakout 2×</div>
+                <div className="text-lg font-mono font-bold text-nexus-accent">{st.byEntryType?.breakout ?? 0}</div>
+              </div>
+              <div className="rounded-md border border-nexus-border bg-black/20 p-2">
+                <div className="text-[10px] uppercase text-nexus-muted" title="Counted on every strike, so one index move can show many">
+                  With day 2× (all strikes)
+                </div>
+                <div className="text-lg font-mono font-bold text-nexus-accent">{st.byEntryType?.with_day ?? 0}</div>
               </div>
               <div className="rounded-md border border-nexus-border bg-black/20 p-2">
                 <div className="text-[10px] uppercase text-nexus-muted">Late fills</div>
@@ -187,9 +327,14 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
               </div>
             </div>
             <div className="space-y-1">
-              <BookLine label="Paper book (one trade at a time)" b={sum?.twoX.oneAtATime} />
-              <BookLine label="· of which CALL" b={sum?.twoX.oneAtATimeCall} />
-              <BookLine label="· of which PUT" b={sum?.twoX.oneAtATimePut} />
+              <BookGrid books={sum?.books} />
+              <BookLine label="Breakout · trail exit · CALL" b={sum?.twoX.oneAtATimeCall} />
+              <BookLine label="Breakout · trail exit · PUT" b={sum?.twoX.oneAtATimePut} />
+              {sum?.twoX.followed ? (
+                <div className="text-[11px] font-mono text-nexus-muted">
+                  2× entries followed to 15:15: {sum.twoX.followed} · went on to double: {sum.twoX.reached2xAfterSignal ?? 0}
+                </div>
+              ) : null}
             </div>
             <div className="flex flex-wrap gap-1">
               {Object.entries(st.byShape).map(([k, v]) => (
@@ -201,20 +346,16 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
           </>
         )}
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowAll(false)}
-            className={`rounded px-2 py-0.5 text-[10px] border ${!showAll ? 'border-nexus-accent text-nexus-accent' : 'border-nexus-border text-nexus-muted'}`}
-          >
-            2× only
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowAll(true)}
-            className={`rounded px-2 py-0.5 text-[10px] border ${showAll ? 'border-nexus-accent text-nexus-accent' : 'border-nexus-border text-nexus-muted'}`}
-          >
-            All shapes
-          </button>
+          {VIEWS.map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setView(k)}
+              className={`rounded px-2 py-0.5 text-[10px] border ${view === k ? 'border-nexus-accent text-nexus-accent' : 'border-nexus-border text-nexus-muted'}`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {rows.length ? (
           <div className="overflow-x-auto">
@@ -223,11 +364,14 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
                 <tr className="text-left text-[10px] uppercase text-nexus-muted">
                   <th className="pr-2 font-normal">Time</th>
                   <th className="pr-2 font-normal">Contract</th>
-                  <th className="pr-2 font-normal">Shape</th>
+                  <th className="pr-2 font-normal">Type / shape</th>
                   <th className="pr-2 font-normal">Buy</th>
+                  <th className="pr-2 font-normal" title="How far the premium was already up from its day low">Ran</th>
                   <th className="pr-2 font-normal">Stop</th>
                   <th className="pr-2 font-normal">Index to 2×</th>
-                  <th className="font-normal">Outcome</th>
+                  <th className="pr-2 font-normal">Trail exit</th>
+                  <th className="pr-2 font-normal">+50%</th>
+                  <th className="font-normal">2×</th>
                 </tr>
               </thead>
               <tbody>
@@ -238,7 +382,7 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
             </table>
           </div>
         ) : (
-          <div className="text-nexus-muted">No {showAll ? 'launches' : '2× signals'} yet today.</div>
+          <div className="text-nexus-muted">{emptyText[view]}</div>
         )}
       </div>
     </Panel>
