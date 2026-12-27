@@ -75,6 +75,7 @@ def _file_sig(path: Path) -> Optional[tuple[int, int]]:
 def reset_trade_store_cache() -> None:
     _day_cache.clear()
     _session_reset_cache.clear()
+    _reset_scan.clear()
 
 
 def _empty_day(date: str) -> dict[str, Any]:
@@ -860,26 +861,61 @@ def _read_session_reset_at(path: Path) -> Optional[datetime]:
     log_path = get_log_path()
     if not log_path.exists():
         return None
-    today = _today()
-    last_reset: Optional[datetime] = None
     try:
-        for line in reversed(log_path.read_text(encoding="utf-8").splitlines()):
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if row.get("event") != "SESSION_RESET":
-                continue
-            ts_raw = str(row.get("ts", ""))
-            if not ts_raw.startswith(today):
-                continue
-            last_reset = datetime.fromisoformat(ts_raw)
-            break
+        return _scan_log_for_session_reset(log_path, _today())
     except Exception as exc:
         logger.warning("Failed to scan log for SESSION_RESET: %s", exc)
-    return last_reset
+        return None
+
+
+# Incremental SESSION_RESET scan state: {path, day, offset, last}.
+_reset_scan: dict[str, Any] = {}
+
+
+def _scan_log_for_session_reset(log_path: Path, today: str) -> Optional[datetime]:
+    """Most recent SESSION_RESET logged today, reading only what was appended since the
+    last scan. The old scan re-read and JSON-parsed the whole trade log (8+ MB) every time
+    the log changed on a day with no reset — the top event-loop stall in
+    diagnostics/loop-stalls.jsonl (Mumbai diagnostic report, Dec 27)."""
+    size = log_path.stat().st_size
+    st = _reset_scan
+    if (
+        st.get("path") != str(log_path)
+        or st.get("day") != today
+        or size < int(st.get("offset", 0))
+    ):
+        st.clear()
+        st.update(path=str(log_path), day=today, offset=0, last=None)
+    offset = int(st["offset"])
+    if size <= offset:
+        return st["last"]
+    with log_path.open("rb") as fh:
+        fh.seek(offset)
+        chunk = fh.read(size - offset)
+    end = chunk.rfind(b"\n")
+    if end < 0:
+        return st["last"]  # only a partial line so far; read it once it is complete
+    data = chunk[: end + 1]
+    st["offset"] = offset + end + 1
+    if b"SESSION_RESET" not in data:
+        return st["last"]
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        if "SESSION_RESET" not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if row.get("event") != "SESSION_RESET":
+            continue
+        ts_raw = str(row.get("ts", ""))
+        if not ts_raw.startswith(today):
+            continue
+        try:
+            st["last"] = datetime.fromisoformat(ts_raw)
+        except ValueError:
+            continue
+    return st["last"]
 
 
 def _milestone_meta_path() -> Path:

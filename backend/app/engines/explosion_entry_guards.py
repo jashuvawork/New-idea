@@ -5,9 +5,35 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Mapping, Optional
 
+import logging
+import time
+
 from app.config import get_settings
 from app.engines.moneyness import _depth_steps, atm_strike, classify_moneyness
 from app.models.schemas import Side, SymbolSnapshot
+
+logger = logging.getLogger(__name__)
+_guard_error_last: dict[str, float] = {}
+_guard_error_counts: dict[str, int] = {}
+
+
+def _note_guard_error(where: str, exc: BaseException) -> None:
+    """A guard's data read failed. Behaviour is unchanged (the guard fails open as before);
+    this makes the failure visible: counted always, logged at most once a minute per guard
+    (Mumbai diagnostic report, Dec 27: these handlers used to swallow errors silently)."""
+    _guard_error_counts[where] = _guard_error_counts.get(where, 0) + 1
+    now = time.monotonic()
+    if now - _guard_error_last.get(where, -1e9) >= 60.0:
+        _guard_error_last[where] = now
+        logger.warning(
+            "chase guard %s read failed (%d so far): %s: %s",
+            where, _guard_error_counts[where], type(exc).__name__, exc,
+        )
+
+
+def guard_error_counts() -> dict[str, int]:
+    """Failures per guard since start, for the deployment HUD."""
+    return dict(_guard_error_counts)
 
 
 def _side_val(side: Side | str) -> str:
@@ -214,7 +240,8 @@ def _recent_local_base_move(explosion_event: Any) -> float:
         if prem <= base:
             return 0.0
         return (prem - base) / base * 100.0
-    except Exception:
+    except Exception as exc:
+        _note_guard_error("recent_local_base", exc)
         return -1.0
 
 
@@ -313,7 +340,7 @@ def explain_effective_local_base(explosion_event: Any = None, ict: Any = None) -
 
 
 def structured_early_ict_ready(ict: Any) -> bool:
-    """ICT swing/flat→vertical with heat — may use the nearer-base 10–65% band."""
+    """ICT swing/flat→vertical with heat — may use the nearer-base 15–65% band (config default)."""
     settings = get_settings()
     if not bool(getattr(settings, "ict_structured_early_entry_enabled", True)):
         return False
@@ -341,7 +368,7 @@ def entry_window_bounds(
 
     Unstructured spikes stay on the book band 28–65%.
     Structured ICT + heat, or top must-take (already near-base ATM/ITM),
-    uses the nearer-base band (default 10–65%).
+    uses the nearer-base band (default 15–65%, ``ict_structured_early_min_move_pct``).
     """
     settings = get_settings()
     lo = float(getattr(settings, "explosion_early_window_min_move_pct", 28.0) or 28.0)
@@ -481,7 +508,7 @@ def explosion_entry_window_blocked(
     """Hard-block EXPLOSIVE entries outside the active early window.
 
     Unstructured: 28–65% (book). Structured ICT flat→vertical / swing V-base
-    with heat, or top must-take: 10–65% so the first vertical leg stays
+    with heat, or top must-take: 15–65% (config default) so the first vertical leg stays
     tradeable — including Aug4 SENSEX 78700 PE (~54% off local base).
 
     Timing is measured from:
@@ -1041,7 +1068,8 @@ def coil_top_entry_blocked(
         from app.engines.explosion_detector import recent_premium_run
 
         r = recent_premium_run(sym, strike, side, lookback_seconds=lookback)
-    except Exception:
+    except Exception as exc:
+        _note_guard_error("coil_top", exc)
         return False, ""
     low = float(r.get("low") or 0)
     high = float(r.get("high") or 0)
@@ -1098,7 +1126,8 @@ def post_peak_chase_blocked(
         )
 
         r = recent_premium_run(sym, strike, side, lookback_seconds=lookback)
-    except Exception:
+    except Exception as exc:
+        _note_guard_error("post_peak", exc)
         return False, ""
     high = float(r.get("high") or 0)
     current = float(r.get("current") or 0)
@@ -1227,7 +1256,8 @@ def session_trough_late_chase_blocked(
             session_low = float(get_session_low_premium_post_open(sym, strike, side) or 0)
         if session_low <= 0:
             session_low = float(get_session_low_premium(sym, strike, side) or 0)
-    except Exception:
+    except Exception as exc:
+        _note_guard_error("session_trough", exc)
         return False, ""
     if session_low <= 0:
         return False, ""
@@ -1504,10 +1534,10 @@ def cap_extended_chase_lots(lots: int, explosion_event: Any, *, ict: Any = None)
     move = _session_peak_move(explosion_event)
     try:
         base_max = float(
-            getattr(settings, "ict_base_relative_chase_max_move_pct", 55.0) or 55.0
+            getattr(settings, "ict_base_relative_chase_max_move_pct", 65.0) or 65.0
         )
     except (TypeError, ValueError):
-        base_max = 55.0
+        base_max = 65.0  # same as the config default (was 55 here)
     # Prefer trusted local pad / off-low over raw ICT baseRel (day% can lie).
     try:
         pad = float(effective_local_base_move_pct(explosion_event, ict) or 0.0)
