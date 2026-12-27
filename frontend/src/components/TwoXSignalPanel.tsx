@@ -77,6 +77,7 @@ interface TwoXView {
   bookRows?: TwoXRow[];
   breakoutRows?: TwoXRow[];
   withDayRows?: TwoXRow[];
+  openRows?: TwoXRow[];
   recentRows: TwoXRow[];
   status: {
     strikesWatched: number;
@@ -109,6 +110,7 @@ const SHAPE_LABEL: Record<string, string> = {
   fast: 'Fast lift',
   day_low: 'Day-low turn',
   other: 'Other',
+  open: 'Open setup',
 };
 
 function hhmm(iso?: string): string {
@@ -140,7 +142,12 @@ function outcome(r: TwoXRow): { text: string; cls: string } {
   return { text: `${res > 0 ? '+' : ''}${res.toFixed(0)}% ${why}${tag}`, cls: tone(res) };
 }
 
-const ENTRY_LABEL: Record<string, string> = { breakout: 'Breakout', with_day: 'With day' };
+const ENTRY_LABEL: Record<string, string> = {
+  breakout: 'Breakout',
+  with_day: 'With day',
+  gap_fade: 'Gap fade 09:15',
+  range_break: 'Open range break',
+};
 
 function targetCell(t?: TargetState): { text: string; cls: string } {
   if (!t) return { text: '—', cls: 'text-nexus-muted' };
@@ -264,7 +271,7 @@ function RowLine({ r }: { r: TwoXRow }) {
 export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
   const [data, setData] = useState<TwoXView | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [view, setView] = useState<'book' | 'breakout' | 'with_day' | 'all'>('book');
+  const [view, setView] = useState<'book' | 'breakout' | 'with_day' | 'open' | 'all'>('book');
 
   const load = useCallback(async () => {
     try {
@@ -292,17 +299,21 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
         ? data?.breakoutRows ?? []
         : view === 'with_day'
           ? data?.withDayRows ?? []
-          : data?.recentRows ?? [];
+          : view === 'open'
+            ? data?.openRows ?? []
+            : data?.recentRows ?? [];
   const VIEWS: [typeof view, string][] = [
     ['book', 'Paper trades'],
     ['breakout', 'Breakout'],
     ['with_day', 'With day'],
+    ['open', 'Open 09:15–10:00'],
     ['all', 'All launches'],
   ];
   const emptyText: Record<typeof view, string> = {
     book: 'No paper trades yet today.',
     breakout: 'No breakout 2× signals yet today.',
     with_day: 'No with-day 2× signals yet today.',
+    open: 'No open-window setups yet today (gap fade 09:15:30, range break 09:20–10:00).',
     all: 'No launches yet today.',
   };
 
@@ -318,7 +329,10 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
           2× — each one trade at a time with the same 25% stop, and each stops for the day at the daily loss stop.
           Each paper trade is sized like live: as many lots as 85% of the day&apos;s capital buys. The books skip a
           signal when the index moved against it in the last 5 minutes, or the strike is more than 2% out of the
-          money (marked <span className="text-nexus-red">skipped</span>; still followed to 15:15).
+          money (marked <span className="text-nexus-red">skipped</span>; still followed to 15:15). Open window, own
+          books: <b className="text-white">gap fade</b> at 09:15:30 (index opened 0.2%+ away from yesterday&apos;s close:
+          ATM option against the gap) and <b className="text-white">open range break</b> 09:20–10:00 (first move past the
+          09:15–09:20 high/low: 1 strike OTM that way).
         </p>
         {err ? <div className="text-nexus-red">Could not load: {err}</div> : null}
         {!st ? (

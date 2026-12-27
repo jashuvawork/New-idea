@@ -516,7 +516,7 @@ def test_summary_books_per_entry_type_and_exit():
 
 def test_summary_books_exist_before_any_trade():
     out = summarize([])
-    assert set(out["books"]) == {"breakout", "with_day"}
+    assert set(out["books"]) == {"breakout", "with_day", "gap_fade", "range_break"}
     assert set(out["books"]["breakout"]) == {"trail", "50", "100"}
     assert out["books"]["with_day"]["50"]["closed"] == 0
 
@@ -813,3 +813,161 @@ def test_status_summary_describes_skip_rules_and_risk():
     assert rule["sizing"].startswith("live sizing") and "capped" not in rule["sizing"]
     off = tx.status_summary(settings_mock(twox_signal_skip_rules=False))["rule"]
     assert off["skipRules"] == "off"
+
+
+# ------------------------------------------------- open-window setups (paper, own books)
+def _open_day(tr, spots, prem_for, *, prev_close=25000.0, start=None, step_s=10, until=(10, 5)):
+    """Feed batches every step_s seconds from 09:15:02 (or start). spots(when) -> NIFTY index price
+    (None = no live price); prem_for(key, when) -> premium (None = strike not on this batch)."""
+    out = []
+    t = start or _t(9, 15, 2)
+    end = _t(*until)
+    keys = [f"NIFTY:{sd}:{k}" for sd in SIDES for k in range(24800, 25250, 50)]
+    while t <= end:
+        sp = spots(t)
+        cs = []
+        for k in keys:
+            px = prem_for(k, t)
+            if px is not None:
+                c = {"key": k, "premium": px}
+                if sp is not None:
+                    c["spot"] = sp
+                cs.append(c)
+        out += tr.observe(t, cs, None, None, lambda sym: prev_close)
+        t += timedelta(seconds=step_s)
+    return out
+
+
+def _flat_prem(key, when):
+    return 100.0
+
+
+def _open_sigs(out, et):
+    return [r for r in out if r["status"] == "signal" and r.get("entryTypes") == [et]]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_gap_fade_buys_atm_against_the_gap_at_09_15_30(side):
+    """Gap up 0.4 % -> PUT ATM; gap down 0.4 % -> CALL ATM (mirrored)."""
+    gap = 0.004 if side == "PUT" else -0.004
+    tr = TwoXTracker(_quiet_params())
+    out = _open_day(tr, lambda t: 25000.0 * (1 + gap), _flat_prem, until=(9, 17))
+    s = _open_sigs(out, "gap_fade")
+    assert len(s) == 1
+    r = s[0]
+    atm = round(25000.0 * (1 + gap) / 50) * 50
+    assert r["side"] == side and r["strike"] == atm and r["key"] == f"NIFTY:{side}:{atm}"
+    assert r["gapPct"] == pytest.approx(gap * 100, abs=1e-3) and r["prevClose"] == 25000.0
+    assert "09:15:30" <= r["signalAt"][11:19] <= "09:15:45"
+    assert r["fillPremium"] == pytest.approx(100.5) and r["grade"] == "2X" and r["lots"] == 2
+    assert r["books"] == {"gap_fade": ["trail", "50", "100"]} and r["shape"] == "open"
+
+
+@pytest.mark.parametrize("gap", [0.0015, -0.0015])
+def test_small_gap_no_fade(gap):
+    tr = TwoXTracker(_quiet_params())
+    out = _open_day(tr, lambda t: 25000.0 * (1 + gap), _flat_prem, until=(9, 17))
+    assert _open_sigs(out, "gap_fade") == []
+    assert tr.status()["openSetups"]["NIFTY"]["gapPct"] == pytest.approx(gap * 100, abs=1e-3)
+
+
+@pytest.mark.parametrize("prev_close", [0.0, 23000.0])
+def test_unknown_or_implausible_previous_close_no_fade(prev_close):
+    """No previous close, or one that makes the gap over 5 %: no gap fade."""
+    tr = TwoXTracker(_quiet_params())
+    out = _open_day(tr, lambda t: 25100.0, _flat_prem, prev_close=prev_close, until=(9, 17))
+    assert _open_sigs(out, "gap_fade") == []
+    assert tr.status()["openSetups"]["NIFTY"]["gapPct"] is None
+
+
+def _range_then(side):
+    """Index 25000 +-10 in 09:15-09:20, then from 09:25 breaks 0.2 % the side's way."""
+    sgn = _sgn(side)
+
+    def spots(t):
+        if t < _t(9, 20, 1):
+            return 25000.0 + (10.0 if t.second % 20 < 10 else -10.0)
+        return 25000.0 + (sgn * 50.0 if t >= _t(9, 25) else 0.0)
+    return spots
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_range_break_buys_one_strike_otm_on_the_first_break(side):
+    tr = TwoXTracker(_quiet_params())
+    out = _open_day(tr, _range_then(side), _flat_prem, prev_close=25000.0)
+    s = _open_sigs(out, "range_break")
+    assert len(s) == 1                                    # first break only, one per index per day
+    r = s[0]
+    spot = 25000.0 + _sgn(side) * 50.0
+    assert r["side"] == side and r["strike"] == spot + _sgn(side) * 50.0
+    assert r["rangeHigh"] == 25010.0 and r["rangeLow"] == 24990.0
+    assert r["signalAt"][11:16] == "09:25"
+    assert r["books"] == {"range_break": ["trail", "50", "100"]}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_no_range_break_after_10_00(side):
+    sgn = _sgn(side)
+    spots = lambda t: (25000.0 + (10.0 if t.second % 20 < 10 else -10.0)) if t < _t(9, 20, 1) else (
+        25000.0 + sgn * 50.0 if t >= _t(10, 0, 30) else 25000.0)
+    tr = TwoXTracker(_quiet_params())
+    out = _open_day(tr, spots, _flat_prem, until=(10, 10))
+    assert _open_sigs(out, "range_break") == []
+
+
+def test_restart_after_09_16_means_no_open_setups():
+    """Tracker first sees the index at 09:30 (restart): the open and gap are unknown -> nothing."""
+    tr = TwoXTracker(_quiet_params())
+    out = _open_day(tr, lambda t: 25200.0, _flat_prem, start=_t(9, 30), until=(9, 59))
+    assert [r for r in out if r.get("shape") == "open"] == []
+    assert tr.status()["openSetups"]["NIFTY"]["ok"] is False
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_open_buy_waits_for_the_strike_price_then_gives_up(side):
+    """The strike has no price at the decision: it fills at its first price within 30 s; with no
+    price for over 30 s the buy is dropped."""
+    gap = 0.004 if side == "PUT" else -0.004
+    atm_key = f"NIFTY:{side}:{int(round(25000.0 * (1 + gap) / 50) * 50)}"
+    late = lambda k, t: None if (k == atm_key and t < _t(9, 15, 52)) else 100.0
+    tr = TwoXTracker(_quiet_params())
+    s = _open_sigs(_open_day(tr, lambda t: 25000.0 * (1 + gap), late, until=(9, 17)), "gap_fade")
+    assert len(s) == 1 and s[0]["signalAt"][11:19] == "09:15:52" and s[0]["decidedAt"][11:19] == "09:15:32"
+    never = lambda k, t: None if (k == atm_key and t < _t(9, 16, 10)) else 100.0
+    tr2 = TwoXTracker(_quiet_params())
+    assert _open_sigs(_open_day(tr2, lambda t: 25000.0 * (1 + gap), never, until=(9, 17)), "gap_fade") == []
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_open_trade_follows_to_2x_target_and_books_it(side):
+    gap = 0.004 if side == "PUT" else -0.004
+    atm_key = f"NIFTY:{side}:{int(round(25000.0 * (1 + gap) / 50) * 50)}"
+    rise = lambda k, t: (100.0 + max(0.0, (t - _t(9, 16)).total_seconds()) * 0.2) if k == atm_key else 100.0
+    tr = TwoXTracker(_quiet_params())
+    out = _open_day(tr, lambda t: 25000.0 * (1 + gap), rise, until=(9, 40))
+    out += tr.observe(_t(15, 15), [{"key": atm_key, "premium": 150.0, "spot": 25000.0 * (1 + gap)}])
+    books = tr.status()["summary"]["books"]["gap_fade"]
+    assert books["100"]["closed"] == 1 and books["100"]["hitTarget"] == 1
+    assert books["100"]["pnlSizedInr"] == pytest.approx(100.5 * 65 * 2, rel=1e-6)    # +100 % on 2 lots
+    assert books["trail"]["closed"] == 1
+
+
+def test_open_setups_off_and_book_isolation(monkeypatch):
+    tr = TwoXTracker(TwoXParams(open_setups=False))
+    out = _open_day(tr, lambda t: 25100.0, _flat_prem, until=(9, 30))
+    assert [r for r in out if r.get("shape") == "open"] == []
+    # open rows sit under their own key, so a launch on the same strike is still free to signal
+    tr2 = TwoXTracker(_quiet_params())
+    _open_day(tr2, lambda t: 25100.0, _flat_prem, until=(9, 17))
+    assert all(k.startswith("open:gap_fade:NIFTY:PUT:") for k in tr2._open)
+
+
+def test_module_reads_previous_close_from_snapshot_premarket(monkeypatch):
+    from types import SimpleNamespace
+
+    look = tx._prev_close_lookup({"NIFTY": SimpleNamespace(premarket=SimpleNamespace(prevClose=24900.0)),
+                                  "SENSEX": {"premarket": {"prevClose": 81000.0}},
+                                  "BANKNIFTY": SimpleNamespace(premarket=None)})
+    assert look("NIFTY") == 24900.0 and look("SENSEX") == 81000.0
+    assert look("BANKNIFTY") == 0.0 and look("MISSING") == 0.0
+    assert tx._prev_close_lookup(None)("NIFTY") == 0.0
