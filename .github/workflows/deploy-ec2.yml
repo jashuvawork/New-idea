@@ -11,7 +11,7 @@ concurrency:
 
 env:
   AWS_REGION: ap-south-1
-  EC2_INSTANCE_ID: i-0f3f9e5e67815c21b
+  EC2_INSTANCE_ID: i-0a824a3d4777211c6
   # Direct API host — do not verify via www (Vercel proxy breaks when account paused).
   PUBLIC_API_URL: https://api.jashuvatrade.xyz
   # curl -k: api.jashuvatrade.xyz cert may expire before Let's Encrypt renew; verify body only.

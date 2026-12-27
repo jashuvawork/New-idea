@@ -1,14 +1,14 @@
 name: Fix API HTTPS on EC2
 
 # Repairs api.jashuvatrade.xyz nginx + Let's Encrypt on the live EC2 box.
-# Prerequisite: DNS A-record api.jashuvatrade.xyz → current EIP (65.0.136.146).
+# Prerequisite: DNS A-record api.jashuvatrade.xyz → current EIP (13.206.214.135).
 
 on:
   workflow_dispatch:
 
 env:
   AWS_REGION: ap-south-1
-  EC2_INSTANCE_ID: i-0f3f9e5e67815c21b
+  EC2_INSTANCE_ID: i-0a824a3d4777211c6
 
 jobs:
   fix-https:
@@ -81,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "DNS: $(dig +short api.jashuvatrade.xyz @8.8.8.8 | head -1)"
-          curl -sf --max-time 20 http://65.0.136.146:8000/health
+          curl -sf --max-time 20 http://13.206.214.135:8000/health
           echo
           curl -sf --max-time 20 https://www.jashuvatrade.xyz/api/deployment/status | head -c 300
           echo
