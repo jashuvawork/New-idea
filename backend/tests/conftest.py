@@ -127,6 +127,9 @@ def _reset_all_engine_globals() -> None:
 
     _safe(lambda: __import__("app.services.cvd_store", fromlist=["clear"]).clear())
     _safe(lambda: __import__("app.engines.chase_fresh_base", fromlist=["_reset_for_tests"])._reset_for_tests())
+    # VWAP-wave shadow keeps per-index running averages; recorded observations in one test
+    # must not add a "vwap" read to another test's funnel rows (order-dependent CI failure).
+    _safe(lambda: __import__("app.engines.vwap_wave_shadow", fromlist=["reset_state"]).reset_state())
 
 
 @pytest.fixture(autouse=True)
