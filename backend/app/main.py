@@ -362,6 +362,14 @@ async def lifespan(app: FastAPI):
 
         restored = await asyncio.to_thread(restore_local_base_history)
         extremes_restore = await _restore_session_extremes_on_startup(settings)
+        try:
+            # Warm the once-per-process source scan off the loop, so the first status call
+            # after a restart doesn't read ~250 files on the event loop.
+            from app.engines.live_paper_parity import cached_enable_live_scan
+
+            await asyncio.to_thread(cached_enable_live_scan)
+        except Exception as exc:  # never block startup
+            logger.debug("live/paper parity scan warm-up skipped: %s", exc)
         await asyncio.to_thread(
             record_pipeline_event,
             "SERVICE_START",

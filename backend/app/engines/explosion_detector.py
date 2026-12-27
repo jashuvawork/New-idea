@@ -1,6 +1,7 @@
 """Explosion detector — captures premium velocity moments like NIFTY CE +67% runs."""
 
 import logging
+import threading
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -43,6 +44,19 @@ PREMIUM_POLL_WINDOW_SECONDS = 120
 # "local base" for entry/chase timing (Aug5 24500 PE: 72 vs ~66 local base = ~9%, not
 # ~80% off the ~40 session low).
 _local_base_hist: dict[str, deque] = {}
+# Written from the chain scan, which also runs in worker threads (asyncio.to_thread in the
+# market router), and read by the chase guards. Reading a deque in a Python loop while
+# another thread appends raises "deque mutated during iteration"; the guards then fell back
+# silently to the far session low (a false "too far" chase). Every write and every read
+# goes through this lock; readers get a copy (Mumbai diagnostic report, Dec 27).
+_local_base_lock = threading.RLock()
+
+
+def _local_base_rows(full_key: str) -> tuple:
+    """A stable copy of one contract's local-base history (thread-safe)."""
+    with _local_base_lock:
+        dq = _local_base_hist.get(full_key)
+        return tuple(dq) if dq else ()
 _armed_base_anchors: dict[str, "ArmedBaseAnchor"] = {}
 _armed_candidate_evidence: dict[str, dict[str, Any]] = {}
 _armed_base_reset_after: dict[str, datetime] = {}
@@ -182,7 +196,8 @@ def _roll_session(now: Optional[datetime] = None) -> None:
         _tier_sticky.clear()
         _score_sticky.clear()
         _peak_velocity.clear()
-        _local_base_hist.clear()
+        with _local_base_lock:
+            _local_base_hist.clear()
         _armed_base_anchors.clear()
         _armed_candidate_evidence.clear()
         _armed_base_reset_after.clear()
@@ -217,7 +232,8 @@ def reset_detector_state_for_tests() -> None:
     _tier_sticky.clear()
     _score_sticky.clear()
     _peak_velocity.clear()
-    _local_base_hist.clear()
+    with _local_base_lock:
+        _local_base_hist.clear()
     _armed_base_anchors.clear()
     _armed_candidate_evidence.clear()
     _armed_base_reset_after.clear()
@@ -1207,21 +1223,22 @@ def _record_local_base(full_key: str, ts: datetime, premium: float) -> None:
     """Append to the medium-horizon local-base history and evict stale entries."""
     if not premium or premium <= 0:
         return
-    dq = _local_base_hist.get(full_key)
-    if dq is None:
-        dq = deque(maxlen=LOCAL_BASE_HIST_MAXLEN)
-        _local_base_hist[full_key] = dq
-    elapsed = (ts - dq[-1][0]).total_seconds() if dq else LOCAL_BASE_SAMPLE_MIN_SECONDS
-    if dq and 0 <= elapsed < LOCAL_BASE_SAMPLE_MIN_SECONDS:
-        # Keep the bucket's start time. Re-stamping it with ``ts`` meant updates
-        # faster than the bucket (live scans every 0.5–1 s) never closed it, so a
-        # whole move collapsed into one row and coils / hold-time could not form.
-        dq[-1] = (dq[-1][0], min(float(dq[-1][1]), float(premium)))
-    else:
-        dq.append((ts, float(premium)))
-    cutoff = ts - timedelta(seconds=LOCAL_BASE_WINDOW_SECONDS + 300)
-    while dq and dq[0][0] < cutoff:
-        dq.popleft()
+    with _local_base_lock:
+        dq = _local_base_hist.get(full_key)
+        if dq is None:
+            dq = deque(maxlen=LOCAL_BASE_HIST_MAXLEN)
+            _local_base_hist[full_key] = dq
+        elapsed = (ts - dq[-1][0]).total_seconds() if dq else LOCAL_BASE_SAMPLE_MIN_SECONDS
+        if dq and 0 <= elapsed < LOCAL_BASE_SAMPLE_MIN_SECONDS:
+            # Keep the bucket's start time. Re-stamping it with ``ts`` meant updates
+            # faster than the bucket (live scans every 0.5–1 s) never closed it, so a
+            # whole move collapsed into one row and coils / hold-time could not form.
+            dq[-1] = (dq[-1][0], min(float(dq[-1][1]), float(premium)))
+        else:
+            dq.append((ts, float(premium)))
+        cutoff = ts - timedelta(seconds=LOCAL_BASE_WINDOW_SECONDS + 300)
+        while dq and dq[0][0] < cutoff:
+            dq.popleft()
 
 
 def mid_rip_armed_coil(
@@ -1435,7 +1452,7 @@ def armed_base_anchor(
         return {"armed": False}
     side_v = side if isinstance(side, Side) else Side(str(side).upper())
     key = _open_key(symbol, strike, side_v)
-    rows = list(_local_base_hist.get(key) or ())
+    rows = list(_local_base_rows(key))
     sess_low = float(_session_low.get(key) or 0)
     sess_peak = float(_session_peak.get(key) or 0)
     live = float(premium or 0)
@@ -1911,7 +1928,7 @@ def local_base_premium(
         return 0.0
     side_val = side if isinstance(side, Side) else Side(str(side).upper())
     full_key = _open_key(symbol, strike, side_val)
-    dq = _local_base_hist.get(full_key)
+    dq = _local_base_rows(full_key)
     if not dq:
         return 0.0
     if window_seconds is None:
@@ -1957,7 +1974,7 @@ def recent_premium_run(
     if side is None or not symbol:
         return out
     side_val = side if isinstance(side, Side) else Side(str(side).upper())
-    dq = _local_base_hist.get(_open_key(symbol, strike, side_val))
+    dq = _local_base_rows(_open_key(symbol, strike, side_val))
     if not dq:
         return out
     now = dq[-1][0]
@@ -1993,7 +2010,7 @@ def option_premium_series(
     if side is None or not symbol:
         return []
     side_val = side if isinstance(side, Side) else Side(str(side).upper())
-    dq = _local_base_hist.get(_open_key(symbol, strike, side_val))
+    dq = _local_base_rows(_open_key(symbol, strike, side_val))
     if not dq:
         return []
     now = dq[-1][0]
@@ -2021,7 +2038,7 @@ def post_close_base_reacceleration(
 ) -> tuple[bool, dict[str, float | int | bool]]:
     """Prove a fresh post-close base and renewed acceleration from detector history."""
     side_val = side if isinstance(side, Side) else Side(str(side).upper())
-    samples = list(_local_base_hist.get(_open_key(symbol, strike, side_val)) or ())
+    samples = list(_local_base_rows(_open_key(symbol, strike, side_val)))
     if closed_at.tzinfo is None:
         closed_at = closed_at.replace(tzinfo=IST)
     fresh = [
@@ -2082,7 +2099,7 @@ def post_close_local_base_consolidation(
 ) -> tuple[bool, dict[str, float | int | bool]]:
     """Midday post-win base: swing low after close + minimum chop span before the lift tail."""
     side_val = side if isinstance(side, Side) else Side(str(side).upper())
-    samples = list(_local_base_hist.get(_open_key(symbol, strike, side_val)) or ())
+    samples = list(_local_base_rows(_open_key(symbol, strike, side_val)))
     if closed_at.tzinfo is None:
         closed_at = closed_at.replace(tzinfo=IST)
     post: list[tuple[datetime, float]] = []

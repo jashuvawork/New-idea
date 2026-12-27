@@ -54,6 +54,17 @@ def _put_higher_low_rearm_status(settings) -> dict:
         return {"error": str(exc)}
 
 
+def _chase_guard_read_errors() -> dict:
+    """Chase-guard data reads that failed since start (they fail open, so watch this)."""
+    try:
+        from app.engines.explosion_entry_guards import guard_error_counts
+
+        counts = guard_error_counts()
+        return {"total": sum(counts.values()), "byGuard": counts}
+    except Exception as exc:  # pragma: no cover - status must never 500
+        return {"error": str(exc)[:200]}
+
+
 def _fresh_base_status(settings) -> dict:
     try:
         from app.engines.chase_fresh_base import fresh_base_summary
@@ -326,6 +337,7 @@ async def deployment_status():
             "putHigherLowRearm": _put_higher_low_rearm_status(settings),
             "dipRecoveryChaseWaiver": _dip_recovery_waiver_status(settings),
             "freshBaseChase": _fresh_base_status(settings),
+            "chaseGuardReadErrors": _chase_guard_read_errors(),
             "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
             "indexWithDayEntryGate": _index_with_day_entry_gate_status(settings),
             "withDayWaivers": _with_day_waivers_status(settings),

@@ -3045,14 +3045,14 @@ def _detect_local_swing_base(
     try:
         from app.engines.explosion_detector import (
             LOCAL_BASE_WINDOW_SECONDS,
-            _local_base_hist,
+            _local_base_rows,
             _open_key,
             _is_meaningful_premium,
         )
 
         if symbol and side is not None and strike > 0:
             full_key = _open_key(symbol, strike, side)
-            dq = _local_base_hist.get(full_key)
+            dq = _local_base_rows(full_key)  # thread-safe copy
             if dq:
                 now = dq[-1][0]
                 lo_cut = now - timedelta(seconds=int(LOCAL_BASE_WINDOW_SECONDS))
@@ -3125,12 +3125,12 @@ def _detect_recent_window_base(
             LOCAL_BASE_EXCLUDE_RECENT_SECONDS,
             LOCAL_BASE_WINDOW_SECONDS,
             _is_meaningful_premium,
-            _local_base_hist,
+            _local_base_rows,
             _open_key,
         )
 
         side_v = side if isinstance(side, Side) else Side(str(side).upper())
-        rows = list(_local_base_hist.get(_open_key(symbol, strike, side_v)) or [])
+        rows = list(_local_base_rows(_open_key(symbol, strike, side_v)))
     except Exception:
         return False, 0.0, 0.0
     if not rows:

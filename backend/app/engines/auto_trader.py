@@ -4406,6 +4406,15 @@ async def _process_open_trades(
         exit_claim = _try_claim_exit(trade.id)
         if exit_claim is None:
             continue
+        # The tick-fast exit pass and the main pass both walk open trades. A pass that read
+        # this trade as OPEN before an await can claim it after the other pass has already
+        # closed it and released its claim — re-check under the claim so it is never sold
+        # twice (Mumbai diagnostic report, Dec 27).
+        if trade.status != "OPEN" or not any(
+            t is trade or t.id == trade.id for t in state.openPaperTrades
+        ):
+            _release_exit_claim(trade.id, exit_claim)
+            continue
 
         is_live = settings.enable_live_trading and settings.auto_trading_enabled
         use_parity = _uses_paper_live_parity(settings)
