@@ -53,7 +53,8 @@ jobs:
               "  done",
               "  docker compose -f docker-compose.prod.yml up -d --force-recreate --no-deps backend",
               "  sleep 8",
-              "  curl -sf -X POST http://127.0.0.1:8000/api/auto-trader/capital -H \"Content-Type: application/json\" -d \"{\\\"allocatedInr\\\": 200000}\"",
+              "  K=$(grep -E \"^ADMIN_API_KEY=\" $ENV | tail -1 | cut -d= -f2- || true)",
+              "  curl -sf -X POST -H X-Admin-Key:$K http://127.0.0.1:8000/api/auto-trader/capital -H \"Content-Type: application/json\" -d \"{\\\"allocatedInr\\\": 200000}\"",
               "fi",
               "curl -sf http://127.0.0.1:8000/api/deployment/status | python3 -m json.tool | head -30"
             ]' \

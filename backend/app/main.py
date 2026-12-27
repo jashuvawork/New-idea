@@ -480,6 +480,11 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # Control password on change requests (off until ADMIN_API_KEY is set). Added before
+    # CORS so CORS stays the outer layer.
+    from app.admin_lock import AdminKeyMiddleware
+
+    app.add_middleware(AdminKeyMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
