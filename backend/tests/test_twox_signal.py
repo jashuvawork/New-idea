@@ -457,12 +457,13 @@ def test_entry_type_books_do_not_crowd_each_other(side):
     tr = TwoXTracker(_quiet_params())
     wd, bo = _key(side), "SENSEX:" + side + ":80000"
     out = []
-    spot = 25000.0 * (1 + 0.01 * _sgn(side))
+    move = 1 + 0.01 * _sgn(side)
+    opens = {"NIFTY": 25000.0, "SENSEX": 80000.0}
     for when, px in _breakout_path(_t(10, 0))[:63]:
         # with-day-only strike first (its day high is 90, so no breakout), then a breakout strike
-        cs = [{"key": wd, "premium": px, "spot": spot, "sessionPeak": 90.0},
-              {"key": bo, "premium": px, "spot": spot}]
-        out += tr.observe(when, cs, None, lambda sym: 25000.0)
+        cs = [{"key": wd, "premium": px, "spot": 25000.0 * move, "sessionPeak": 90.0},
+              {"key": bo, "premium": px, "spot": 80000.0 * move}]
+        out += tr.observe(when, cs, None, opens.get)
     sig = {r["key"]: r for r in out if r["status"] == "signal"}
     assert len(sig) == 2 and sig[wd]["signalAt"] == sig[bo]["signalAt"]
     assert sig[wd]["books"] == {"with_day": ["trail", "50", "100"]}
@@ -602,3 +603,213 @@ def test_zero_daily_stop_means_no_stop_not_no_trades(side):
     tr = TwoXTracker(TwoXParams(daily_stop_inr=0.0))
     s = [r for r in _feed(tr, _key(side), _breakout_path(_t(10, 0))[:63]) if r["status"] == "signal"][0]
     assert s["books"] == {"breakout": ["trail", "50", "100"]} and s["solo"] is True
+
+
+# ----------------------------------------------------------------- archived-strike rows (stale index price)
+def _feed_archived(tr, side, live_spot, archived_spot, *, live_every=1):
+    """Contract under test arrives as an archived-strike fallback row; a live row of the same
+    index (another strike) carries the true index price every `live_every` batches."""
+    out = []
+    for n, (when, px) in enumerate(_breakout_path(_t(10, 0))[:63]):
+        cs = [{"key": _key(side), "premium": px, "spot": archived_spot, "sessionPeak": 90.0,
+               "archivedTickFallback": True}]
+        if live_spot is not None and n % live_every == 0:
+            cs.append({"key": "NIFTY:" + side + ":30000", "premium": 1.0, "spot": live_spot})
+        out += tr.observe(when, cs, None, lambda sym: 25000.0)
+    return [r for r in out if r["status"] == "signal" and r["key"] == _key(side)][0]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_archived_row_stale_index_price_is_ignored(side):
+    """Archived row says the index is 1.2 % our way, live rows say flat -> no with-day."""
+    tr = TwoXTracker(_quiet_params())
+    s = _feed_archived(tr, side, live_spot=25000.0, archived_spot=25000.0 * (1 + 0.012 * _sgn(side)))
+    assert s["indexSpot"] == 25000.0 and s["indexFromOpenPct"] == pytest.approx(0.0)
+    assert s["entryTypes"] == [] and s["grade"] == "WATCH"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_archived_row_uses_recent_live_index_price(side):
+    """No live row in this batch, but one 30 s ago -> its price is used (here: with the day)."""
+    tr = TwoXTracker(_quiet_params())
+    live = 25000.0 * (1 + 0.01 * _sgn(side))
+    s = _feed_archived(tr, side, live_spot=live, archived_spot=25000.0, live_every=2)   # batches are 30 s apart
+    assert s["indexSpot"] == pytest.approx(live) and s["entryTypes"] == ["with_day"]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_no_live_index_price_means_no_with_day(side):
+    tr = TwoXTracker(_quiet_params())
+    s = _feed_archived(tr, side, live_spot=None, archived_spot=25000.0 * (1 + 0.012 * _sgn(side)))
+    assert s["indexSpot"] == 0.0 and s["indexFromOpenPct"] is None and s["entryTypes"] == []
+
+
+# ------------------------------------------------- skip rules + capital-scaled risk (paper books)
+_REAL_SIZING = tx._lot_and_budget
+
+
+def _feed_spot(tr, key, path, spot_at, **extra):
+    """Feed one strike; the index price at each tick comes from spot_at(when) (None = no price)."""
+    out = []
+    for when, px in path:
+        c = {"key": key, "premium": px, **extra}
+        spot = spot_at(when)
+        if spot is not None:
+            c["spot"] = spot
+        out += tr.observe(when, [c])
+    return out
+
+
+def _sig(rows, key=None):
+    return [r for r in rows if r["status"] == "signal" and (key is None or r["key"] == key)][0]
+
+
+def _against_5m(side):
+    """Index flat at 25000, then 0.2 % against the side from 10:27 (signal fires at 10:31)."""
+    return lambda when: 25000.0 * (1 - 0.002 * _sgn(side)) if when >= _t(10, 27) else 25000.0
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_index_against_last_5_min_skips_the_books(side):
+    """CALL while the index fell over the last 5 min / PUT while it rose: no book trade."""
+    tr = TwoXTracker(_quiet_params())
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0))[:63], _against_5m(side)))
+    assert s["grade"] == "2X" and s["entryTypes"] == ["breakout"]
+    assert s["skipReasons"] == ["index_against_5m"]
+    assert s["indexMove5mPct"] == pytest.approx(-0.2, abs=1e-3)
+    assert s["books"] == {} and s["solo"] is False
+    assert all(not b["busy"] for b in tr._books.values())
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_index_with_us_last_5_min_keeps_the_books(side):
+    tr = TwoXTracker(_quiet_params())
+    with_us = lambda when: 25000.0 * (1 + 0.002 * _sgn(side)) if when >= _t(10, 27) else 25000.0
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0))[:63], with_us))
+    assert s["skipReasons"] == [] and s["indexMove5mPct"] == pytest.approx(0.2, abs=1e-3)
+    assert s["books"] == {"breakout": ["trail", "50", "100"]} and s["solo"] is True
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("otm_pct, skipped", [(2.5, True), (1.8, False), (-3.0, False)])
+def test_far_out_of_the_money_strike_skips_the_books(side, otm_pct, skipped):
+    """Strike 25000; the index is placed so the strike is otm_pct % out of the money for the side
+    (negative = in the money). More than 2 % out: no book trade."""
+    spot = 25000.0 / (1 + otm_pct / 100 * _sgn(side))
+    tr = TwoXTracker(_quiet_params())
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0))[:63], lambda when: spot))
+    assert s["grade"] == "2X"
+    assert s["otmPct"] == pytest.approx(otm_pct, abs=0.01)
+    if skipped:
+        assert s["skipReasons"] == ["far_otm"] and s["books"] == {}
+    else:
+        assert s["skipReasons"] == [] and s["books"] == {"breakout": ["trail", "50", "100"]}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_skipped_signal_leaves_the_book_free_for_the_next(side):
+    """A far-OTM launch is skipped without taking the book's slot: a near-money launch in the same
+    batch is still bought."""
+    far = f"NIFTY:{side}:{26000 if side == 'CALL' else 24000}"      # 4 % out of the money
+    near = _key(side)
+    tr = TwoXTracker(_quiet_params())
+    out = []
+    for when, px in _breakout_path(_t(10, 0))[:63]:
+        out += tr.observe(when, [{"key": far, "premium": px, "spot": 25000.0},
+                                 {"key": near, "premium": px, "spot": 25000.0}])
+    a, b = _sig(out, far), _sig(out, near)
+    assert a["signalAt"] == b["signalAt"]
+    assert a["skipReasons"] == ["far_otm"] and a["books"] == {}
+    assert b["skipReasons"] == [] and b["books"] == {"breakout": ["trail", "50", "100"]}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_unknown_index_price_does_not_skip(side):
+    """No live index price: the rules cannot judge, so they do not skip (as in the study)."""
+    tr = TwoXTracker(_quiet_params())
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0))[:63], lambda when: None))
+    assert s["indexMove5mPct"] is None and s["otmPct"] is None and s["skipReasons"] == []
+    assert s["books"] == {"breakout": ["trail", "50", "100"]}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_index_price_older_than_the_window_is_not_used_for_the_5_min_move(side):
+    """Live index price missing 10:20-10:31 except the signal minute: no 5-min reference, no skip."""
+    tr = TwoXTracker(_quiet_params())
+    gap = lambda when: None if _t(10, 20) <= when < _t(10, 30, 30) else 25000.0 * (
+        1 - 0.002 * _sgn(side) if when >= _t(10, 30, 30) else 1)
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0))[:63], gap))
+    assert s["indexMove5mPct"] is None and "index_against_5m" not in s["skipReasons"]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_skip_rules_off_keeps_the_books(side):
+    tr = TwoXTracker(TwoXParams(skip_rules=False))
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0))[:63], _against_5m(side)))
+    assert s["skipReasons"] == [] and s["indexMove5mPct"] == pytest.approx(-0.2, abs=1e-3)
+    assert s["books"] == {"breakout": ["trail", "50", "100"]}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_skipped_signals_are_followed_and_counted(side):
+    """Skipped signals are still followed to 15:15 so the rules can be judged forward."""
+    tr = TwoXTracker(_quiet_params())
+    path = _breakout_path(_t(10, 0)) + [(_t(15, 15), 110.0)]
+    rows = _feed_spot(tr, _key(side), path, _against_5m(side))
+    fol = [r for r in rows if r["status"] == "followup"][0]
+    assert fol["skipReasons"] == ["index_against_5m"] and fol["reached2x"] is True
+    sk = tr.status()["summary"]["skippedByRules"]
+    assert sk["breakout"] == {"signals": 1, "followed": 1, "reached1_5x": 1, "reached2x": 1,
+                              "byReason": {"index_against_5m": 1}}
+    assert sk["with_day"]["signals"] == 0
+    books = tr.status()["summary"]["books"]["breakout"]
+    assert books["trail"]["closed"] == 0 and books["100"]["closed"] == 0
+
+
+def test_lots_use_the_live_85_pct_budget_with_no_risk_cap():
+    """Default sizing = live sizing: as many lots as the per-trade budget buys."""
+    p = TwoXParams()
+    assert p.risk_per_trade_inr == 0.0
+    # fill 56.28 x 65 units = 3,658 per lot: Rs 14,450 buys 3 lots (Rs 2,000 risk would allow 2)
+    assert tx.lots_for(p, 56.28, 42.21, 65.0, 14450.0) == 3
+    assert tx.lots_for(TwoXParams(risk_per_trade_inr=2000.0), 56.28, 42.21, 65.0, 14450.0) == 2
+    assert tx.lots_for(p, 0.0, 0.0, 65.0, 14450.0) == 0
+
+
+def test_sizing_reads_the_capital_book(monkeypatch):
+    from app.engines import capital_allocator as ca
+
+    snap = ca.CapitalSnapshot(availableMarginInr=34000.0, totalEquityInr=34000.0, perTradeCapitalInr=28900.0)
+    monkeypatch.setattr(ca, "get_capital_snapshot", lambda: snap)
+    monkeypatch.setattr(ca, "lot_multiplier", lambda sym: 65)
+    assert _REAL_SIZING("NIFTY", TwoXParams()) == (65.0, 28900.0)
+
+    def broken():
+        raise RuntimeError("no book")
+
+    monkeypatch.setattr(ca, "get_capital_snapshot", broken)
+    assert _REAL_SIZING("NIFTY", TwoXParams()) == (65.0, 14450.0)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_lots_grow_with_capital(side, monkeypatch):
+    """Twice the capital (twice the 85 % budget): twice the lots."""
+    lots = {}
+    for budget in (14450.0, 28900.0):
+        monkeypatch.setattr(tx, "_lot_and_budget", lambda sym, p, b=budget: (65.0, b))
+        tr = TwoXTracker(_quiet_params())
+        s = _sig(_feed(tr, _key(side), _breakout_path(_t(10, 0))[:63]))
+        assert s["budgetInr"] == budget
+        assert s["riskInr"] == pytest.approx((s["fillPremium"] - s["stopPremium"]) * 65.0 * s["lots"], abs=0.05)
+        lots[budget] = s["lots"]
+    assert lots[14450.0] == 3 and lots[28900.0] == 7
+
+
+def test_status_summary_describes_skip_rules_and_risk():
+    from tests.mock_defaults import settings_mock
+
+    rule = tx.status_summary(settings_mock())["rule"]
+    assert "last 5 min" in rule["skipRules"] and "2% out of the money" in rule["skipRules"]
+    assert rule["sizing"].startswith("live sizing") and "capped" not in rule["sizing"]
+    off = tx.status_summary(settings_mock(twox_signal_skip_rules=False))["rule"]
+    assert off["skipRules"] == "off"

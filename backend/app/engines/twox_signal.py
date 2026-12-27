@@ -14,7 +14,7 @@ data seen before the trigger:
 * ``day_low``   — launch straight off the day low
 * ``other``
 
-Only ``breakout`` is graded ``2X``. On a look-ahead-free replay of the 37 sessions
+``breakout`` is the original ``2X`` entry (``with_day`` below is the second). On a look-ahead-free replay of the 37 sessions
 Nov 2 - Dec 24 2026 (buy = first tape price at/after the trigger, no knowledge of the
 minute close, re-entry after a stop allowed, one position at a time, Rs 2,000 risk per
 trade, daily loss stop Rs 4,250) it was the only shape that made money:
@@ -39,6 +39,18 @@ The exit plan followed for every signal (paper only):
 * from +50 % the owner's ratchet: lock +30 % at +50 %, rising to +90 % at 2x, then the
   peak minus 10 % of the buy price;
 * flat at ``flat_hm``.
+
+Paper books (on-time 2X signals only): one per entry type (``breakout``; ``with_day`` = the
+index already >= ``with_day_min_index_pct`` % our way since the 09:15 open) and exit plan
+(trail / sell at +50 % / sell at 2x), one trade at a time, each with its own daily loss stop
+(25 % of the capital book). Skip rules (``skip_rules``, mirrored for CALL / PUT), found on the
+losing book trades of the same 37 days, so in-sample and paper only: no book trade while the
+index moved against the signal over the last ``index_move_window_s`` (``index_against_5m``),
+nor on a strike more than ``max_otm_pct`` % out of the money (``far_otm``). When the index price
+is unknown the rule cannot judge and does not skip. Skipped signals are still followed to 15:15
+so the rules can be judged forward (``summary.skippedByRules``). Size: like the live book, as
+many lots as the per-trade capital (85 % of the day's capital book) buys, so it grows with the
+capital set each morning; ``risk_per_trade_inr`` > 0 adds a risk cap (0 = none).
 
 The tracker also records how far the index must move for the premium to double, using
 the system's own per-strike delta/gamma (``peak_prediction.resolve_strike_greeks``), and
@@ -84,11 +96,14 @@ class TwoXParams:
     ratchet_from_pct: float = 50.0
     entry_slip_pct: float = 0.5
     max_fill_gap_pct: float = 5.0
-    risk_per_trade_inr: float = 2000.0
+    risk_per_trade_inr: float = 0.0          # 0 = no risk cap: lots from the 85 % budget, like live
     budget_inr: float = 14450.0
     with_day_min_index_pct: float = 0.8
     targets_pct: tuple[int, ...] = (50, 100)
     daily_stop_inr: float = 4250.0          # each paper book stops for the day at this loss
+    skip_rules: bool = True                 # books skip index-against-5m and far-OTM signals
+    max_otm_pct: float = 2.0
+    index_move_window_s: float = 300.0
 
     @property
     def exit_plans(self) -> tuple[str, ...]:
@@ -133,6 +148,8 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
             getattr(s, "twox_signal_with_day_min_index_pct", d.with_day_min_index_pct)
         ),
         daily_stop_inr=_daily_stop_from_settings(s, d.daily_stop_inr),
+        skip_rules=bool(getattr(s, "twox_signal_skip_rules", d.skip_rules)),
+        max_otm_pct=float(getattr(s, "twox_signal_max_otm_pct", d.max_otm_pct)),
     )
 
 
@@ -236,6 +253,16 @@ def _lot_and_budget(symbol: str, p: TwoXParams) -> tuple[float, float]:
     return lot, budget
 
 
+def lots_for(p: TwoXParams, fill: float, stop: float, lot: float, budget: float) -> int:
+    """Lots the per-trade budget buys (live sizing); capped by ``risk_per_trade_inr`` when > 0."""
+    if fill <= 0 or lot <= 0:
+        return 0
+    lots = budget // (fill * lot)
+    if p.risk_per_trade_inr > 0:
+        lots = min(lots, p.risk_per_trade_inr // (max(fill - stop, 1e-6) * lot))
+    return int(lots)
+
+
 class _Strike:
     __slots__ = ("hist", "mins", "day_high", "day_low", "first_ts", "prev", "armed_below")
 
@@ -268,6 +295,8 @@ class TwoXTracker:
         self.signals: list[dict[str, Any]] = []
         self.closed: list[dict[str, Any]] = []
         self.followups: list[dict[str, Any]] = []
+        self._live_spot: dict[str, tuple[float, float]] = {}    # symbol -> (epoch s, index price)
+        self._spot_hist: dict[str, deque] = {}                  # symbol -> live (epoch s, price), ~10 min
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -297,6 +326,22 @@ class TwoXTracker:
                 continue
             prices[key] = px
             meta[key] = c
+            # Index price from live chain rows only. Archived-strike fallback rows keep the index
+            # price from when the strike was archived (can be hours old), so it is never used.
+            if not c.get("archivedTickFallback"):
+                spot = _num(c.get("spot"))
+                if spot > 0:
+                    self._live_spot[key.split(":")[0]] = (ts, spot)
+        for sym, (seen_ts, spot) in self._live_spot.items():
+            if seen_ts != ts:
+                continue
+            hist = self._spot_hist.setdefault(sym, deque())
+            if hist and hist[-1][0] == ts:
+                hist[-1] = (ts, spot)
+            else:
+                hist.append((ts, spot))
+            while hist and ts - hist[0][0] > 2 * self.p.index_move_window_s + 60.0:
+                hist.popleft()
         # 1) follow open signals first (a strike can re-signal only after its last one closes)
         for key in list(self._open):
             row = self._open[key]
@@ -411,15 +456,29 @@ class TwoXTracker:
             except Exception:
                 greeks = {}
         pts2x = index_points_to_double(fill, greeks.get("delta", 0.0), greeks.get("gamma", 0.0))
-        spot = _num(c.get("spot"))
+        spot = self._index_spot(sym, ts)
         late = gap > p.max_fill_gap_pct
-        risk_lot = max(fill - stop, 1e-6) * lot
-        lots = int(min(p.risk_per_trade_inr // risk_lot, budget // (fill * lot))) if fill > 0 else 0
+        lots = lots_for(p, fill, stop, lot, budget)
+        sgn = 1.0 if side == "CALL" else -1.0
         # Index move since the 09:15 open in this signal's direction (CALL: up, PUT: down).
         from_open = None
         index_open = self._index_open(sym, index_open_for, opens)
         if index_open > 0 and spot > 0:
-            from_open = (spot / index_open - 1.0) * 100.0 * (1.0 if side == "CALL" else -1.0)
+            from_open = (spot / index_open - 1.0) * 100.0 * sgn
+        # Skip-rule inputs, both in this signal's direction: the index move over the last
+        # 5 minutes (CALL: up is +, PUT: down is +) and how far the strike is out of the money.
+        move5 = otm = None
+        ago = self._index_spot_ago(sym, ts, p.index_move_window_s)
+        if spot > 0 and ago > 0:
+            move5 = (spot / ago - 1.0) * 100.0 * sgn
+        if spot > 0 and _num(strike) > 0:
+            otm = (_num(strike) - spot) / spot * 100.0 * sgn
+        skip: list[str] = []
+        if p.skip_rules:
+            if move5 is not None and move5 < 0:
+                skip.append("index_against_5m")
+            if otm is not None and otm > p.max_otm_pct:
+                skip.append("far_otm")
         entry_types = []
         if shape == "breakout":
             entry_types.append("breakout")
@@ -430,7 +489,7 @@ class TwoXTracker:
         # Paper books: on-time 2X signals only. Each (entry type, exit plan) book holds one trade
         # at a time and takes no new trade once its realised loss today reaches the daily stop.
         books: dict[str, list[str]] = {}
-        if grade == "2X" and not late:
+        if grade == "2X" and not late and not skip:
             for et in entry_types:
                 for plan in p.exit_plans:
                     b = self._books[(et, plan)]
@@ -461,6 +520,9 @@ class TwoXTracker:
             "late": late,
             "solo": solo,
             "books": books,
+            "skipReasons": skip,
+            "indexMove5mPct": round(move5, 3) if move5 is not None else None,
+            "otmPct": round(otm, 2) if otm is not None else None,
             "stopPremium": round(stop, 2),
             "dayHighBefore": round(day_high_before, 2),
             "dayLow": round(st.day_low, 2),
@@ -476,6 +538,8 @@ class TwoXTracker:
             "indexPctTo2x": round(pts2x / spot * 100.0, 3) if pts2x is not None and spot > 0 else None,
             "lotUnits": int(lot),
             "lots": lots,
+            "budgetInr": round(budget, 2),
+            "riskInr": round(max(fill - stop, 0.0) * lot * lots, 2),
             "peak": fill,
             "last": px,
             "_tgt": targets,
@@ -490,6 +554,24 @@ class TwoXTracker:
                 b = self._books[(et, plan)]
                 b["busy"] = now.timestamp()
                 b["dayPnl"] += pnl
+
+    def _index_spot(self, sym: str, ts: float, max_age_s: float = 60.0) -> float:
+        """Latest live index price for the symbol (0 when none in the last minute)."""
+        seen = self._live_spot.get(sym)
+        if seen is None or ts - seen[0] > max_age_s:
+            return 0.0
+        return seen[1]
+
+    def _index_spot_ago(self, sym: str, ts: float, secs: float, slack_s: float = 60.0) -> float:
+        """Live index price ``secs`` before ``ts`` (latest at or before; 0 if none within ``slack_s``)."""
+        target = ts - secs
+        best = 0.0
+        for t, v in self._spot_hist.get(sym, ()):
+            if t > target:
+                break
+            if target - t <= slack_s:
+                best = v
+        return best
 
     @staticmethod
     def _index_open(sym: str, index_open_for: Any, opens: Optional[dict[str, float]]) -> float:
@@ -693,6 +775,21 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "reached1_5x": sum(1 for r in f if r.get("reached1_5x")),
             "reached2x": sum(1 for r in f if r.get("reached2x")),
         }
+    # On-time 2X signals the skip rules kept out of the books, still followed to 15:15.
+    skipped = {}
+    for et in ENTRY_TYPES:
+        f = [r for r in fol if et in (r.get("entryTypes") or []) and not r.get("late") and r.get("skipReasons")]
+        skipped[et] = {
+            "signals": sum(
+                1 for r in sig
+                if r.get("grade") == "2X" and not r.get("late") and r.get("skipReasons")
+                and et in (r.get("entryTypes") or [])
+            ),
+            "followed": len(f),
+            "reached1_5x": sum(1 for r in f if r.get("reached1_5x")),
+            "reached2x": sum(1 for r in f if r.get("reached2x")),
+            "byReason": _count([{"r": x} for r in f for x in r.get("skipReasons") or []], "r"),
+        }
     return {
         "signals": len(sig),
         "twoXSignals": sum(1 for r in sig if r.get("grade") == "2X"),
@@ -712,6 +809,7 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         # every 2X signal followed on its own under each target exit (overlapping, not a total)
         "targetsEverySignal": {k: _target_book(fol, k) for k in keys},
         "byEntryType": by_entry,
+        "skippedByRules": skipped,
     }
 
 
@@ -833,6 +931,16 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 f"one trade at a time, each stops for the day at -Rs {p.daily_stop_inr:,.0f}"
             ),
             "dailyStopInr": p.daily_stop_inr,
+            "skipRules": (
+                f"books skip a signal when the index moved against it over the last "
+                f"{p.index_move_window_s / 60:g} min, or the strike is more than {p.max_otm_pct:g}% "
+                "out of the money (CALL and PUT mirrored)"
+                if p.skip_rules else "off"
+            ),
+            "sizing": (
+                "live sizing: as many lots as the per-trade capital (85 % of the day's capital) buys"
+                + (f", capped at Rs {p.risk_per_trade_inr:,.0f} risk" if p.risk_per_trade_inr > 0 else "")
+            ),
             "stopPct": p.stop_pct,
             "exit": f"keep {int(p.trail_keep * 100)}% of the gain from +{p.trail_arm_pct:g}%, "
                     f"owner ratchet from +{p.ratchet_from_pct:g}%, flat {p.flat_hm}",
@@ -846,4 +954,5 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
         out["today"]["twoX"] = st["summary"]["twoX"]
         out["today"]["books"] = st["summary"]["books"]
         out["today"]["byEntryType"] = st["byEntryType"]
+        out["today"]["skippedByRules"] = st["summary"]["skippedByRules"]
     return out

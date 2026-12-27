@@ -35,7 +35,15 @@ interface TwoXRow {
   targets?: Record<string, TargetState>;
   peakAfterSignal?: number | null;
   books?: Record<string, string[]>;
+  skipReasons?: string[];
+  indexMove5mPct?: number | null;
+  otmPct?: number | null;
 }
+
+const SKIP_LABEL: Record<string, string> = {
+  index_against_5m: 'index against us (last 5 min)',
+  far_otm: 'more than 2% out of the money',
+};
 
 interface TargetState {
   done: boolean;
@@ -228,6 +236,14 @@ function RowLine({ r }: { r: TwoXRow }) {
             paper trade
           </span>
         ) : null}
+        {r.skipReasons && r.skipReasons.length ? (
+          <span
+            className="ml-1 rounded bg-nexus-red/20 px-1 text-[10px] text-nexus-red"
+            title={`Paper books skipped it: ${r.skipReasons.map((x) => SKIP_LABEL[x] ?? x).join(', ')}`}
+          >
+            skipped
+          </span>
+        ) : null}
       </td>
       <td className="py-1 pr-2 font-mono text-gray-300">
         {r.fillPremium.toFixed(1)}
@@ -300,6 +316,9 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
           our way since the open). Joining a move already running is fine; a buy more than 5% past the trigger is
           marked late (late fills lost). Each entry type has its own paper books — trail exit, sell at +50%, sell at
           2× — each one trade at a time with the same 25% stop, and each stops for the day at the daily loss stop.
+          Each paper trade is sized like live: as many lots as 85% of the day&apos;s capital buys. The books skip a
+          signal when the index moved against it in the last 5 minutes, or the strike is more than 2% out of the
+          money (marked <span className="text-nexus-red">skipped</span>; still followed to 15:15).
         </p>
         {err ? <div className="text-nexus-red">Could not load: {err}</div> : null}
         {!st ? (

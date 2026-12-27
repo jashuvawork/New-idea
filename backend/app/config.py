@@ -2570,11 +2570,18 @@ class Settings(BaseSettings):
     twox_signal_end_hm: str = "15:00"
     twox_signal_stop_pct: float = 25.0
     twox_signal_max_fill_gap_pct: float = 5.0
-    twox_signal_risk_per_trade_inr: float = 2000.0
+    # 0 = no risk cap: each paper trade buys as many lots as the per-trade capital (85 % of the
+    # day's capital book) allows, like the live book. > 0 caps the risk per trade at this amount.
+    twox_signal_risk_per_trade_inr: float = 0.0
     # Second 2X entry type (paper only, its own one-at-a-time books): the index is already >= this %
     # our way since the 09:15 open (CALL: up, PUT: down). 37-day tick replay after charges, trail
-    # exit: +Rs 13.1k, 63 trades, but the Dec 08-24 period lost Rs 7.8k (breakout book: +Rs 22.8k).
+    # exit: +Rs 11.8k, 59 trades, but the Dec 08-24 period lost Rs 6.1k (breakout book: +Rs 22.8k).
     twox_signal_with_day_min_index_pct: float = 0.8
+    # Paper books skip a 2X signal when the index moved against it over the last 5 min, or the
+    # strike is more than twox_signal_max_otm_pct % out of the money (CALL / PUT mirrored).
+    # Found on the losing book trades of the same 37 days (in-sample, paper only).
+    twox_signal_skip_rules: bool = True
+    twox_signal_max_otm_pct: float = 2.0
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the
