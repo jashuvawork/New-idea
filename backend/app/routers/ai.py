@@ -593,6 +593,27 @@ async def plus50_shadow(date: str):
     return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
 
 
+@router.get("/twox-signal")
+async def twox_signal_live():
+    """2x signal (never orders): today's 2X breakouts and latest launches of every shape, live."""
+    from app.engines.twox_signal import live_view, status_summary
+
+    return {"rule": status_summary()["rule"], **live_view()}
+
+
+@router.get("/twox-signal/{date}")
+async def twox_signal(date: str):
+    """2x signal (never orders) for one session: every launch, its shape and paper outcome."""
+    from app.engines.twox_signal import summarize
+    from app.services.radar_learning import read_twox_signal
+
+    try:
+        events = await asyncio.to_thread(read_twox_signal, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "ordersPlaced": False, "summary": summarize(events), "events": events}
+
+
 @router.get("/index-turn-lift-shadow/{date}")
 async def index_turn_lift_shadow(date: str):
     """Shadow-only: picks the index-already-turned waivers lifted (or would have), on the tape."""

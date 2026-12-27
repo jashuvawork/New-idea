@@ -2554,6 +2554,23 @@ class Settings(BaseSettings):
     plus50_shadow_target_pct: float = 50.0
     plus50_shadow_stop_pct: float = 25.0
     plus50_shadow_max_open_per_index: int = 4
+    # 2x SIGNAL (app/engines/twox_signal.py) — detector + paper outcome tracker, NEVER orders.
+    # Every strike: premium touches +15 % over its own 15-min low (a launch), labelled by the
+    # shape before it (breakout / dip / v / flat_vertical / fast / day_low / other). Grade 2X =
+    # breakout through the premium's own day high that the book can buy: the only shape that made
+    # money on a look-ahead-free replay of the Nov 02-Dec 24 2026 tape (one-at-a-time +Rs 23.4k,
+    # 33 trades, PF 2.04; fills over 5 % late lost). Paper exit: stop 25 %, keep 40 %
+    # of the gain from +15 %, owner ratchet from +50 % (150->130, 200->190, then peak-10).
+    # telemetry/{date}.twox_signal.jsonl, /api/ai/twox-signal, flags.twoXSignal.
+    twox_signal_enabled: bool = True
+    twox_signal_launch_pct: float = 15.0
+    twox_signal_low_window_minutes: float = 15.0
+    twox_signal_min_premium: float = 8.0
+    twox_signal_start_hm: str = "10:00"
+    twox_signal_end_hm: str = "15:00"
+    twox_signal_stop_pct: float = 25.0
+    twox_signal_max_fill_gap_pct: float = 5.0
+    twox_signal_risk_per_trade_inr: float = 2000.0
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the
