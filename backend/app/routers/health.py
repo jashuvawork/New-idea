@@ -171,6 +171,15 @@ def _index_extreme_entry_block_status(settings) -> dict:
         return {"error": str(exc)[:120]}
 
 
+def _admin_lock_status(settings) -> dict:
+    try:
+        from app.admin_lock import admin_lock_summary
+
+        return admin_lock_summary(settings)
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"error": str(exc)[:120]}
+
+
 def _index_flat_day_entry_block_status(settings) -> dict:
     try:
         from app.engines.index_lift_turn_guards import index_flat_day_entry_block_summary
@@ -350,6 +359,7 @@ async def deployment_status():
             "indexExtremeEntryBlock": _index_extreme_entry_block_status(settings),
             "indexWithDayEntryGate": _index_with_day_entry_gate_status(settings),
             "indexFlatDayEntryBlock": _index_flat_day_entry_block_status(settings),
+            "controlPasswordLock": _admin_lock_status(settings),
             "withDayWaivers": _with_day_waivers_status(settings),
             "oppositeSideBlock": _opposite_side_block_status(settings),
             "wideTrailExit": _wide_trail_exit_status(settings),

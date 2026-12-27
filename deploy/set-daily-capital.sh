@@ -16,6 +16,10 @@ set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-/opt/nexusquant/New-idea}"
 ENV_FILE="${ENV_FILE:-/opt/nexusquant/env}"
+# Control password (ADMIN_API_KEY) for change requests to the local API, when one is set.
+_ADMIN_KEY="$(grep -E '^ADMIN_API_KEY=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
+ADMIN_HDR=()
+if [ -n "$_ADMIN_KEY" ]; then ADMIN_HDR=(-H "X-Admin-Key: ${_ADMIN_KEY}"); fi
 BOOK_FILE="${BOOK_FILE:-/opt/nexusquant/daily-capital.book}"
 TEMPLATE="${REPO_DIR}/deploy/env.production.template"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
@@ -120,13 +124,13 @@ if [ "$RESTART_BACKEND" = "1" ] && [ -d "$REPO_DIR" ] && command -v docker >/dev
 fi
 
 echo "Setting runtime capital to ₹${AMOUNT}..."
-if curl -sf -X POST "$CAPITAL_URL" \
+if curl -sf -X POST ${ADMIN_HDR[@]+"${ADMIN_HDR[@]}"} "$CAPITAL_URL" \
   -H 'Content-Type: application/json' \
   -d "{\"allocatedInr\": ${AMOUNT}}"; then
   echo ""
   echo "Runtime book OK. Verify: curl -s ${CAPITAL_URL} | python3 -m json.tool"
 else
-  echo "WARN: capital API failed (is backend up?)" >&2
+  echo "WARN: capital API failed (backend down, or control password ADMIN_API_KEY missing/wrong in ${ENV_FILE})" >&2
   exit 1
 fi
 

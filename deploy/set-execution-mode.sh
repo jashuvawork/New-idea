@@ -24,6 +24,10 @@ if [ -z "$REPO_DIR" ]; then
   fi
 fi
 ENV_FILE="${ENV_FILE:-/opt/nexusquant/env}"
+# Control password (ADMIN_API_KEY) for change requests to the local API, when one is set.
+_ADMIN_KEY="$(grep -E '^ADMIN_API_KEY=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
+ADMIN_HDR=()
+if [ -n "$_ADMIN_KEY" ]; then ADMIN_HDR=(-H "X-Admin-Key: ${_ADMIN_KEY}"); fi
 TEMPLATE="${REPO_DIR}/deploy/env.production.template"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8000/health}"
@@ -169,7 +173,7 @@ if [ "$DRY_RUN" -eq 1 ] || [ "${SKIP_RESTART:-0}" = "1" ]; then
 fi
 
 if [ "$MODE" = "live" ] || [ "$MODE" = "paper" ]; then
-  curl -sf -X POST "http://127.0.0.1:8000/api/execution/stop" >/dev/null 2>&1 || true
+  curl -sf -X POST ${ADMIN_HDR[@]+"${ADMIN_HDR[@]}"} "http://127.0.0.1:8000/api/execution/stop" >/dev/null 2>&1 || true
 fi
 
 if [ -d "$REPO_DIR" ] && command -v docker >/dev/null 2>&1; then
@@ -191,11 +195,11 @@ if [ "$MODE" = "live" ] && grep -q '^FALLBACK_CAPITAL_INR=' "$ENV_FILE" 2>/dev/n
 fi
 if [ -n "$CAPITAL_INR" ]; then
   echo "Setting runtime capital ceiling to ₹${CAPITAL_INR}..."
-  curl -sf -X POST "$CAPITAL_URL" \
+  curl -sf -X POST ${ADMIN_HDR[@]+"${ADMIN_HDR[@]}"} "$CAPITAL_URL" \
     -H 'Content-Type: application/json' \
-    -d "{\"allocatedInr\": ${CAPITAL_INR}}" || echo "WARN: capital API failed"
+    -d "{\"allocatedInr\": ${CAPITAL_INR}}" || echo "WARN: capital API failed (backend down, or control password missing/wrong)"
 fi
 
 echo "Resuming auto-trader..."
-curl -sf -X POST "http://127.0.0.1:8000/api/execution/resume" >/dev/null 2>&1 || true
+curl -sf -X POST ${ADMIN_HDR[@]+"${ADMIN_HDR[@]}"} "http://127.0.0.1:8000/api/execution/resume" >/dev/null 2>&1 || true
 echo "Execution mode is ${MODE}. Book and gates stay on the production template."

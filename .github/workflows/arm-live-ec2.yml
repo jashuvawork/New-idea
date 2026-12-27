@@ -39,12 +39,13 @@ jobs:
             --parameters "commands=[
               \"set -euo pipefail\",
               \"REPO=/opt/nexusquant/New-idea\",
-              \"cd \\\$REPO\",
+              \"cd \$REPO\",
               \"git fetch origin main\",
               \"git checkout main\",
               \"git pull --ff-only origin main || git reset --hard origin/main\",
-              \"curl -sf -X POST http://127.0.0.1:8000/api/execution/stop || true\",
-              \"curl -sf -X POST http://127.0.0.1:8000/api/auto-trader/purge-logs || true\",
+              \"K=\$(grep -E ^ADMIN_API_KEY= /opt/nexusquant/env | tail -1 | cut -d= -f2- || true)\",
+              \"curl -sf -X POST -H X-Admin-Key:\$K http://127.0.0.1:8000/api/execution/stop || true\",
+              \"curl -sf -X POST -H X-Admin-Key:\$K http://127.0.0.1:8000/api/auto-trader/purge-logs || true\",
               \"sudo LIVE_CAPITAL_INR=${{ inputs.capital_inr }} bash deploy/set-execution-mode.sh --live\",
               \"curl -sf http://127.0.0.1:8000/api/deployment/status | python3 -m json.tool | head -40\"
             ]" \

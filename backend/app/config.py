@@ -1014,6 +1014,10 @@ class Settings(BaseSettings):
     # Cloud VM: local Upstox ticks (sync token from prod — no second OAuth redirect on VM).
     vm_upstox_local_enabled: bool = False
     paper_lab_vm_token_sync_key: str = ""
+    # Control password (owner, Dec 27): POST/PUT/PATCH/DELETE under /api/ need header
+    # X-Admin-Key equal to this. Empty = lock off. Set it only on the server (GitHub secret
+    # ADMIN_API_KEY → deploy writes it to /opt/nexusquant/env); never commit it.
+    admin_api_key: str = ""
     # EC2 only: allow GET /api/paper-lab/vm-upstox-session when key matches.
     paper_lab_vm_token_sync_export_enabled: bool = False
 

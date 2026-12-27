@@ -14,7 +14,11 @@ if ! [[ "${AMOUNT:-}" =~ ^[0-9]+$ ]] || [ "$AMOUNT" -le 0 ]; then
 fi
 
 BASE="${API_BASE:-http://127.0.0.1:8000}"
-curl -sf -X POST "${BASE}/api/auto-trader/capital" \
+# Control password, when the server has one (env ADMIN_API_KEY or the local env file).
+_ADMIN_KEY="${ADMIN_API_KEY:-$(grep -E '^ADMIN_API_KEY=' "${ENV_FILE:-/opt/nexusquant/env}" 2>/dev/null | tail -1 | cut -d= -f2- || true)}"
+ADMIN_HDR=()
+if [ -n "$_ADMIN_KEY" ]; then ADMIN_HDR=(-H "X-Admin-Key: ${_ADMIN_KEY}"); fi
+curl -sf -X POST ${ADMIN_HDR[@]+"${ADMIN_HDR[@]}"} "${BASE}/api/auto-trader/capital" \
   -H 'Content-Type: application/json' \
   -d "{\"allocatedInr\": ${AMOUNT}}"
 echo ""
