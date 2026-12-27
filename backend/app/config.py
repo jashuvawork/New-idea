@@ -5146,8 +5146,13 @@ class Settings(BaseSettings):
     # Throttle for _explosion_candidates skip logs (once per key/reason).
     radar_funnel_candidate_skip_dedupe_seconds: int = 180
     radar_health_stale_seconds: int = 45
-    radar_archive_finalize_hour: int = 16
-    radar_archive_finalize_minute: int = 0
+    # Daily finalize (radar ZIP, scorecard, funnel, rejection follow-ups, backup) and the EOD
+    # learning step. The production server is stopped automatically at 16:00 IST (owner,
+    # Dec 27), so finalize at 15:40: after the 15:05 last entry + 30-min follow-ups and the
+    # 15:30 close, with ~20 min to spare (a finalize takes ~40 s). Finalize seals the day's
+    # telemetry, so the 15:40–16:00 post-market rows can't start a second, partial tape.
+    radar_archive_finalize_hour: int = 15
+    radar_archive_finalize_minute: int = 40
     radar_backup_dir: str = ""
     radar_backup_s3_bucket: str = ""
     radar_backup_s3_prefix: str = "nexusquant/radar"
