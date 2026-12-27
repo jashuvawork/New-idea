@@ -291,11 +291,55 @@ def _append_jsonl(path: Path, payload: Mapping[str, Any]) -> None:
     _append_jsonl_lines(path, [json.dumps(payload, default=str, separators=(",", ":"))])
 
 
+# Dates whose telemetry is sealed: the daily finalize has bundled it into the ZIP. Rows for a
+# sealed date are dropped — otherwise post-market writes (the phase stays POST_MARKET until
+# 16:00) recreate a small intraday file after the purge, and the EOD readers, which prefer
+# the intraday file over the ZIP, would replay a 20-minute tape instead of the whole day.
+_sealed_dates: set[str] = set()
+_seal_disk_checked: dict[str, tuple[float, bool]] = {}
+_SEAL_DISK_RECHECK_SECONDS = 30.0
+
+
+def seal_session_telemetry(date: str) -> None:
+    """Stop appending telemetry for ``date`` (called when its finalize starts)."""
+    if _DATE_RE.fullmatch(str(date or "")):
+        _sealed_dates.add(date)
+
+
+def telemetry_sealed(date: str) -> bool:
+    """True once ``date`` was finalized — in this process, or before a restart (the
+    finalize's backup-status file is on disk)."""
+    if date in _sealed_dates:
+        return True
+    now = time.monotonic()
+    cached = _seal_disk_checked.get(date)
+    if cached is not None and now - cached[0] < _SEAL_DISK_RECHECK_SECONDS:
+        return cached[1]
+    try:
+        sealed = _backup_status_path(date).exists()
+    except (OSError, ValueError):
+        sealed = False
+    _seal_disk_checked[date] = (now, sealed)
+    if sealed:
+        _sealed_dates.add(date)
+    return sealed
+
+
+def _telemetry_row_sealed(path: Path) -> bool:
+    name = path.name
+    if path.parent.name != "telemetry" or len(name) < 11 or name[10] != ".":
+        return False
+    date = name[:10]
+    return bool(_DATE_RE.fullmatch(date)) and telemetry_sealed(date)
+
+
 def _append_jsonl_lines(path: Path, lines: list[str]) -> None:
     # Telemetry is best-effort analysis data: a per-line fsync on a throttled EBS volume
     # turned hundreds of funnel/tape appends per minute into >20s event-loop stalls
     # (Oct 13 watchdog restart loop). flush() still hands the bytes to the OS page cache.
     if not lines:
+        return
+    if _telemetry_row_sealed(path):
         return
     with _file_lock(path):
         with path.open("a", encoding="utf-8") as handle:
@@ -1352,7 +1396,7 @@ def read_with_day_gate_shadow(date: str) -> list[dict[str, Any]]:
 def _read_premium_tape_from_zip(date: str) -> list[dict[str, Any]]:
     """Read premium_tape.jsonl from the finalized daily ZIP (after telemetry purge).
 
-    The 16:00 IST finalize bundles the tape into radar-<date>.zip and PURGES the intraday
+    The daily finalize (15:40 IST) bundles the tape into radar-<date>.zip and PURGES the intraday
     JSONL, so post-finalize the telemetry file is gone. EOD replay must then read the ZIP —
     otherwise generate_eod_trade_report returns no_tape for the day that just closed.
     """
@@ -1392,7 +1436,7 @@ def read_premium_tape(date: str, *, max_bytes: int = 0) -> list[dict[str, Any]]:
     replay endpoints responsive on pathological historical tapes and is a no-op for the
     (now 10s-sampled) tapes produced going forward.
 
-    After the 16:00 finalize purges the intraday JSONL, fall back to the finalized ZIP so the
+    After the daily finalize (15:40 IST) purges the intraday JSONL, fall back to the finalized ZIP so the
     EOD report for the just-closed day still works (regression: Sep 1 EOD read no_tape at 4pm).
     """
     tape = premium_tape_path(date)
@@ -2187,7 +2231,7 @@ def build_funnel_report(date: str) -> dict[str, Any]:
 
     radars = read_archive_entries(date)
     drain_deferred_funnel_rows()
-    # After the 16:00 finalize the intraday file is purged into the ZIP — read it there,
+    # After the daily finalize (15:40 IST) the intraday file is purged into the ZIP — read it there,
     # or every finished day reports 0 blocked / 0 selected (Dec 22).
     blocked_rows = _read_shadow_jsonl(funnel_path(date), date, "funnel_events.jsonl")
     trades = list((trade_store.get_day_detail(date) or {}).get("trades") or [])
@@ -2467,6 +2511,9 @@ def finalize_daily_review(date: str) -> dict[str, Any]:
 
 def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     """Bundle tape, scorecard, funnel, and replay inputs into the canonical daily ZIP."""
+    # Seal first: rows written while (or after) the tape is read would be purged unbundled,
+    # or start a partial intraday file that later reads prefer over the ZIP.
+    seal_session_telemetry(date)
     settings = get_settings()
     analysis_only = bool(
         getattr(settings, "radar_analysis_only_storage", True)
@@ -2716,6 +2763,8 @@ def _run_detector_replay_isolated_unlocked(date: str) -> dict[str, Any]:
 
 
 def reset_learning_state_for_tests() -> None:
+    _sealed_dates.clear()
+    _seal_disk_checked.clear()
     with _lock:
         _last_tape_sample.clear()
         _last_pipeline_event.clear()
