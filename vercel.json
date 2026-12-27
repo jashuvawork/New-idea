@@ -15,11 +15,11 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "http://65.0.136.146:8000/api/$1"
+      "destination": "http://13.206.214.135:8000/api/$1"
     },
     {
       "source": "/health",
-      "destination": "http://65.0.136.146:8000/health"
+      "destination": "http://13.206.214.135:8000/health"
     },
     {
       "source": "/((?!api/|assets/|health).*)",
