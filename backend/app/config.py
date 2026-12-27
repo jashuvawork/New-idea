@@ -2601,6 +2601,20 @@ class Settings(BaseSettings):
     index_with_day_entry_min_position: float = 0.70
     index_with_day_entry_start_hm: str = "09:45"
     index_with_day_entry_end_hm: str = "15:45"
+    # Flat-day stand-aside (owner, Dec 27: "stop trading on choppy days"). CE and PE alike:
+    # no new entry while the index is still within ±index_flat_day_band_pct % of today's open
+    # AND its 1-minute closes have crossed that open ≥ index_flat_day_min_open_crosses times —
+    # a going-nowhere day. Real trades Nov 2–Dec 23: blocks 7 live trades, −₹33.8k, of which
+    # ₹1.6k were wins (Nov 26 ×4, Dec 17, Dec 18, Dec 23); no paper trade. 37-day premium tape:
+    # the top picks it blocks were break-even for CE (PF 0.99) and losing for PE (PF 0.53); CE
+    # big-move days still catchable 4/6, PE 8/8. Runs before every waiver (pretrade + exec).
+    # 09:45 start — the 09:15–09:45 open book is untouched. Fails open when the open or the
+    # cross count is unknown (e.g. right after a restart, until the candle sync recounts).
+    index_flat_day_entry_block_enabled: bool = True
+    index_flat_day_band_pct: float = 0.15
+    index_flat_day_min_open_crosses: int = 3
+    index_flat_day_start_hm: str = "09:45"
+    index_flat_day_end_hm: str = "15:30"
     # With-the-day waivers (CE + PE mirrored) — the other half of the gate above: when the index
     # agrees with the trade, two older blocks step aside (engines/with_day_waivers.py).
     # Chase: position ≥0.70 AND index moved only 0–0.30 % from today's open in the trade's
