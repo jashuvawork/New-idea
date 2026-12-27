@@ -66,6 +66,7 @@ logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 EVENT = "TWOX_SIGNAL"
 SHAPES = ("breakout", "dip", "v", "flat_vertical", "fast", "day_low", "other")
+ENTRY_TYPES = ("breakout", "with_day")
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,13 @@ class TwoXParams:
     max_fill_gap_pct: float = 5.0
     risk_per_trade_inr: float = 2000.0
     budget_inr: float = 14450.0
+    with_day_min_index_pct: float = 0.8
+    targets_pct: tuple[int, ...] = (50, 100)
+    daily_stop_inr: float = 4250.0          # each paper book stops for the day at this loss
+
+    @property
+    def exit_plans(self) -> tuple[str, ...]:
+        return ("trail", *(str(t) for t in self.targets_pct))
 
 
 def _num(v: Any) -> float:
@@ -121,7 +129,22 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         stop_pct=float(getattr(s, "twox_signal_stop_pct", d.stop_pct)),
         max_fill_gap_pct=float(getattr(s, "twox_signal_max_fill_gap_pct", d.max_fill_gap_pct)),
         risk_per_trade_inr=float(getattr(s, "twox_signal_risk_per_trade_inr", d.risk_per_trade_inr)),
+        with_day_min_index_pct=float(
+            getattr(s, "twox_signal_with_day_min_index_pct", d.with_day_min_index_pct)
+        ),
+        daily_stop_inr=_daily_stop_from_settings(s, d.daily_stop_inr),
     )
+
+
+def _daily_stop_from_settings(s: Any, default: float) -> float:
+    """Same daily loss stop the live book uses (25 % of the capital book), else the default."""
+    try:
+        from app.engines.capital_allocator import resolve_daily_loss_stop_inr
+
+        val = float(resolve_daily_loss_stop_inr(settings=s) or 0.0)
+    except Exception:
+        val = 0.0
+    return val if val > 0 else default
 
 
 def enabled(settings: Any = None) -> bool:
@@ -237,9 +260,14 @@ class TwoXTracker:
     def _reset(self) -> None:
         self._strikes: dict[str, _Strike] = {}
         self._open: dict[str, dict[str, Any]] = {}
-        self._solo_busy_until = 0.0
+        self._follow_rows: dict[int, dict[str, Any]] = {}       # 2X rows followed to 15:15
+        # One paper book per (entry type, exit plan): one trade at a time, own daily loss stop.
+        self._books: dict[tuple[str, str], dict[str, float]] = {
+            (et, plan): {"busy": 0.0, "dayPnl": 0.0} for et in ENTRY_TYPES for plan in self.p.exit_plans
+        }
         self.signals: list[dict[str, Any]] = []
         self.closed: list[dict[str, Any]] = []
+        self.followups: list[dict[str, Any]] = []
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -253,6 +281,7 @@ class TwoXTracker:
         now: datetime,
         contracts: Iterable[Mapping[str, Any]],
         greeks_for: Any = None,
+        index_open_for: Any = None,
     ) -> list[dict[str, Any]]:
         now = _ist(now)
         self._roll(now)
@@ -276,9 +305,16 @@ class TwoXTracker:
             if closed is not None:
                 out.append(closed)
                 del self._open[key]
+        # 1b) follow every 2X signal to 15:15 for the target exits (+50 %, 2x) and peak after signal
+        for rid in list(self._follow_rows):
+            done = self._follow_targets(self._follow_rows[rid], prices.get(self._follow_rows[rid]["key"]), now, hm)
+            if done is not None:
+                out.append(done)
+                del self._follow_rows[rid]
         # 2) update every strike and look for fresh launches. Contracts the budget cannot buy
         #    even one lot of (deep ITM, often stale prices) are tracked but never signal.
         sizing: dict[str, tuple[float, float]] = {}
+        opens: dict[str, float] = {}
         for key, px in prices.items():
             st = self._strikes.get(key)
             if st is None:
@@ -294,7 +330,9 @@ class TwoXTracker:
                     sizing[sym] = _lot_and_budget(sym, self.p)
                 lot, budget = sizing[sym]
                 if px * lot <= budget:
-                    row = self._check_launch(key, st, px, ts, now, meta[key], greeks_for, lot, budget)
+                    row = self._check_launch(
+                        key, st, px, ts, now, meta[key], greeks_for, lot, budget, index_open_for, opens
+                    )
             st.hist.append((ts, px))
             while st.hist and ts - st.hist[0][0] > 95 * 60:
                 st.hist.popleft()
@@ -307,6 +345,8 @@ class TwoXTracker:
             if row is not None:
                 self._open[key] = row
                 self.signals.append(row)
+                if row["grade"] == "2X":
+                    self._follow_rows[id(row)] = row
                 out.append(self._public(row, "signal"))
         return out
 
@@ -321,6 +361,8 @@ class TwoXTracker:
         greeks_for: Any,
         lot: float,
         budget: float,
+        index_open_for: Any = None,
+        opens: Optional[dict[str, float]] = None,
     ) -> Optional[dict[str, Any]]:
         p = self.p
         if ts - st.first_ts < p.low_window_minutes * 60.0 or not st.hist:
@@ -373,12 +415,34 @@ class TwoXTracker:
         late = gap > p.max_fill_gap_pct
         risk_lot = max(fill - stop, 1e-6) * lot
         lots = int(min(p.risk_per_trade_inr // risk_lot, budget // (fill * lot))) if fill > 0 else 0
-        # 2X = a breakout the book can actually buy (>= 1 lot inside the risk and budget limits).
-        grade = "2X" if shape == "breakout" and lots >= 1 else "WATCH"
-        # One-at-a-time book: on-time 2X signals only, one open at a time.
-        solo = grade == "2X" and not late and ts >= self._solo_busy_until
-        if solo:
-            self._solo_busy_until = float("inf")
+        # Index move since the 09:15 open in this signal's direction (CALL: up, PUT: down).
+        from_open = None
+        index_open = self._index_open(sym, index_open_for, opens)
+        if index_open > 0 and spot > 0:
+            from_open = (spot / index_open - 1.0) * 100.0 * (1.0 if side == "CALL" else -1.0)
+        entry_types = []
+        if shape == "breakout":
+            entry_types.append("breakout")
+        if from_open is not None and from_open >= p.with_day_min_index_pct and shape != "fast":
+            entry_types.append("with_day")
+        # 2X = an entry type the book can actually buy (>= 1 lot inside the risk and budget limits).
+        grade = "2X" if entry_types and lots >= 1 else "WATCH"
+        # Paper books: on-time 2X signals only. Each (entry type, exit plan) book holds one trade
+        # at a time and takes no new trade once its realised loss today reaches the daily stop.
+        books: dict[str, list[str]] = {}
+        if grade == "2X" and not late:
+            for et in entry_types:
+                for plan in p.exit_plans:
+                    b = self._books[(et, plan)]
+                    under_stop = p.daily_stop_inr <= 0 or b["dayPnl"] > -p.daily_stop_inr
+                    if ts >= b["busy"] and under_stop:
+                        b["busy"] = float("inf")
+                        books.setdefault(et, []).append(plan)
+        # solo = the original breakout book with the trail exit (unchanged meaning).
+        solo = "trail" in books.get("breakout", [])
+        targets: dict[str, dict[str, Any]] = {}
+        if grade == "2X":
+            targets = {str(t): {"done": False} for t in p.targets_pct}
         return {
             "event": EVENT,
             "key": key,
@@ -396,10 +460,14 @@ class TwoXTracker:
             "fillGapPct": round(gap, 2),
             "late": late,
             "solo": solo,
+            "books": books,
             "stopPremium": round(stop, 2),
             "dayHighBefore": round(day_high_before, 2),
             "dayLow": round(st.day_low, 2),
             "fellPct": round(fell, 1),
+            "entryTypes": entry_types,
+            "indexFromOpenPct": round(from_open, 3) if from_open is not None else None,
+            "ranFromLowPct": round((px / st.day_low - 1.0) * 100.0, 1) if st.day_low > 0 else None,
             "indexSpot": round(spot, 2),
             "delta": round(_num(greeks.get("delta")), 4) if greeks else None,
             "gamma": round(_num(greeks.get("gamma")), 6) if greeks else None,
@@ -410,7 +478,78 @@ class TwoXTracker:
             "lots": lots,
             "peak": fill,
             "last": px,
+            "_tgt": targets,
+            "_peakAll": fill,
+            "_lastAll": px,
         }
+
+    def _release(self, row: Mapping[str, Any], plan: str, now: datetime, pnl: float) -> None:
+        """A paper trade closed under this exit plan: free its books and book the result."""
+        for et, plans in (row.get("books") or {}).items():
+            if plan in plans:
+                b = self._books[(et, plan)]
+                b["busy"] = now.timestamp()
+                b["dayPnl"] += pnl
+
+    @staticmethod
+    def _index_open(sym: str, index_open_for: Any, opens: Optional[dict[str, float]]) -> float:
+        if opens is not None and sym in opens:
+            return opens[sym]
+        val = 0.0
+        if callable(index_open_for):
+            try:
+                val = _num(index_open_for(sym))
+            except Exception:
+                val = 0.0
+        if opens is not None:
+            opens[sym] = val
+        return val
+
+    def _follow_targets(
+        self, row: dict[str, Any], px: Optional[float], now: datetime, hm: str
+    ) -> Optional[dict[str, Any]]:
+        """Target exits (+50 %, 2x; same 25 % stop) and the peak after the signal, until 15:15."""
+        flat = hm >= self.p.flat_hm
+        if px is None:
+            if not flat:
+                return None
+            px = _num(row.get("_lastAll")) or row["fillPremium"]
+        row["_lastAll"] = px
+        row["_peakAll"] = max(row["_peakAll"], px)
+        fill = row["fillPremium"]
+        units = int(row.get("lotUnits") or 0)
+        lots = int(row.get("lots") or 0)
+        for k, t in row["_tgt"].items():
+            if t["done"]:
+                continue
+            target = fill * (1.0 + int(k) / 100.0)
+            if px <= row["stopPremium"]:
+                reason, res = "stop", px / fill - 1.0
+            elif px >= target:
+                reason, res = "target", int(k) / 100.0
+            elif flat:
+                reason, res = "flat_15_15", px / fill - 1.0
+            else:
+                continue
+            pnl = round(res * fill * units * lots, 2)
+            t.update({
+                "done": True, "reason": reason, "at": now.isoformat(),
+                "resultPct": round(res * 100.0, 2),
+                "pnlSizedInr": pnl,
+            })
+            self._release(row, k, now, pnl)
+        if not flat:
+            return None
+        peak_x = row["_peakAll"] / fill if fill > 0 else 0.0
+        out = self._public(row, "followup")
+        out.update({
+            "peakAfterSignal": round(peak_x, 3),
+            "reached1_5x": peak_x >= 1.5,
+            "reached2x": peak_x >= 2.0,
+            "targets": {k: dict(v) for k, v in row["_tgt"].items()},
+        })
+        self.followups.append(out)
+        return out
 
     def _follow(self, row: dict[str, Any], px: Optional[float], now: datetime, hm: str) -> Optional[dict[str, Any]]:
         flat = hm >= self.p.flat_hm
@@ -432,12 +571,11 @@ class TwoXTracker:
         row["peak"] = max(row["peak"], px)
         if reason is None:
             return None
-        if row.get("solo"):
-            self._solo_busy_until = now.timestamp()
         peak_x = row["peak"] / fill if fill > 0 else 0.0
         res = exit_px / fill - 1.0 if fill > 0 else 0.0
         units = int(row.get("lotUnits") or 0)
         lots = int(row.get("lots") or 0)
+        self._release(row, "trail", now, round(res * fill * units * lots, 2))
         out = self._public(row, "closed")
         out.update({
             "exit": {"reason": reason, "at": now.isoformat(), "premium": round(exit_px, 2)},
@@ -455,7 +593,7 @@ class TwoXTracker:
 
     @staticmethod
     def _public(row: Mapping[str, Any], status: str) -> dict[str, Any]:
-        out = {k: v for k, v in row.items() if k not in ("peak", "last")}
+        out = {k: v for k, v in row.items() if k not in ("peak", "last") and not k.startswith("_")}
         out["status"] = status
         return out
 
@@ -474,7 +612,11 @@ class TwoXTracker:
                 }
                 for r in self._open.values()
             ],
-            "summary": summarize([*self.signals_public(), *self.closed]),
+            "byEntryType": {
+                et: sum(1 for r in self.signals if et in (r.get("entryTypes") or []) and r["grade"] == "2X")
+                for et in ENTRY_TYPES
+            },
+            "summary": summarize([*self.signals_public(), *self.closed, *self.followups]),
         }
 
     def signals_public(self) -> list[dict[str, Any]]:
@@ -502,6 +644,19 @@ def _book(closed: list[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _target_book(rows: list[Mapping[str, Any]], k: str) -> dict[str, Any]:
+    res = [(r.get("targets") or {}).get(k) or {} for r in rows]
+    res = [t for t in res if t.get("done")]
+    pnl = [_num(t.get("pnlSizedInr")) for t in res]
+    return {
+        "closed": len(res),
+        "wins": sum(1 for v in pnl if v > 0),
+        "hitTarget": sum(1 for t in res if t.get("reason") == "target"),
+        "pnlSizedInr": round(sum(pnl), 2),
+        "avgResultPct": round(sum(_num(t.get("resultPct")) for t in res) / len(res), 2) if res else 0.0,
+    }
+
+
 def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """Signals by shape, and the paper outcome of each shape / side / the one-at-a-time 2X book."""
     rows = [e for e in events if e.get("event") == EVENT]
@@ -514,6 +669,30 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             by_shape[shape] = {"signals": sum(1 for r in sig if r.get("shape") == shape), **_book(c)}
     twox = [r for r in closed if r.get("grade") == "2X"]
     solo = [r for r in twox if r.get("solo")]
+    fol = [r for r in rows if r.get("status") == "followup" and r.get("grade") == "2X"]
+    keys = {str(t) for t in TwoXParams().targets_pct} | {k for r in fol for k in (r.get("targets") or {})}
+    keys = sorted(keys, key=int)
+
+    def took(r: Mapping[str, Any], et: str, plan: str) -> bool:
+        return plan in ((r.get("books") or {}).get(et) or [])
+
+    # One paper book per entry type and exit plan, each one trade at a time with its own daily stop.
+    books = {
+        et: {
+            "trail": _book([r for r in twox if took(r, et, "trail")]),
+            **{k: _target_book([r for r in fol if took(r, et, k)], k) for k in keys},
+        }
+        for et in ENTRY_TYPES
+    }
+    by_entry = {}
+    for et in ENTRY_TYPES:
+        f = [r for r in fol if et in (r.get("entryTypes") or [])]
+        by_entry[et] = {
+            "signals": sum(1 for r in sig if r.get("grade") == "2X" and et in (r.get("entryTypes") or [])),
+            "followed": len(f),
+            "reached1_5x": sum(1 for r in f if r.get("reached1_5x")),
+            "reached2x": sum(1 for r in f if r.get("reached2x")),
+        }
     return {
         "signals": len(sig),
         "twoXSignals": sum(1 for r in sig if r.get("grade") == "2X"),
@@ -525,7 +704,14 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "oneAtATimePut": _book([r for r in solo if r.get("side") == "PUT"]),
             # every 2X signal followed on its own (overlapping, not a tradeable total)
             "everySignal": _book(twox),
+            "followed": len(fol),
+            "reached1_5xAfterSignal": sum(1 for r in fol if r.get("reached1_5x")),
+            "reached2xAfterSignal": sum(1 for r in fol if r.get("reached2x")),
         },
+        "books": books,
+        # every 2X signal followed on its own under each target exit (overlapping, not a total)
+        "targetsEverySignal": {k: _target_book(fol, k) for k in keys},
+        "byEntryType": by_entry,
     }
 
 
@@ -557,6 +743,16 @@ def _greeks_lookup(snapshots: Optional[Mapping[str, Any]]):
     return lookup
 
 
+def _index_open_lookup(snapshots: Optional[Mapping[str, Any]]):
+    def lookup(symbol: str) -> float:
+        from app.engines.index_tick_helpers import resolve_index_session
+
+        snap = snapshots.get(symbol) if snapshots else None
+        return _num(resolve_index_session(symbol, snap).get("open"))
+
+    return lookup
+
+
 def observe_tape_batch(
     now: datetime,
     contracts: Iterable[Mapping[str, Any]],
@@ -568,7 +764,10 @@ def observe_tape_batch(
 
         if quiet() or not enabled():
             return []
-        return _instance().observe(now, contracts, _greeks_lookup(snapshots))
+        tr = _instance()
+        if tr._day != _ist(now).strftime("%Y-%m-%d"):
+            tr.p = params_from_settings()      # new session: today's settings and daily stop
+        return tr.observe(now, contracts, _greeks_lookup(snapshots), _index_open_lookup(snapshots))
     except Exception as exc:  # pragma: no cover - must never disturb the live loop
         logger.debug("2x signal skipped: %s", exc)
         return []
@@ -578,23 +777,41 @@ def live_view(limit: int = 40) -> dict[str, Any]:
     """Today's 2X signals and the latest launches of every shape (newest first), with outcomes."""
     t = _tracker
     if t is None:
-        return {"date": None, "twoXRows": [], "recentRows": [], "status": None}
+        return {
+            "date": None, "twoXRows": [], "bookRows": [], "breakoutRows": [], "withDayRows": [],
+            "recentRows": [], "status": None,
+        }
     closed_by_sig = {(r["key"], r["signalAt"]): r for r in t.closed}
 
     def view(r: Mapping[str, Any]) -> dict[str, Any]:
         done = closed_by_sig.get((r["key"], r["signalAt"]))
         if done is not None:
-            return done
-        live = TwoXTracker._public(r, "open")
-        live["last"] = r.get("last")
-        live["peakMultiple"] = round(r["peak"] / r["fillPremium"], 3) if r["fillPremium"] else None
+            live = dict(done)
+        else:
+            live = TwoXTracker._public(r, "open")
+            live["last"] = r.get("last")
+            live["peakMultiple"] = round(r["peak"] / r["fillPremium"], 3) if r["fillPremium"] else None
+        if r.get("_tgt"):
+            live["targets"] = {k: dict(v) for k, v in r["_tgt"].items()}
+            live["peakAfterSignal"] = round(r["_peakAll"] / r["fillPremium"], 3) if r["fillPremium"] else None
         return live
 
     newest = list(reversed(t.signals))
+
+    def latest(keep) -> list[dict[str, Any]]:
+        return [view(r) for r in [r for r in newest if keep(r)][:limit]]
+
+    def is_type(et: str):
+        return lambda r: r.get("grade") == "2X" and et in (r.get("entryTypes") or [])
+
+    # Separate lists, each trimmed on its own, so a burst of one type never hides another.
     return {
         "date": t._day,
-        "twoXRows": [view(r) for r in newest if r.get("grade") == "2X"][:limit],
-        "recentRows": [view(r) for r in newest[:limit]],
+        "twoXRows": latest(lambda r: r.get("grade") == "2X"),
+        "bookRows": latest(lambda r: bool(r.get("books"))),       # what the paper books took
+        "breakoutRows": latest(is_type("breakout")),
+        "withDayRows": latest(is_type("with_day")),
+        "recentRows": latest(lambda r: True),
         "status": t.status(),
     }
 
@@ -610,6 +827,12 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
             "lowWindowMinutes": p.low_window_minutes,
             "window": f"{p.start_hm}-{p.end_hm}",
             "twoXShape": "breakout (launch through the premium's own day high)",
+            "entryTypes": f"breakout; with the day (index >= {p.with_day_min_index_pct:g}% our way since the open)",
+            "books": (
+                "one paper book per entry type and exit (trail / sell at +50 % / sell at 2x), "
+                f"one trade at a time, each stops for the day at -Rs {p.daily_stop_inr:,.0f}"
+            ),
+            "dailyStopInr": p.daily_stop_inr,
             "stopPct": p.stop_pct,
             "exit": f"keep {int(p.trail_keep * 100)}% of the gain from +{p.trail_arm_pct:g}%, "
                     f"owner ratchet from +{p.ratchet_from_pct:g}%, flat {p.flat_hm}",
@@ -621,4 +844,6 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
         out["today"] = {k: st[k] for k in ("date", "strikesWatched", "signals", "byShape")}
         out["today"]["open"] = len(st["open"])
         out["today"]["twoX"] = st["summary"]["twoX"]
+        out["today"]["books"] = st["summary"]["books"]
+        out["today"]["byEntryType"] = st["byEntryType"]
     return out

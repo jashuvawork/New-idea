@@ -306,7 +306,7 @@ def test_contract_budget_cannot_buy_never_signals(side, monkeypatch):
     monkeypatch.setattr(tx, "_lot_and_budget", lambda sym, p: (65.0, 1000.0))   # 1 lot of 56 costs 3,640
     tr = TwoXTracker(_quiet_params())
     rows = _feed(tr, _key(side), _breakout_path(_t(10, 0))[:63])
-    assert rows == [] and tr._solo_busy_until == 0.0
+    assert rows == [] and all(b["busy"] == 0.0 for b in tr._books.values())
 
 
 @pytest.mark.parametrize("side", SIDES)
@@ -316,8 +316,8 @@ def test_breakout_with_zero_lots_under_risk_limit_is_watch_and_keeps_slot_free(s
     rows = _feed(tr, _key(side), _breakout_path(_t(10, 0))[:63])
     s = [r for r in rows if r["status"] == "signal"][0]
     assert s["shape"] == "breakout" and s["lots"] == 0
-    assert s["grade"] == "WATCH" and s["solo"] is False
-    assert tr._solo_busy_until == 0.0
+    assert s["grade"] == "WATCH" and s["solo"] is False and s["books"] == {}
+    assert all(b["busy"] == 0.0 for b in tr._books.values())
 
 
 @pytest.mark.parametrize("side", SIDES)
@@ -336,3 +336,269 @@ def test_live_greeks_lookup_uses_system_snapshot_math(side):
         rows += tr.observe(when, [{"key": _key(side), "premium": px, "spot": 25000.0}], lookup)
     s = [r for r in rows if r["status"] == "signal"][0]
     assert s["indexPtsTo2x"] is not None and s["indexPtsTo2x"] > 0
+
+
+# ----------------------------------------------------------------- with-the-day entry + target exits
+def _feed_open(tr, key, path, *, spot, index_open, **extra):
+    out = []
+    for when, px in path:
+        out += tr.observe(
+            when, [{"key": key, "premium": px, "spot": spot, **extra}], None,
+            (lambda sym: index_open) if index_open is not None else None,
+        )
+    return out
+
+
+def _sgn(side):
+    return 1.0 if side == "CALL" else -1.0
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_with_day_entry_grades_2x_when_index_moved_our_way(side):
+    """CALL with index +1 % since open / PUT with index -1 %: launch below day high still grades 2X."""
+    tr = TwoXTracker(_quiet_params())
+    rows = _feed_open(tr, _key(side), _breakout_path(_t(10, 0))[:63],
+                      spot=25000.0 * (1 + 0.01 * _sgn(side)), index_open=25000.0, sessionPeak=90.0)
+    s = [r for r in rows if r["status"] == "signal"][0]
+    assert s["shape"] != "breakout"
+    assert s["entryTypes"] == ["with_day"] and s["grade"] == "2X"
+    # its own book takes it; the original breakout book (solo) does not
+    assert s["books"] == {"with_day": ["trail", "50", "100"]} and s["solo"] is False
+    assert s["indexFromOpenPct"] == pytest.approx(1.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_with_day_not_given_against_the_day_or_below_threshold(side):
+    for move in (-0.01, 0.005):          # against the day; our way but only 0.5 %
+        tr = TwoXTracker(_quiet_params())
+        rows = _feed_open(tr, _key(side), _breakout_path(_t(10, 0))[:63],
+                          spot=25000.0 * (1 + move * _sgn(side)), index_open=25000.0, sessionPeak=90.0)
+        s = [r for r in rows if r["status"] == "signal"][0]
+        assert s["entryTypes"] == [] and s["grade"] == "WATCH" and s["solo"] is False and s["books"] == {}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_no_index_open_means_no_with_day_but_breakout_still_2x(side):
+    tr = TwoXTracker(_quiet_params())
+    rows = _feed_open(tr, _key(side), _breakout_path(_t(10, 0))[:63], spot=25300.0, index_open=None)
+    s = [r for r in rows if r["status"] == "signal"][0]
+    assert s["entryTypes"] == ["breakout"] and s["indexFromOpenPct"] is None and s["grade"] == "2X"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_breakout_and_with_day_both_listed(side):
+    tr = TwoXTracker(_quiet_params())
+    rows = _feed_open(tr, _key(side), _breakout_path(_t(10, 0))[:63],
+                      spot=25000.0 * (1 + 0.012 * _sgn(side)), index_open=25000.0)
+    s = [r for r in rows if r["status"] == "signal"][0]
+    assert s["entryTypes"] == ["breakout", "with_day"]
+    assert s["ranFromLowPct"] == pytest.approx((56.0 / 48.0 - 1) * 100, abs=0.1)
+    assert not any(k.startswith("_") for k in s)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_targets_50_and_2x_hit_and_peak_after_main_exit(side):
+    """Main exit locks profit at 110; +50 % target hit at 85, 2x target hit at 121; followed to 15:15."""
+    tr = TwoXTracker(_quiet_params())
+    path = _breakout_path(_t(10, 0)) + [(_t(11, 0), 105.0), (_t(15, 15), 100.0)]
+    rows = _feed(tr, _key(side), path)
+    closed = [r for r in rows if r["status"] == "closed"][0]
+    assert closed["exit"]["reason"] == "profit_lock" and closed["resultPct"] < 100.0
+    fol = [r for r in rows if r["status"] == "followup"]
+    assert len(fol) == 1
+    f = fol[0]
+    assert f["targets"]["50"]["reason"] == "target" and f["targets"]["50"]["resultPct"] == 50.0
+    assert f["targets"]["100"]["reason"] == "target" and f["targets"]["100"]["resultPct"] == 100.0
+    assert f["peakAfterSignal"] == pytest.approx(121.0 / 56.28, rel=1e-3) and f["reached2x"] is True
+    assert f["targets"]["100"]["pnlSizedInr"] > f["targets"]["50"]["pnlSizedInr"] > 0
+    assert not any(k.startswith("_") for k in f)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_targets_stop_and_flat(side):
+    tr = TwoXTracker(_quiet_params())
+    path = _breakout_path(_t(10, 0))[:63] + [(_t(10, 40), 41.0), (_t(15, 15), 70.0)]
+    f = [r for r in _feed(tr, _key(side), path) if r["status"] == "followup"][0]
+    assert f["targets"]["50"]["reason"] == "stop" and f["targets"]["100"]["reason"] == "stop"
+    assert f["targets"]["50"]["resultPct"] < 0
+    tr2 = TwoXTracker(_quiet_params())
+    path2 = _breakout_path(_t(10, 0))[:63] + [(_t(12, 0), 70.0), (_t(15, 15), 66.0)]
+    f2 = [r for r in _feed(tr2, _key(side), path2) if r["status"] == "followup"][0]
+    assert f2["targets"]["50"]["reason"] == "flat_15_15"
+    assert f2["targets"]["50"]["resultPct"] == pytest.approx((66.0 / 56.28 - 1) * 100, abs=0.01)
+
+
+def test_watch_signals_are_not_followed_for_targets():
+    tr = TwoXTracker(_quiet_params())
+    path = _breakout_path(_t(10, 0))[:63] + [(_t(15, 15), 60.0)]
+    rows = _feed(tr, _key("CALL"), path, sessionPeak=90.0)
+    assert [r["grade"] for r in rows if r["status"] == "signal"] == ["WATCH"]
+    assert not [r for r in rows if r["status"] == "followup"]
+
+
+def test_target_books_one_at_a_time_slot_frees_after_target():
+    tr = TwoXTracker(_quiet_params())
+    a, b = _key("CALL"), "SENSEX:PUT:80000"
+    out = []
+    for when, px in _breakout_path(_t(10, 0))[:63]:           # both signal at 10:31
+        out += tr.observe(when, [{"key": a, "premium": px}, {"key": b, "premium": px}])
+    sig = [r for r in out if r["status"] == "signal"]
+    assert len(sig) == 2
+    assert [r["books"] for r in sig] == [{"breakout": ["trail", "50", "100"]}, {}]
+    out += tr.observe(_t(10, 40), [{"key": a, "premium": 90.0}, {"key": b, "premium": 90.0}])   # +50 % hit
+    assert tr._books[("breakout", "50")]["busy"] < float("inf")
+    assert tr._books[("breakout", "100")]["busy"] == float("inf")
+    assert tr._books[("breakout", "50")]["dayPnl"] > 0
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_entry_type_books_do_not_crowd_each_other(side):
+    """A with-day trade open in its own book never stops the breakout book from taking a breakout."""
+    tr = TwoXTracker(_quiet_params())
+    wd, bo = _key(side), "SENSEX:" + side + ":80000"
+    out = []
+    spot = 25000.0 * (1 + 0.01 * _sgn(side))
+    for when, px in _breakout_path(_t(10, 0))[:63]:
+        # with-day-only strike first (its day high is 90, so no breakout), then a breakout strike
+        cs = [{"key": wd, "premium": px, "spot": spot, "sessionPeak": 90.0},
+              {"key": bo, "premium": px, "spot": spot}]
+        out += tr.observe(when, cs, None, lambda sym: 25000.0)
+    sig = {r["key"]: r for r in out if r["status"] == "signal"}
+    assert len(sig) == 2 and sig[wd]["signalAt"] == sig[bo]["signalAt"]
+    assert sig[wd]["books"] == {"with_day": ["trail", "50", "100"]}
+    assert sig[bo]["entryTypes"] == ["breakout", "with_day"]
+    assert sig[bo]["books"] == {"breakout": ["trail", "50", "100"]} and sig[bo]["solo"] is True
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_daily_stop_closes_a_book_for_the_day(side):
+    """Once a book's realised loss today reaches the daily stop it takes nothing new; other books go on."""
+    tr = TwoXTracker(TwoXParams(daily_stop_inr=500.0))
+    k1, k2 = _key(side), "SENSEX:" + side + ":80000"
+    rows = _feed(tr, k1, _breakout_path(_t(10, 0))[:63] + [(_t(10, 40), 41.0)])     # stopped out
+    first = [r for r in rows if r["status"] == "closed"][0]
+    assert first["exit"]["reason"] == "stop" and first["pnlSizedInr"] < -500.0
+    assert tr._books[("breakout", "trail")]["dayPnl"] < -500.0
+    later = [(w.replace(hour=11), px) for w, px in _breakout_path(_t(10, 0))[:63]]
+    rows2 = _feed(tr, k2, later)
+    s = [r for r in rows2 if r["status"] == "signal"][0]
+    assert s["grade"] == "2X" and s["books"] == {} and s["solo"] is False
+    assert tr._books[("with_day", "trail")]["busy"] == 0.0           # untouched book still free
+    tr.observe(_t(9, 20).replace(day=_t(9, 20).day + 1), [])          # next day: books reset
+    assert tr._books[("breakout", "trail")] == {"busy": 0.0, "dayPnl": 0.0}
+
+
+def test_daily_stop_follows_live_capital_book():
+    from mock_defaults import settings_mock
+
+    s = settings_mock(daily_loss_stop_capital_pct=0.25, max_sizing_capital_inr=17000.0)
+    assert tx.params_from_settings(s).daily_stop_inr == pytest.approx(4250.0)
+    s0 = settings_mock(daily_loss_stop_capital_pct=0.0, daily_loss_stop_inr=0.0)
+    assert tx.params_from_settings(s0).daily_stop_inr == TwoXParams().daily_stop_inr
+
+
+def test_summary_books_per_entry_type_and_exit():
+    rows = []
+    for side in SIDES:
+        tr = TwoXTracker(_quiet_params())
+        path = _breakout_path(_t(10, 0)) + [(_t(15, 15), 100.0)]
+        rows += _feed_open(tr, _key(side), path, spot=25000.0 * (1 + 0.01 * _sgn(side)), index_open=25000.0)
+    out = summarize(rows)
+    for et in ("breakout", "with_day"):
+        assert out["books"][et]["50"]["hitTarget"] == 2 and out["books"][et]["100"]["hitTarget"] == 2
+        assert out["books"][et]["trail"]["closed"] == 2 and out["books"][et]["trail"]["wins"] == 2
+    assert out["twoX"]["oneAtATime"] == out["books"]["breakout"]["trail"]
+    assert out["targetsEverySignal"]["100"]["hitTarget"] == 2
+    assert out["byEntryType"]["breakout"]["signals"] == 2 and out["byEntryType"]["with_day"]["reached2x"] == 2
+    assert out["twoX"]["reached2xAfterSignal"] == 2
+
+
+def test_summary_books_exist_before_any_trade():
+    out = summarize([])
+    assert set(out["books"]) == {"breakout", "with_day"}
+    assert set(out["books"]["breakout"]) == {"trail", "50", "100"}
+    assert out["books"]["with_day"]["50"]["closed"] == 0
+
+
+def test_live_view_rows_carry_targets_and_module_passes_index_open(monkeypatch):
+    tx.reset_for_tests()
+    monkeypatch.setattr(tx, "params_from_settings", lambda settings=None: _quiet_params())
+    monkeypatch.setattr(tx, "enabled", lambda settings=None: True)
+    import app.engines.index_tick_helpers as ith
+
+    monkeypatch.setattr(ith, "resolve_index_session", lambda sym, snap=None: {"open": 25000.0})
+    for when, px in _breakout_path(_t(10, 0))[:63]:
+        tx.observe_tape_batch(when, [{"key": _key("PUT"), "premium": px, "spot": 24700.0}])
+    view = tx.live_view()
+    r = view["twoXRows"][0]
+    assert r["entryTypes"] == ["breakout", "with_day"]
+    assert set(r["targets"]) == {"50", "100"} and r["peakAfterSignal"] == pytest.approx(1.0)
+    assert view["bookRows"] == view["breakoutRows"] == view["withDayRows"] == [r]
+    assert r["books"] == {"breakout": ["trail", "50", "100"], "with_day": ["trail", "50", "100"]}
+    st = tx.status_summary()
+    assert "books" in st["today"] and st["today"]["byEntryType"]["with_day"] == 1
+    assert st["rule"]["dailyStopInr"] == _quiet_params().daily_stop_inr
+    assert "with the day" in st["rule"]["entryTypes"]
+    tx.reset_for_tests()
+
+
+def test_index_open_lookup_failure_is_safe():
+    tr = TwoXTracker(_quiet_params())
+
+    def boom(sym):
+        raise RuntimeError("no tape")
+
+    rows = []
+    for when, px in _breakout_path(_t(10, 0))[:63]:
+        rows += tr.observe(when, [{"key": _key("CALL"), "premium": px, "spot": 25300.0}], None, boom)
+    s = [r for r in rows if r["status"] == "signal"][0]
+    assert s["entryTypes"] == ["breakout"] and s["indexFromOpenPct"] is None
+
+
+def test_module_reloads_settings_at_new_session(monkeypatch):
+    tx.reset_for_tests()
+    monkeypatch.setattr(tx, "enabled", lambda settings=None: True)
+    calls = []
+
+    def fake(settings=None):
+        calls.append(1)
+        return TwoXParams(daily_stop_inr=1000.0 * len(calls))
+
+    monkeypatch.setattr(tx, "params_from_settings", fake)
+    tx.observe_tape_batch(_t(10, 0), [])
+    tx.observe_tape_batch(_t(10, 1), [])
+    assert len(calls) == 2 and tx._instance().p.daily_stop_inr == 2000.0   # created, then once for the day
+    tx.observe_tape_batch(_t(10, 0).replace(day=_t(10, 0).day + 1), [])
+    assert len(calls) == 3 and tx._instance().p.daily_stop_inr == 3000.0
+    tx.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_live_view_lists_are_trimmed_per_type(side, monkeypatch):
+    """Many with-day rows must not push the breakout rows out of the breakout list."""
+    tx.reset_for_tests()
+    monkeypatch.setattr(tx, "params_from_settings", lambda settings=None: _quiet_params())
+    monkeypatch.setattr(tx, "enabled", lambda settings=None: True)
+    import app.engines.index_tick_helpers as ith
+
+    monkeypatch.setattr(ith, "resolve_index_session", lambda sym, snap=None: {"open": 25000.0})
+    spot = 25000.0 * (1 + 0.01 * _sgn(side))
+    keys = [f"NIFTY:{side}:{25000 + 50 * i}" for i in range(6)]
+    for when, px in _breakout_path(_t(10, 0))[:63]:
+        cs = [{"key": k, "premium": px, "spot": spot, "sessionPeak": 90.0} for k in keys[1:]]   # with-day only
+        cs.insert(0, {"key": keys[0], "premium": px, "spot": spot})                            # breakout
+        tx.observe_tape_batch(when, cs)
+    view = tx.live_view(limit=3)
+    assert len(view["twoXRows"]) == 3 and len(view["withDayRows"]) == 3
+    assert [r["key"] for r in view["breakoutRows"]] == [keys[0]]
+    # the breakout strike is also with the day and comes first, so it fills both books
+    assert [r["key"] for r in view["bookRows"]] == [keys[0]]
+    assert view["bookRows"][0]["books"] == {"breakout": ["trail", "50", "100"], "with_day": ["trail", "50", "100"]}
+    tx.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_zero_daily_stop_means_no_stop_not_no_trades(side):
+    tr = TwoXTracker(TwoXParams(daily_stop_inr=0.0))
+    s = [r for r in _feed(tr, _key(side), _breakout_path(_t(10, 0))[:63]) if r["status"] == "signal"][0]
+    assert s["books"] == {"breakout": ["trail", "50", "100"]} and s["solo"] is True
