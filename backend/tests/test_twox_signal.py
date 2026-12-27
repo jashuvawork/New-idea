@@ -602,3 +602,42 @@ def test_zero_daily_stop_means_no_stop_not_no_trades(side):
     tr = TwoXTracker(TwoXParams(daily_stop_inr=0.0))
     s = [r for r in _feed(tr, _key(side), _breakout_path(_t(10, 0))[:63]) if r["status"] == "signal"][0]
     assert s["books"] == {"breakout": ["trail", "50", "100"]} and s["solo"] is True
+
+
+# ----------------------------------------------------------------- archived-strike rows (stale index price)
+def _feed_archived(tr, side, live_spot, archived_spot, *, live_every=1):
+    """Contract under test arrives as an archived-strike fallback row; a live row of the same
+    index (another strike) carries the true index price every `live_every` batches."""
+    out = []
+    for n, (when, px) in enumerate(_breakout_path(_t(10, 0))[:63]):
+        cs = [{"key": _key(side), "premium": px, "spot": archived_spot, "sessionPeak": 90.0,
+               "archivedTickFallback": True}]
+        if live_spot is not None and n % live_every == 0:
+            cs.append({"key": "NIFTY:" + side + ":30000", "premium": 1.0, "spot": live_spot})
+        out += tr.observe(when, cs, None, lambda sym: 25000.0)
+    return [r for r in out if r["status"] == "signal" and r["key"] == _key(side)][0]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_archived_row_stale_index_price_is_ignored(side):
+    """Archived row says the index is 1.2 % our way, live rows say flat -> no with-day."""
+    tr = TwoXTracker(_quiet_params())
+    s = _feed_archived(tr, side, live_spot=25000.0, archived_spot=25000.0 * (1 + 0.012 * _sgn(side)))
+    assert s["indexSpot"] == 25000.0 and s["indexFromOpenPct"] == pytest.approx(0.0)
+    assert s["entryTypes"] == [] and s["grade"] == "WATCH"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_archived_row_uses_recent_live_index_price(side):
+    """No live row in this batch, but one 30 s ago -> its price is used (here: with the day)."""
+    tr = TwoXTracker(_quiet_params())
+    live = 25000.0 * (1 + 0.01 * _sgn(side))
+    s = _feed_archived(tr, side, live_spot=live, archived_spot=25000.0, live_every=2)   # batches are 30 s apart
+    assert s["indexSpot"] == pytest.approx(live) and s["entryTypes"] == ["with_day"]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_no_live_index_price_means_no_with_day(side):
+    tr = TwoXTracker(_quiet_params())
+    s = _feed_archived(tr, side, live_spot=None, archived_spot=25000.0 * (1 + 0.012 * _sgn(side)))
+    assert s["indexSpot"] == 0.0 and s["indexFromOpenPct"] is None and s["entryTypes"] == []

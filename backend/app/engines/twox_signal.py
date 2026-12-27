@@ -268,6 +268,7 @@ class TwoXTracker:
         self.signals: list[dict[str, Any]] = []
         self.closed: list[dict[str, Any]] = []
         self.followups: list[dict[str, Any]] = []
+        self._live_spot: dict[str, tuple[float, float]] = {}    # symbol -> (epoch s, index price)
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -297,6 +298,12 @@ class TwoXTracker:
                 continue
             prices[key] = px
             meta[key] = c
+            # Index price from live chain rows only. Archived-strike fallback rows keep the index
+            # price from when the strike was archived (can be hours old), so it is never used.
+            if not c.get("archivedTickFallback"):
+                spot = _num(c.get("spot"))
+                if spot > 0:
+                    self._live_spot[key.split(":")[0]] = (ts, spot)
         # 1) follow open signals first (a strike can re-signal only after its last one closes)
         for key in list(self._open):
             row = self._open[key]
@@ -411,7 +418,7 @@ class TwoXTracker:
             except Exception:
                 greeks = {}
         pts2x = index_points_to_double(fill, greeks.get("delta", 0.0), greeks.get("gamma", 0.0))
-        spot = _num(c.get("spot"))
+        spot = self._index_spot(sym, ts)
         late = gap > p.max_fill_gap_pct
         risk_lot = max(fill - stop, 1e-6) * lot
         lots = int(min(p.risk_per_trade_inr // risk_lot, budget // (fill * lot))) if fill > 0 else 0
@@ -490,6 +497,13 @@ class TwoXTracker:
                 b = self._books[(et, plan)]
                 b["busy"] = now.timestamp()
                 b["dayPnl"] += pnl
+
+    def _index_spot(self, sym: str, ts: float, max_age_s: float = 60.0) -> float:
+        """Latest live index price for the symbol (0 when none in the last minute)."""
+        seen = self._live_spot.get(sym)
+        if seen is None or ts - seen[0] > max_age_s:
+            return 0.0
+        return seen[1]
 
     @staticmethod
     def _index_open(sym: str, index_open_for: Any, opens: Optional[dict[str, float]]) -> float:
