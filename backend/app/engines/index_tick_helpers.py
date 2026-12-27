@@ -112,9 +112,16 @@ def record_index_session_extreme(
             "hiAt": current,
             "loAt": current,
             "startedAt": current,
+            # Crosses of the open are only known when the tape saw the open itself; a later
+            # first tick (restart without a saved file) waits for the candle recount.
+            "openCrosses": 0 if minutes < _CASH_OPEN_MINUTES + 2 else None,
+            "closeSide": 0,
+            "minKey": current.hour * 60 + current.minute,
+            "minLast": price,
         }
         _mark_extremes_dirty()
         return
+    _track_open_cross(ext, price, current)
     if price > float(ext["hi"]):
         ext["hi"] = price
         ext["hiAt"] = current
@@ -126,6 +133,45 @@ def record_index_session_extreme(
     ext["last"] = price
     if _persist_dirty:
         persist_index_session_extremes()
+
+
+def _open_side(close: float, day_open: float) -> int:
+    if day_open <= 0 or close <= 0 or close == day_open:
+        return 0
+    return 1 if close > day_open else -1
+
+
+def count_open_crosses(closes: list[float], day_open: float) -> tuple[int, int]:
+    """How often consecutive 1-minute closes switched sides of ``day_open``.
+
+    Returns ``(crosses, side of the last close)``; a close exactly at the open keeps the
+    previous side. Used for the flat-day stand-aside (going-nowhere day read).
+    """
+    crosses, side = 0, 0
+    for close in closes:
+        s = _open_side(float(close or 0), float(day_open or 0))
+        if not s:
+            continue
+        if side and s != side:
+            crosses += 1
+        side = s
+    return crosses, side
+
+
+def _track_open_cross(ext: dict[str, Any], price: float, current: Any) -> None:
+    """Close the previous minute on the first tick of a new one and count open crosses."""
+    key = current.hour * 60 + current.minute
+    prev_key = ext.get("minKey")
+    if prev_key is not None and key != prev_key:
+        s = _open_side(float(ext.get("minLast") or 0), float(ext.get("open") or 0))
+        if s:
+            prev_side = int(ext.get("closeSide") or 0)
+            if prev_side and s != prev_side and ext.get("openCrosses") is not None:
+                ext["openCrosses"] = int(ext["openCrosses"]) + 1
+                _mark_extremes_dirty()
+            ext["closeSide"] = s
+    ext["minKey"] = key
+    ext["minLast"] = price
 
 
 # ------------------------------------------------------------- restart survival
@@ -152,7 +198,7 @@ def _ser(v: Any) -> Any:
 def _serialize_extreme(ext: dict[str, Any]) -> dict[str, Any]:
     keys = (
         "date", "open", "hi", "lo", "last", "fromCashOpen", "hiAt", "loAt", "startedAt",
-        "openSource",
+        "openSource", "openCrosses", "closeSide",
     )
     return {k: _ser(ext.get(k)) for k in keys if k in ext}
 
@@ -315,6 +361,14 @@ def merge_index_session_extremes_from_candles(
             # The tape started after 09:16 (restart without a saved file): its "open"
             # is a later tick, not today's cash open.
             ext["open"], ext["openSource"] = c_open, "candles"
+    # Recount open crosses from completed 1-minute closes (authoritative after a restart or
+    # a WebSocket gap). The minute still forming is left to the tick tracker.
+    cur_key = current.hour * 60 + current.minute
+    done = [r[4] for r in rows if r[0].hour * 60 + r[0].minute < cur_key]
+    if done and float(ext.get("open") or 0) > 0:
+        crosses, side = count_open_crosses(done, float(ext["open"]))
+        ext["openCrosses"], ext["closeSide"] = crosses, side
+        ext["minKey"], ext["minLast"] = cur_key, float(ext.get("last") or rows[-1][4])
     ext["candleSyncedAt"] = current
     _mark_extremes_dirty()
     persist_index_session_extremes(force=True)
@@ -345,6 +399,7 @@ def index_session_extremes_summary() -> dict[str, Any]:
             "firstExtreme": first,
             "restoredAfterRestart": bool(ext.get("restored")),
             "openSource": ext.get("openSource") or "tick",
+            "openCrosses": ext.get("openCrosses"),
             "candleSyncedAt": _ser(synced),
         }
     return out
