@@ -262,6 +262,15 @@ def _process_status() -> dict:
         return {"error": str(exc)[:200]}
 
 
+def _entry_sides_flag(settings) -> dict:
+    try:
+        from app.engines.entry_side_pause import entry_sides_summary
+
+        return entry_sides_summary(settings)
+    except Exception as exc:  # HUD only — never break the status route
+        return {"error": str(exc)[:120]}
+
+
 @router.get("/health")
 async def health():
     from app.loop_watchdog import watchdog_status
@@ -419,6 +428,7 @@ async def deployment_status():
             "explosionReentryCooldownSeconds": settings.explosion_reentry_cooldown_seconds,
             "explosionEmergencyCooldownSeconds": settings.explosion_emergency_cooldown_seconds,
             "useUpstoxCapital": settings.use_upstox_capital_for_sizing,
+            "entrySides": _entry_sides_flag(settings),
             "minOptionPremiumInr": settings.min_option_premium_inr,
             "maxOptionPremiumInr": settings.max_option_premium_inr,
             "sensexMinOptionPremiumInr": settings.sensex_min_option_premium_inr,

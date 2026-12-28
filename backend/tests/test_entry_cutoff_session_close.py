@@ -22,6 +22,9 @@ from app.engines.session_close_guard import live_session_close_force_exit_applie
 from app.models.schemas import Side
 from tests.mock_defaults import settings_mock
 
+# These tests cover PUT entry logic too: run with both sides allowed (entry_sides_csv).
+pytestmark = pytest.mark.usefixtures("allow_both_entry_sides")
+
 IST = ZoneInfo("Asia/Kolkata")
 SIDES = [("NIFTY", Side.CALL, 25850.0), ("SENSEX", Side.PUT, 83600.0)]
 

@@ -26,6 +26,9 @@ from app.models.schemas import (
     SymbolSnapshot,
 )
 
+# These tests cover PUT entry logic too: run with both sides allowed (entry_sides_csv).
+pytestmark = pytest.mark.usefixtures("allow_both_entry_sides")
+
 IST = ZoneInfo("Asia/Kolkata")
 
 

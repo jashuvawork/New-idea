@@ -2470,6 +2470,12 @@ class Settings(BaseSettings):
     explosion_high_premium_threshold_inr: float = 90.0
     explosion_high_premium_lot_cap: int = 15
 
+    # Sides the bot may open (CE / PE, one rule for both): "CALL,PUT" = both, "CALL" pauses PUT
+    # entries. Dec 28 2026 owner: live CALLs only, PUTs paused (real trades Nov 02-Dec 24: PUT
+    # 17 trades -Rs 46,349; CALL 40 trades +Rs 1,63,618). Exits are never touched. See
+    # engines/entry_side_pause.py; /api/deployment/status flags.entrySides.
+    entry_sides_csv: str = "CALL"
+
     # Directional lock — off by default (#676 pad book does not sticky-lock CE↔PE; flip uses index/breadth gates only).
     directional_side_lock_enabled: bool = False
     directional_sticky_per_symbol: bool = True

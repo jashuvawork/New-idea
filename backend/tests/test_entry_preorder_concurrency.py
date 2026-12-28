@@ -26,6 +26,10 @@ from app.models.schemas import (
     SymbolSnapshot,
 )
 from tests.mock_defaults import profit_gate_stub
+import pytest
+
+# These tests cover PUT entry logic too: run with both sides allowed (entry_sides_csv).
+pytestmark = pytest.mark.usefixtures("allow_both_entry_sides")
 
 
 IST = ZoneInfo("Asia/Kolkata")

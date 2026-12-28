@@ -301,6 +301,26 @@ def _exclude_preorder_rejected_candidates(
     return kept
 
 
+def _exclude_paused_side_candidates(
+    candidates: list[EntryCandidate], settings: Any = None,
+) -> list[EntryCandidate]:
+    """Drop candidates on a paused side (entry_sides_csv) before ranking, CE and PE alike.
+
+    Done here, not at the order, so the bot ranks the best allowed-side pick instead of
+    selecting a paused one and being rejected at preorder.
+    """
+    from app.engines.entry_side_pause import entry_side_paused
+
+    kept: list[EntryCandidate] = []
+    for candidate in candidates:
+        paused, reason = entry_side_paused(candidate.side, settings)
+        if paused:
+            _record_selector_gate_rejection(candidate, reason, stage="SELECTOR_FILTER")
+            continue
+        kept.append(candidate)
+    return kept
+
+
 def _building_aligned_ict_alert_ok(
     alert: dict[str, Any],
     snap: SymbolSnapshot,
@@ -2129,6 +2149,7 @@ def find_best_entry(
     # generation, before every promotion/risk-quality filter and final ranking.
     # Unlike the established loss cooldown, ELITE/high-mover paths cannot bypass it.
     candidates = _exclude_preorder_rejected_candidates(candidates)
+    candidates = _exclude_paused_side_candidates(candidates, settings)
     try:
         from app.engines.open_setup_guards import filter_daily_entry_candidates
 

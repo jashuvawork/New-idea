@@ -35,6 +35,9 @@ from app.models.schemas import (
 )
 from app.services.radar_archive import read_archive_entries, record_top_radars
 
+# These tests cover PUT entry logic too: run with both sides allowed (entry_sides_csv).
+pytestmark = pytest.mark.usefixtures("allow_both_entry_sides")
+
 
 @pytest.fixture(autouse=True)
 def _allow_nifty_itm_for_this_module(monkeypatch):
