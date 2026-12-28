@@ -487,6 +487,12 @@ async def place_entry_order(
     tag: str = "nq_auto_entry",
 ) -> dict[str, Any]:
     """Place intraday BUY for an option leg."""
+    from app.engines.entry_side_pause import entry_side_paused
+
+    # Last stop before the broker (auto and manual paths): a paused side never sends a BUY.
+    paused, reason = entry_side_paused(side)
+    if paused:
+        raise UpstoxError(f"{reason}: new {getattr(side, 'value', side)} entries are paused (ENTRY_SIDES_CSV)")
     instrument_key, expiry, lot_size = await resolve_instrument_key(client, snap, strike, side)
     quantity = lots * lot_size
     if quantity <= 0:
