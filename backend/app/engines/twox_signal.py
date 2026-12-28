@@ -40,6 +40,12 @@ The exit plan followed for every signal (paper only):
   peak minus 10 % of the buy price;
 * flat at ``flat_hm``.
 
+Launches are scanned from ``start_hm`` (09:15; a launch needs ``low_window_minutes`` of prices,
+so the first come about 09:30). A breakout / with-day launch before ``early_until_hm`` (10:00)
+goes to its own ``early`` books (``earlyKinds`` keeps its kinds), so the morning is covered without
+displacing the 10:00+ books: on the 37 days, mixing them in cut the breakout +50 % book from
++Rs 52.8k to +Rs 26.8k.
+
 Paper books (on-time 2X signals only): one per entry type (``breakout``; ``with_day`` = the
 index already >= ``with_day_min_index_pct`` % our way since the 09:15 open) and exit plan
 (trail / sell at +50 % / sell at 2x), one trade at a time, each with its own daily loss stop
@@ -96,7 +102,11 @@ logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 EVENT = "TWOX_SIGNAL"
 SHAPES = ("breakout", "dip", "v", "flat_vertical", "fast", "day_low", "other")
-ENTRY_TYPES = ("breakout", "with_day", "gap_fade", "range_break")
+ENTRY_TYPES = ("breakout", "with_day", "gap_fade", "range_break", "early")
+# "best" = one trade at a time across NIFTY + SENSEX: the 10:00+ on-time 2X signal (breakout or
+# with-day, no skip rule) inside its index's premium band, nearest the money when several fire.
+BEST_BOOK = "best"
+BOOKS = (*ENTRY_TYPES, BEST_BOOK)
 OPEN_TYPES = ("gap_fade", "range_break")
 STRIKE_STEP = {"NIFTY": 50.0, "SENSEX": 100.0}
 OPEN_SOD = 9 * 3600 + 15 * 60                     # 09:15:00 IST, seconds of the day
@@ -107,8 +117,9 @@ class TwoXParams:
     launch_pct: float = 15.0
     low_window_minutes: float = 15.0
     min_premium: float = 8.0
-    start_hm: str = "10:00"
+    start_hm: str = "09:15"                 # launches need low_window_minutes of prices: first ~09:30
     end_hm: str = "15:00"
+    early_until_hm: str = "10:00"           # 2X launches before this go to their own "early" books
     flat_hm: str = "15:15"
     stop_pct: float = 25.0
     sensex_stop_cap_pts: float = 55.0
@@ -134,6 +145,15 @@ class TwoXParams:
     open_break_end_hm: str = "10:00"
     open_break_otm_steps: int = 1
     open_fill_wait_s: float = 30.0
+    # Best book (paper): premium band per index (37 days, owner Dec 28: NIFTY Rs 30-80, SENSEX
+    # Rs 100-300) and the sides it may buy (from entry_sides_csv, the live side setting).
+    best_bands: tuple[tuple[str, float, float], ...] = (("NIFTY", 30.0, 80.0), ("SENSEX", 100.0, 300.0))
+    best_sides: tuple[str, ...] = ("CALL", "PUT")
+    # Data gap: no launch on the first price after data_gap_s with no fresh data — the strike missing
+    # from the feed, or the index's whole chain frozen (no price change on any of its >=
+    # freeze_min_strikes strikes). The strike must dip and launch again.
+    data_gap_s: float = 60.0
+    freeze_min_strikes: int = 10
 
     @property
     def exit_plans(self) -> tuple[str, ...]:
@@ -182,6 +202,7 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         min_premium=float(getattr(s, "twox_signal_min_premium", d.min_premium)),
         start_hm=str(getattr(s, "twox_signal_start_hm", d.start_hm)),
         end_hm=str(getattr(s, "twox_signal_end_hm", d.end_hm)),
+        early_until_hm=str(getattr(s, "twox_signal_early_until_hm", d.early_until_hm)),
         stop_pct=float(getattr(s, "twox_signal_stop_pct", d.stop_pct)),
         max_fill_gap_pct=float(getattr(s, "twox_signal_max_fill_gap_pct", d.max_fill_gap_pct)),
         risk_per_trade_inr=float(getattr(s, "twox_signal_risk_per_trade_inr", d.risk_per_trade_inr)),
@@ -196,7 +217,46 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         ),
         open_setups=bool(getattr(s, "twox_signal_open_setups", d.open_setups)),
         open_gap_min_pct=float(getattr(s, "twox_signal_open_gap_min_pct", d.open_gap_min_pct)),
+        best_bands=parse_bands(getattr(s, "twox_signal_best_bands_csv", None), d.best_bands),
+        best_sides=_best_sides_from_settings(s, d.best_sides),
+        data_gap_s=float(getattr(s, "twox_signal_data_gap_s", d.data_gap_s)),
     )
+
+
+def parse_bands(csv: Any, default: tuple[tuple[str, float, float], ...]) -> tuple[tuple[str, float, float], ...]:
+    """ "NIFTY:30-80,SENSEX:100-300" -> (("NIFTY", 30, 80), ("SENSEX", 100, 300)); bad text -> default."""
+    if not isinstance(csv, str) or not csv.strip():
+        return default
+    out = []
+    try:
+        for part in csv.split(","):
+            if not part.strip():
+                continue
+            sym, rng = part.split(":", 1)
+            lo, hi = (float(x) for x in rng.split("-", 1))
+            if lo < 0 or hi <= lo:
+                return default
+            out.append((sym.strip().upper(), lo, hi))
+    except (TypeError, ValueError):
+        return default
+    return tuple(out) or default
+
+
+def _best_sides_from_settings(s: Any, default: tuple[str, ...]) -> tuple[str, ...]:
+    try:
+        from app.engines.entry_side_pause import allowed_entry_sides
+
+        return tuple(allowed_entry_sides(s)) or default
+    except Exception:
+        return default
+
+
+def in_best_band(p: TwoXParams, symbol: str, premium: float) -> bool:
+    """Premium inside the index's best-book band (lo inclusive, hi exclusive). No band: no."""
+    for sym, lo, hi in p.best_bands:
+        if sym == symbol:
+            return lo <= premium < hi
+    return False
 
 
 def _daily_stop_from_settings(s: Any, default: float) -> float:
@@ -310,7 +370,9 @@ def lots_for(p: TwoXParams, fill: float, stop: float, lot: float, budget: float)
 
 
 class _Strike:
-    __slots__ = ("hist", "mins", "day_high", "day_low", "first_ts", "prev", "armed_below")
+    __slots__ = (
+        "hist", "mins", "day_high", "day_low", "first_ts", "prev", "armed_below", "early_armed",
+    )
 
     def __init__(self) -> None:
         self.hist: deque[tuple[float, float]] = deque()   # (epoch s, premium), ~90 min kept
@@ -320,6 +382,7 @@ class _Strike:
         self.first_ts = 0.0
         self.prev = 0.0
         self.armed_below = True
+        self.early_armed = True    # own arming before early_until_hm, so 10:00+ launches are unchanged
 
 
 class TwoXTracker:
@@ -336,8 +399,10 @@ class TwoXTracker:
         self._follow_rows: dict[int, dict[str, Any]] = {}       # 2X rows followed to 15:15
         # One paper book per (entry type, exit plan): one trade at a time, own daily loss stop.
         self._books: dict[tuple[str, str], dict[str, float]] = {
-            (et, plan): {"busy": 0.0, "dayPnl": 0.0} for et in ENTRY_TYPES for plan in self.p.exit_plans
+            (et, plan): {"busy": 0.0, "dayPnl": 0.0} for et in BOOKS for plan in self.p.exit_plans
         }
+        self.data_gaps = 0                                      # launches refused: first price after a gap
+        self._chain_moved: dict[str, float] = {}                # symbol -> last batch with a price change
         self.signals: list[dict[str, Any]] = []
         self.closed: list[dict[str, Any]] = []
         self.followups: list[dict[str, Any]] = []
@@ -412,6 +477,8 @@ class TwoXTracker:
         #    even one lot of (deep ITM, often stale prices) are tracked but never signal.
         sizing: dict[str, tuple[float, float]] = {}
         opens: dict[str, float] = {}
+        new_rows: list[dict[str, Any]] = []
+        frozen = self._chain_resumed(prices, ts)
         for key, px in prices.items():
             st = self._strikes.get(key)
             if st is None:
@@ -421,14 +488,25 @@ class TwoXTracker:
                 st.day_low = _num(c.get("sessionLow")) or px
                 st.day_high = _num(c.get("sessionPeak"))
             row = None
-            if key not in self._open and self.p.start_hm <= hm <= self.p.end_hm:
+            # Data gap (CALL / PUT alike): the strike missing from the feed for data_gap_s, or its
+            # index's chain just resumed after a freeze. This first new price only updates the
+            # strike; it can never launch.
+            gap_s = self.p.data_gap_s
+            stale = gap_s > 0 and (
+                key.split(":", 1)[0] in frozen or (bool(st.hist) and ts - st.hist[-1][0] > gap_s)
+            )
+            # Before early_until_hm a strike's followed row lives under "early:<key>", so a morning
+            # signal never stops the same strike from launching for the 10:00+ books.
+            okey = f"early:{key}" if hm < self.p.early_until_hm else key
+            if okey not in self._open and self.p.start_hm <= hm <= self.p.end_hm:
                 sym = key.split(":", 1)[0]
                 if sym not in sizing:
                     sizing[sym] = _lot_and_budget(sym, self.p)
                 lot, budget = sizing[sym]
                 if px * lot <= budget:
                     row = self._check_launch(
-                        key, st, px, ts, now, meta[key], greeks_for, lot, budget, index_open_for, opens
+                        key, st, px, ts, now, meta[key], greeks_for, lot, budget, index_open_for, opens,
+                        stale=stale,
                     )
             st.hist.append((ts, px))
             while st.hist and ts - st.hist[0][0] > 95 * 60:
@@ -440,12 +518,63 @@ class TwoXTracker:
             st.day_low = min(st.day_low, px) if st.day_low > 0 else px
             st.prev = px
             if row is not None:
-                self._open[key] = row
+                self._open[okey] = row
                 self.signals.append(row)
                 if row["grade"] == "2X":
                     self._follow_rows[id(row)] = row
-                out.append(self._public(row, "signal"))
+                new_rows.append(row)
+        self._pick_best(new_rows, ts)
+        out += [self._public(r, "signal") for r in new_rows]
         return out
+
+    def _chain_resumed(self, prices: Mapping[str, float], ts: float) -> set[str]:
+        """Indices whose chain moved again after data_gap_s with no price change on any of its
+        strikes (frozen feed). Needs freeze_min_strikes strikes in the batch to judge a chain."""
+        gap_s = self.p.data_gap_s
+        moved: dict[str, bool] = {}
+        count: dict[str, int] = {}
+        for key, px in prices.items():
+            sym = key.split(":", 1)[0]
+            count[sym] = count.get(sym, 0) + 1
+            st = self._strikes.get(key)
+            if st is None or st.prev != px:
+                moved[sym] = True
+        out: set[str] = set()
+        for sym, n in count.items():
+            if not moved.get(sym):
+                continue
+            last = self._chain_moved.get(sym)
+            if gap_s > 0 and last is not None and ts - last > gap_s and n >= self.p.freeze_min_strikes:
+                out.add(sym)
+            self._chain_moved[sym] = ts
+        return out
+
+    def _pick_best(self, rows: list[dict[str, Any]], ts: float) -> None:
+        """Best book: one trade at a time across both indices. Of the eligible signals in this
+        batch, the one nearest the money (CALL / PUT alike) goes to every free exit plan."""
+        cands = [r for r in rows if r.get("_best")]
+        if not cands:
+            return
+        cands.sort(key=lambda r: (abs(_num(r.get("otmPct"))) if r.get("otmPct") is not None else 99.0, r["key"]))
+        p = self.p
+        plans: list[str] = []
+        stopped = False
+        for plan in p.exit_plans:
+            b = self._books[(BEST_BOOK, plan)]
+            if p.daily_stop_inr > 0 and b["dayPnl"] <= -p.daily_stop_inr:
+                stopped = True
+                continue
+            if ts >= b["busy"]:
+                b["busy"] = float("inf")
+                plans.append(plan)
+        pick = cands[0]
+        if plans:
+            pick["books"][BEST_BOOK] = plans
+            for r in cands[1:]:
+                r["bestSkip"] = "not_best_pick"
+        else:
+            for r in cands:
+                r["bestSkip"] = "daily_stop" if stopped else "book_busy"
 
     def _check_launch(
         self,
@@ -460,6 +589,7 @@ class TwoXTracker:
         budget: float,
         index_open_for: Any = None,
         opens: Optional[dict[str, float]] = None,
+        stale: bool = False,
     ) -> Optional[dict[str, Any]]:
         p = self.p
         if ts - st.first_ts < p.low_window_minutes * 60.0 or not st.hist:
@@ -473,12 +603,22 @@ class TwoXTracker:
         if base < p.min_premium:
             return None
         trig = base * (1.0 + p.launch_pct / 100.0)
+        early_win = _hm(now) < p.early_until_hm
         if px < trig:
-            st.armed_below = True
+            if early_win:
+                st.early_armed = True
+            else:
+                st.armed_below = True
             return None
-        if not st.armed_below or st.prev >= trig:
+        if not (st.early_armed if early_win else st.armed_below) or st.prev >= trig:
             return None          # not a fresh touch: already above the launch level
-        st.armed_below = False
+        if early_win:
+            st.early_armed = False
+        else:
+            st.armed_below = False
+        if stale:
+            self.data_gaps += 1   # first price after a data gap: disarmed, must dip and launch again
+            return None
         day_high_before = st.day_high
         level = max(trig, day_high_before) if px > day_high_before > 0 else trig
         base_age = (ts - base_ts) / 60.0
@@ -536,6 +676,12 @@ class TwoXTracker:
             entry_types.append("breakout")
         if from_open is not None and from_open >= p.with_day_min_index_pct and shape != "fast":
             entry_types.append("with_day")
+        # Before early_until_hm (10:00) a breakout / with-day launch goes to its own "early" books,
+        # so the morning is covered without displacing the 10:00+ books. Its kinds stay on the row.
+        kinds = list(entry_types)
+        early = bool(kinds) and early_win
+        if early:
+            entry_types = ["early"]
         # Breakout books that need a big move (breakout_expensive_plans: trail, sell at 2x), CALL and
         # PUT the same: an option costing >= breakout_max_premium_pct % of the index needs a bigger
         # index move than a normal day gives to double (37 days: 4 % of those breakouts doubled, 45 %
@@ -545,13 +691,15 @@ class TwoXTracker:
         type_skip: dict[str, list[str]] = {}
         if (
             p.skip_rules
-            and "breakout" in entry_types
+            and "breakout" in kinds
             and p.breakout_max_premium_pct > 0
             and prem_pct is not None
             and prem_pct >= p.breakout_max_premium_pct
         ):
-            for plan in p.breakout_expensive_plans:
-                type_skip[f"breakout:{plan}"] = ["expensive"]
+            # Early books: only a breakout-only launch is judged expensive (with-day has no such rule).
+            book = "breakout" if not early else ("early" if "with_day" not in kinds else "")
+            for plan in p.breakout_expensive_plans if book else ():
+                type_skip[f"{book}:{plan}"] = ["expensive"]
         # 2X = an entry type the book can actually buy (>= 1 lot inside the risk and budget limits).
         grade = "2X" if entry_types and lots >= 1 else "WATCH"
         # Paper books: on-time 2X signals only. Each (entry type, exit plan) book holds one trade
@@ -569,6 +717,16 @@ class TwoXTracker:
                         books.setdefault(et, []).append(plan)
         # solo = the original breakout book with the trail exit (unchanged meaning).
         solo = "trail" in books.get("breakout", [])
+        # Best book candidate (picked in _pick_best after the whole batch is seen): 10:00+ on-time
+        # 2X breakout / with-day signal, no skip rule, side allowed, premium inside its index band.
+        best_skip = None
+        if grade == "2X" and not late and entry_types and not early:
+            if skip:
+                best_skip = "skip_rules"
+            elif side not in p.best_sides:
+                best_skip = "side_paused"
+            elif not in_best_band(p, sym, fill):
+                best_skip = "premium_band"
         targets: dict[str, dict[str, Any]] = {}
         if grade == "2X":
             targets = {str(t): {"done": False} for t in p.targets_pct}
@@ -592,6 +750,8 @@ class TwoXTracker:
             "books": books,
             "skipReasons": skip,
             "typeSkips": type_skip,
+            "bestSkip": best_skip,
+            "_best": grade == "2X" and not late and bool(entry_types) and not early and best_skip is None,
             "premiumPctOfIndex": round(prem_pct, 3) if prem_pct is not None else None,
             "indexMove5mPct": round(move5, 3) if move5 is not None else None,
             "otmPct": round(otm, 2) if otm is not None else None,
@@ -600,6 +760,7 @@ class TwoXTracker:
             "dayLow": round(st.day_low, 2),
             "fellPct": round(fell, 1),
             "entryTypes": entry_types,
+            "earlyKinds": kinds if early else [],
             "indexFromOpenPct": round(from_open, 3) if from_open is not None else None,
             "ranFromLowPct": round((px / st.day_low - 1.0) * 100.0, 1) if st.day_low > 0 else None,
             "indexSpot": round(spot, 2),
@@ -902,6 +1063,9 @@ class TwoXTracker:
                 for et in ENTRY_TYPES
             },
             "summary": summarize([*self.signals_public(), *self.closed, *self.followups]),
+            "dataGapsRefused": self.data_gaps,
+            "bestBands": {sym: [lo, hi] for sym, lo, hi in self.p.best_bands},
+            "bestSides": list(self.p.best_sides),
             "openSetups": {
                 sym: {k: s[k] for k in ("open", "hi", "lo", "gapPct", "prevClose", "fade", "brk", "ok")}
                 for sym, s in self._sess.items()
@@ -971,7 +1135,7 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "trail": _book([r for r in twox if took(r, et, "trail")]),
             **{k: _target_book([r for r in fol if took(r, et, k)], k) for k in keys},
         }
-        for et in ENTRY_TYPES
+        for et in BOOKS
     }
     by_entry = {}
     for et in ENTRY_TYPES:
@@ -1026,6 +1190,9 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         "targetsEverySignal": {k: _target_book(fol, k) for k in keys},
         "byEntryType": by_entry,
         "skippedByRules": skipped,
+        # Why on-time 2X signals stayed out of the best book (premium_band, side_paused, skip_rules,
+        # book_busy, daily_stop, not_best_pick).
+        "bestSkipped": _count([r for r in sig if r.get("bestSkip")], "bestSkip"),
     }
 
 
@@ -1139,7 +1306,7 @@ def live_view(limit: int = 40) -> dict[str, Any]:
         "bookRows": latest(lambda r: bool(r.get("books"))),       # what the paper books took
         "breakoutRows": latest(is_type("breakout")),
         "withDayRows": latest(is_type("with_day")),
-        "openRows": latest(lambda r: r.get("shape") == "open"),
+        "openRows": latest(lambda r: r.get("shape") == "open" or "early" in (r.get("entryTypes") or [])),
         "recentRows": latest(lambda r: True),
         "status": t.status(),
     }
@@ -1157,11 +1324,27 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
             "window": f"{p.start_hm}-{p.end_hm}",
             "twoXShape": "breakout (launch through the premium's own day high)",
             "entryTypes": f"breakout; with the day (index >= {p.with_day_min_index_pct:g}% our way since the open)",
+            "early": (
+                f"breakout / with-day launches before {p.early_until_hm} (from about 09:30, after "
+                f"{p.low_window_minutes:g} min of prices) go to their own Early books"
+            ),
             "books": (
                 "one paper book per entry type and exit (trail / sell at +50 % / sell at 2x), "
                 f"one trade at a time, each stops for the day at -Rs {p.daily_stop_inr:,.0f}"
             ),
             "dailyStopInr": p.daily_stop_inr,
+            "best": (
+                "Best pick book: one trade at a time across NIFTY + SENSEX; a "
+                f"{p.early_until_hm}+ on-time 2X breakout / with-day signal with no skip, side "
+                f"{'/'.join(p.best_sides) or 'none'}, premium "
+                + ", ".join(f"{sym} Rs {lo:g}-{hi:g}" for sym, lo, hi in p.best_bands)
+                + "; nearest the money when several fire together"
+            ),
+            "dataGap": (
+                f"no launch on the first price after {p.data_gap_s:g}s without fresh data (strike missing "
+                f"from the feed, or its index's chain of >= {p.freeze_min_strikes} strikes frozen)"
+                if p.data_gap_s > 0 else "off"
+            ),
             "openSetups": (
                 f"gap fade at 09:15:30 (index opened >= {p.open_gap_min_pct:g}% from the previous close: "
                 "buy the ATM option against the gap); range break 09:20-10:00 (first move past the "

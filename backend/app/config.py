@@ -2572,8 +2572,11 @@ class Settings(BaseSettings):
     twox_signal_launch_pct: float = 15.0
     twox_signal_low_window_minutes: float = 15.0
     twox_signal_min_premium: float = 8.0
-    twox_signal_start_hm: str = "10:00"
+    # Launch scan from 09:15 (first launches ~09:30, after 15 min of prices). Launches before
+    # twox_signal_early_until_hm go to their own paper "early" books (paper only).
+    twox_signal_start_hm: str = "09:15"
     twox_signal_end_hm: str = "15:00"
+    twox_signal_early_until_hm: str = "10:00"
     twox_signal_stop_pct: float = 25.0
     twox_signal_max_fill_gap_pct: float = 5.0
     # 0 = no risk cap: each paper trade buys as many lots as the per-trade capital (85 % of the
@@ -2598,6 +2601,12 @@ class Settings(BaseSettings):
     # sell at 2x, after charges: +Rs 48.3k and +Rs 73.2k, all three periods positive (in-sample).
     twox_signal_open_setups: bool = True
     twox_signal_open_gap_min_pct: float = 0.2
+    # Best paper book: one trade at a time across NIFTY + SENSEX, premium band per index (owner Dec
+    # 28 from the 37-day study: NIFTY Rs 30-80, SENSEX Rs 100-300), sides from entry_sides_csv.
+    twox_signal_best_bands_csv: str = "NIFTY:30-80,SENSEX:100-300"
+    # No launch on a strike's first price after this many seconds without a fresh price (frozen
+    # feed / strike missing from the chain, e.g. Dec 28 10:10-10:24). 0 = off.
+    twox_signal_data_gap_s: float = 60.0
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the
