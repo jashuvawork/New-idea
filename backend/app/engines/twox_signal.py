@@ -91,6 +91,9 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import pickle
+import threading
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -1595,6 +1598,16 @@ def predict_score(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ module API
 _tracker: Optional[TwoXTracker] = None
+# NIFTY and SENSEX snapshots are recorded from parallel worker threads; one lock keeps the
+# tracker fed one batch at a time, in tape order, exactly like the replay reads it.
+_obs_lock = threading.Lock()
+_restore_tried = False
+_restore_info: dict[str, Any] = {}
+_ckpt_last = 0.0
+_seen_index: dict[str, dict[str, float]] = {"open": {}, "prev": {}}
+_sig_cache: Optional[str] = None
+CHECKPOINT_VERSION = 1
+RESTORE_TAIL_MAX_BYTES = 16 * 1024 * 1024   # ~15 min of tape; a checkpoint is at most a minute old
 
 
 def _instance() -> TwoXTracker:
@@ -1604,9 +1617,134 @@ def _instance() -> TwoXTracker:
     return _tracker
 
 
-def reset_for_tests() -> None:
-    global _tracker
+def _checkpoint_every_s(settings: Any = None) -> float:
+    s = settings or _settings()
+    try:
+        return max(0.0, float(getattr(s, "twox_signal_checkpoint_seconds", 60) or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _state_signature() -> str:
+    """Changes whenever the tracker's fields change, so a checkpoint written by older code is
+    never loaded into newer code (that day then starts fresh, as before)."""
+    global _sig_cache
+    if _sig_cache is None:
+        names = sorted(k for k in TwoXTracker().__dict__ if k != "p")
+        _sig_cache = f"v{CHECKPOINT_VERSION}:" + ",".join(names) + "|" + ",".join(_Strike.__slots__)
+    return _sig_cache
+
+
+def _checkpoint_path(day: str):
+    from app.services.radar_learning import _telemetry_dir
+
+    return _telemetry_dir() / f"{day}.twox_state.pkl"
+
+
+def _save_checkpoint(tr: TwoXTracker, now: datetime) -> None:
+    """Every ``twox_signal_checkpoint_seconds``: write the tracker's memory (open launches, paper
+    positions, books, daily stops, price windows) so a restart resumes instead of forgetting."""
+    global _ckpt_last
+    every = _checkpoint_every_s()
+    ts = now.timestamp()
+    if every <= 0 or not tr._day or 0 <= ts - _ckpt_last < every:
+        return
+    _ckpt_last = ts
+    try:
+        path = _checkpoint_path(tr._day)
+        blob = pickle.dumps(
+            {
+                "sig": _state_signature(), "day": tr._day, "ts": ts,
+                "index": {k: dict(v) for k, v in _seen_index.items()},
+                "state": {k: v for k, v in tr.__dict__.items() if k != "p"},
+            },
+            protocol=pickle.HIGHEST_PROTOCOL,
+        )
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(blob)
+        os.replace(tmp, path)
+        for old in path.parent.glob("*.twox_state.pkl"):
+            if old != path:
+                old.unlink(missing_ok=True)
+    except Exception as exc:  # research must never disturb the live loop
+        logger.debug("2x checkpoint skipped: %s", exc)
+
+
+def _restore(now: datetime) -> Optional[TwoXTracker]:
+    """After a restart: load today's checkpoint (written by this app into its own telemetry
+    folder), then replay the premium tape written since it, so the tracker continues as if the
+    process never stopped. Rows from that catch-up were already logged before the restart and
+    are not logged again. Anything unexpected starts the day fresh, as before."""
+    day = _ist(now).strftime("%Y-%m-%d")
+    info: dict[str, Any] = {"at": now.isoformat(), "day": day}
+    _restore_info.clear()
+    _restore_info.update(info)
+    try:
+        path = _checkpoint_path(day)
+        if not path.exists():
+            _restore_info["result"] = "no_checkpoint"
+            return None
+        blob = pickle.loads(path.read_bytes())
+        if not isinstance(blob, dict) or blob.get("day") != day:
+            _restore_info["result"] = "other_day"
+            return None
+        if blob.get("sig") != _state_signature():
+            _restore_info["result"] = "code_changed"
+            return None
+        tr = TwoXTracker(params_from_settings())
+        tr.__dict__.update(blob["state"])
+        tr._follow_rows = {id(r): r for r in tr._follow_rows.values()}
+        since = float(blob.get("ts") or 0.0)
+        for kind in ("open", "prev"):
+            _seen_index[kind].update((blob.get("index") or {}).get(kind) or {})
+        from app.services.radar_learning import _read_jsonl_tail, premium_tape_path
+
+        tail = _read_jsonl_tail(premium_tape_path(day), max_bytes=RESTORE_TAIL_MAX_BYTES)
+        fed, first = 0, None
+        stop = now.timestamp()
+        for batch in tail:
+            try:
+                bt = _ist(datetime.fromisoformat(str(batch.get("ts"))))
+            except (TypeError, ValueError):
+                continue
+            bts = bt.timestamp()
+            if bts <= since or bts >= stop:
+                continue
+            first = first if first is not None else bts
+            tr.observe(
+                bt, batch.get("contracts") or [], None,
+                lambda sym: _seen_index["open"].get(sym, 0.0),
+                lambda sym: _seen_index["prev"].get(sym, 0.0),
+            )
+            fed += 1
+        _restore_info.update({
+            "result": "restored",
+            "checkpointAt": datetime.fromtimestamp(since, IST).isoformat(),
+            "checkpointAgeS": round(stop - since, 1),
+            "tailBatches": fed,
+            # the tape tail did not reach back to the checkpoint: some batches were not replayed
+            "tailGap": bool(fed and first is not None and first - since > 120),
+            "openLaunches": len(tr._open),
+        })
+        return tr
+    except Exception as exc:
+        _restore_info["result"] = f"failed: {type(exc).__name__}"
+        logger.warning("2x tracker restore failed, starting fresh: %s", exc)
+        return None
+
+
+def restore_status() -> dict[str, Any]:
+    return dict(_restore_info)
+
+
+def reset_for_tests(*, allow_restore: bool = False) -> None:
+    global _tracker, _restore_tried, _ckpt_last
     _tracker = None
+    _restore_tried = not allow_restore
+    _ckpt_last = 0.0
+    _restore_info.clear()
+    _seen_index["open"].clear()
+    _seen_index["prev"].clear()
 
 
 def _greeks_lookup(snapshots: Optional[Mapping[str, Any]]):
@@ -1653,20 +1791,48 @@ def observe_tape_batch(
 
         if quiet() or not enabled():
             return []
-        tr = _instance()
-        if tr._day != _ist(now).strftime("%Y-%m-%d"):
-            tr.p = params_from_settings()      # new session: today's settings and daily stop
-        return tr.observe(
-            now, contracts, _greeks_lookup(snapshots), _index_open_lookup(snapshots),
-            _prev_close_lookup(snapshots),
-        )
+        global _tracker, _restore_tried
+        with _obs_lock:
+            if _tracker is None and not _restore_tried:
+                _restore_tried = True
+                _tracker = _restore(_ist(now))
+            tr = _instance()
+            if tr._day != _ist(now).strftime("%Y-%m-%d"):
+                tr.p = params_from_settings()      # new session: today's settings and daily stop
+            open_for, prev_for = _index_open_lookup(snapshots), _prev_close_lookup(snapshots)
+
+            def _open(sym: str) -> float:
+                val = open_for(sym)
+                if val > 0:
+                    _seen_index["open"][sym] = val
+                return val
+
+            def _prev(sym: str) -> float:
+                val = prev_for(sym)
+                if val > 0:
+                    _seen_index["prev"][sym] = val
+                return val
+
+            rows = tr.observe(now, contracts, _greeks_lookup(snapshots), _open, _prev)
+            _save_checkpoint(tr, _ist(now))
+            return rows
     except Exception as exc:  # pragma: no cover - must never disturb the live loop
         logger.debug("2x signal skipped: %s", exc)
         return []
 
 
 def live_view(limit: int = 40) -> dict[str, Any]:
-    """Today's 2X signals and the latest launches of every shape (newest first), with outcomes."""
+    """Today's 2X signals and the latest launches of every shape (newest first), with outcomes.
+    Waits briefly for the batch being fed so it never reads the tracker half-updated."""
+    got = _obs_lock.acquire(timeout=0.5)
+    try:
+        return _live_view(limit)
+    finally:
+        if got:
+            _obs_lock.release()
+
+
+def _live_view(limit: int) -> dict[str, Any]:
     t = _tracker
     if t is None:
         return {
@@ -1790,8 +1956,22 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
             "maxFillGapPct": p.max_fill_gap_pct,
         },
     }
+    out["restart"] = {
+        "checkpointEverySeconds": _checkpoint_every_s(s),
+        "text": (
+            f"memory saved every {_checkpoint_every_s(s):g} s; after a restart the tracker loads it and "
+            "replays the tape since, so open launches and paper trades carry on"
+            if _checkpoint_every_s(s) > 0 else "off: a restart starts the tracker fresh"
+        ),
+        "lastRestore": restore_status() or None,
+    }
     if _tracker is not None:
-        st = _tracker.status()
+        got = _obs_lock.acquire(timeout=0.5)
+        try:
+            st = _tracker.status()
+        finally:
+            if got:
+                _obs_lock.release()
         out["today"] = {k: st[k] for k in ("date", "strikesWatched", "signals", "byShape")}
         out["today"]["open"] = len(st["open"])
         out["today"]["twoX"] = st["summary"]["twoX"]

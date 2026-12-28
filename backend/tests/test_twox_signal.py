@@ -1872,3 +1872,153 @@ def test_predict_score_from_stored_events_and_rule_text():
     assert sc["CALL"]["no"]["hit20"] == 1 and sc["CALL"]["no"]["hit50"] == 0
     assert tx.summarize(ev)["signals"] == 0
     assert "+20 % before -10 %" in tx.status_summary()["rule"]["predictScore"]
+
+
+# ------------------------------------------------------------ restart: checkpoint + restore
+import json as _json
+import threading as _threading
+
+
+def _restart_env(monkeypatch, tmp_path, every=120.0):
+    import app.services.radar_learning as rl
+
+    monkeypatch.setattr(tx, "params_from_settings", lambda settings=None: _quiet_params())
+    monkeypatch.setattr(tx, "enabled", lambda settings=None: True)
+    monkeypatch.setattr(tx, "_checkpoint_every_s", lambda settings=None: every)
+    monkeypatch.setattr(tx, "_checkpoint_path", lambda day: tmp_path / f"{day}.twox_state.pkl")
+    monkeypatch.setattr(rl, "premium_tape_path", lambda date: tmp_path / f"{date}.premium.jsonl")
+
+
+def _tape_run(tmp_path, side, restart_at=None, skip=()):
+    """Feed the breakout path the way production does: append the batch to the tape, then hand
+    it to the tracker. ``restart_at``: the process restarts before that batch (memory gone, files
+    kept). ``skip``: batches never recorded (server down)."""
+    tape = tmp_path / "2026-12-28.premium.jsonl"
+    tape.unlink(missing_ok=True)
+    for f in tmp_path.glob("*.twox_state.pkl"):
+        f.unlink()
+    tx.reset_for_tests()
+    rows = []
+    for i, (when, px) in enumerate(_breakout_path(_t(10, 0))):
+        if i in skip:
+            continue
+        if i == restart_at:
+            tx.reset_for_tests(allow_restore=True)
+        cs = [{"key": _key(side), "premium": px, "spot": 25000.0}]
+        with tape.open("a") as fh:
+            fh.write(_json.dumps({"ts": when.isoformat(), "contracts": cs}) + "\n")
+        rows += tx.observe_tape_batch(when, cs)
+    return rows
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_restart_resumes_exactly_like_a_run_that_never_stopped(side, monkeypatch, tmp_path):
+    """Restart one minute after the launch (last save 10:30, launch 10:31 replayed from the tape):
+    the paper trade carries on and closes exactly as in an uninterrupted run."""
+    _restart_env(monkeypatch, tmp_path)
+    straight = _tape_run(tmp_path, side)
+    restarted = _tape_run(tmp_path, side, restart_at=63)
+    assert any(r["status"] == "closed" for r in straight)
+    assert restarted == straight
+    info = tx.restore_status()
+    assert info["result"] == "restored" and info["tailBatches"] == 2 and info["openLaunches"] == 1
+    assert info["checkpointAt"].startswith("2026-12-28T10:30:00") and info["tailGap"] is False
+    tx.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_without_checkpoints_a_restart_forgets_the_open_trade(side, monkeypatch, tmp_path):
+    """The Dec 28 10:59 restart: with saving off, the launch made before it never gets an outcome."""
+    _restart_env(monkeypatch, tmp_path, every=0.0)
+    restarted = _tape_run(tmp_path, side, restart_at=63)
+    assert [r["status"] for r in restarted] == ["signal"]
+    assert tx.restore_status()["result"] == "no_checkpoint"
+    tx.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_restart_after_downtime_matches_the_recorded_tape(side, monkeypatch, tmp_path):
+    """Server down for two batches: nothing was recorded then, so the restored run equals a
+    straight run over the same (gapped) tape."""
+    _restart_env(monkeypatch, tmp_path)
+    straight = _tape_run(tmp_path, side, skip=(63, 64))
+    restarted = _tape_run(tmp_path, side, restart_at=65, skip=(63, 64))
+    assert restarted == straight and any(r["status"] == "closed" for r in straight)
+    tx.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_restore_refuses_a_checkpoint_from_other_code_or_another_day(side, monkeypatch, tmp_path):
+    _restart_env(monkeypatch, tmp_path)
+    _tape_run(tmp_path, side)
+    saved = tmp_path / "2026-12-28.twox_state.pkl"
+    assert saved.exists()
+    monkeypatch.setattr(tx, "_sig_cache", "v0:older-fields")
+    tx.reset_for_tests(allow_restore=True)
+    assert tx._restore(_t(11, 0)) is None and tx.restore_status()["result"] == "code_changed"
+    monkeypatch.setattr(tx, "_sig_cache", None)
+    tx.reset_for_tests(allow_restore=True)
+    assert tx._restore(_t(11, 0) + timedelta(days=1)) is None
+    assert tx.restore_status()["result"] == "no_checkpoint"
+    tx.reset_for_tests()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_unreadable_checkpoint_starts_fresh_and_never_raises(side, monkeypatch, tmp_path):
+    _restart_env(monkeypatch, tmp_path)
+    (tmp_path / "2026-12-28.twox_state.pkl").write_bytes(b"not a checkpoint")
+    tx.reset_for_tests(allow_restore=True)
+    cs = [{"key": _key(side), "premium": 50.0, "spot": 25000.0}]
+    assert tx.observe_tape_batch(_t(10, 0), cs) == []
+    assert tx.restore_status()["result"].startswith("failed")
+    assert tx._tracker is not None and tx._tracker._day == "2026-12-28"
+    tx.reset_for_tests()
+
+
+def test_checkpoint_keeps_only_today_and_saves_once_a_minute(monkeypatch, tmp_path):
+    _restart_env(monkeypatch, tmp_path, every=60.0)
+    (tmp_path / "2026-12-24.twox_state.pkl").write_bytes(b"old")
+    writes = []
+    real = tx.pickle.dumps
+    monkeypatch.setattr(tx.pickle, "dumps", lambda *a, **k: writes.append(1) or real(*a, **k))
+    tx.reset_for_tests()
+    for s in range(0, 150, 10):
+        tx.observe_tape_batch(_t(10, 0, 0) + timedelta(seconds=s), [{"key": _key("CALL"), "premium": 50.0}])
+    assert len(writes) == 3                               # 10:00:00, 10:01:00, 10:02:00
+    assert sorted(f.name for f in tmp_path.glob("*.twox_state.pkl")) == ["2026-12-28.twox_state.pkl"]
+    tx.reset_for_tests()
+
+
+def test_views_do_not_hang_while_a_batch_holds_the_lock(monkeypatch, tmp_path):
+    _restart_env(monkeypatch, tmp_path)
+    tx.reset_for_tests()
+    tx.observe_tape_batch(_t(10, 0), [{"key": _key("CALL"), "premium": 50.0}])
+    held = _threading.Event()
+    release = _threading.Event()
+
+    def hold():
+        with tx._obs_lock:
+            held.set()
+            release.wait(5)
+
+    th = _threading.Thread(target=hold)
+    th.start()
+    held.wait(5)
+    try:
+        assert tx.live_view()["date"] == "2026-12-28"
+        assert "restart" in tx.status_summary()
+    finally:
+        release.set()
+        th.join(5)
+    tx.reset_for_tests()
+
+
+def test_restart_status_and_config_default(monkeypatch):
+    from app.config import Settings
+
+    assert Settings().twox_signal_checkpoint_seconds == 60
+    out = tx.status_summary(Settings())
+    assert out["restart"]["checkpointEverySeconds"] == 60
+    assert "replays the tape" in out["restart"]["text"]
+    out = tx.status_summary(Settings(twox_signal_checkpoint_seconds=0))
+    assert out["restart"]["text"].startswith("off")

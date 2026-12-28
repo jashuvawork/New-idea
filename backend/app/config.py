@@ -2624,6 +2624,8 @@ class Settings(BaseSettings):
     twox_signal_predict_pe_max_join_index_pct: float = 0.03
     # Paper exit plan h<N>: sell half at +N %, the rest at 2x with its stop moved to entry. 0 = off.
     twox_signal_split_target_pct: int = 20
+    # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
+    twox_signal_checkpoint_seconds: int = 60
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the
