@@ -151,6 +151,7 @@ const ENTRY_LABEL: Record<string, string> = {
   gap_fade: 'Gap fade 09:15',
   range_break: 'Open range break',
   early: 'Early 09:30–10:00',
+  best: 'Best pick (one at a time)',
 };
 
 function targetCell(t?: TargetState): { text: string; cls: string } {
@@ -346,7 +347,10 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
           still followed to 15:15). Open window, own
           books: <b className="text-white">gap fade</b> at 09:15:30 (index opened 0.2%+ away from yesterday&apos;s close:
           ATM option against the gap) and <b className="text-white">open range break</b> 09:20–10:00 (first move past the
-          09:15–09:20 high/low: 1 strike OTM that way).
+          09:15–09:20 high/low: 1 strike OTM that way). <b className="text-white">Best pick</b>: one trade at a time
+          across NIFTY and SENSEX — a 10:00+ on-time 2× signal with no skip, on a side the bot may trade, priced
+          inside its band (NIFTY ₹30–80, SENSEX ₹100–300); when several fire together, the one nearest the money. A
+          strike whose price was frozen or missing for a minute cannot launch on its first new price.
         </p>
         {err ? <div className="text-nexus-red">Could not load: {err}</div> : null}
         {!st ? (

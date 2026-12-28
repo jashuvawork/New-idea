@@ -44,6 +44,11 @@ def _flat(start: datetime, minutes: int, px: float, step_s: int = 30) -> list[tu
 
 
 def _quiet_params() -> TwoXParams:
+    """Older book tests: no best book (best_bands empty), so their exact book sets stay as written."""
+    return TwoXParams(budget_inr=14450.0, best_bands=())
+
+
+def _best_params() -> TwoXParams:
     return TwoXParams(budget_inr=14450.0)
 
 
@@ -516,7 +521,7 @@ def test_summary_books_per_entry_type_and_exit():
 
 def test_summary_books_exist_before_any_trade():
     out = summarize([])
-    assert set(out["books"]) == {"breakout", "with_day", "gap_fade", "range_break", "early"}
+    assert set(out["books"]) == {"breakout", "with_day", "gap_fade", "range_break", "early", "best"}
     assert set(out["books"]["breakout"]) == {"trail", "50", "100"}
     assert out["books"]["with_day"]["50"]["closed"] == 0
 
@@ -600,7 +605,7 @@ def test_live_view_lists_are_trimmed_per_type(side, monkeypatch):
 
 @pytest.mark.parametrize("side", SIDES)
 def test_zero_daily_stop_means_no_stop_not_no_trades(side):
-    tr = TwoXTracker(TwoXParams(daily_stop_inr=0.0))
+    tr = TwoXTracker(TwoXParams(daily_stop_inr=0.0, best_bands=()))
     s = [r for r in _feed(tr, _key(side), _breakout_path(_t(10, 0))[:63]) if r["status"] == "signal"][0]
     assert s["books"] == {"breakout": ["trail", "50", "100"]} and s["solo"] is True
 
@@ -747,7 +752,7 @@ def test_skip_rules_off_keeps_the_books(side):
     tr = TwoXTracker(TwoXParams(skip_rules=False))
     s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0))[:63], _against_5m(side)))
     assert s["skipReasons"] == [] and s["indexMove5mPct"] == pytest.approx(-0.2, abs=1e-3)
-    assert s["books"] == {"breakout": ["trail", "50", "100"]}
+    assert s["books"] == {"breakout": ["trail", "50", "100"], "best": ["trail", "50", "100"]}
 
 
 @pytest.mark.parametrize("side", SIDES)
@@ -1186,3 +1191,196 @@ def test_morning_signal_does_not_change_the_10am_launch_of_the_same_strike(side)
     assert len(sa) == 2 and sa[0]["entryTypes"] == ["early"] and "early" not in sa[1]["entryTypes"]
     assert len(sb) == 1 and sa[1]["signalAt"] == sb[0]["signalAt"]
     assert {k: v for k, v in sa[1].items() if k != "id"} == {k: v for k, v in sb[0].items() if k != "id"}
+
+
+# ------------------------------- best book: one trade at a time, premium band per index (paper)
+def _scaled(path, k):
+    return [(w, px * k) for w, px in path]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_best_book_takes_in_band_breakout(side):
+    """NIFTY breakout at Rs 56 (band Rs 30-80) goes to the best book too. CALL and PUT the same."""
+    tr = TwoXTracker(_best_params())
+    s = _sig(_feed(tr, _key(side), _breakout_path(_t(10, 0))))
+    assert s["books"]["best"] == ["trail", "50", "100"] and s["bestSkip"] is None
+    assert "_best" not in s
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("k, ok", [(0.5, False), (1.0, True), (1.6, False)])
+def test_best_book_premium_band_nifty(side, k, ok):
+    """Launch at Rs 28 / 56 / 89.6: only the Rs 30-80 one is in NIFTY's band."""
+    tr = TwoXTracker(_best_params())
+    s = _sig(_feed(tr, _key(side), _scaled(_breakout_path(_t(10, 0)), k)))
+    assert s["grade"] == "2X" and ("best" in s["books"]) is ok
+    assert s["bestSkip"] == (None if ok else "premium_band")
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("k, ok", [(1.0, False), (3.0, True), (6.0, False)])
+def test_best_book_premium_band_sensex(side, k, ok):
+    """SENSEX band Rs 100-300: Rs 56 and Rs 336 are out, Rs 168 is in."""
+    tr = TwoXTracker(_best_params())
+    key = f"SENSEX:{side}:82000"
+    rows = []
+    for when, px in _scaled(_breakout_path(_t(10, 0)), k):
+        rows += tr.observe(when, [{"key": key, "premium": px, "spot": 82000.0}])
+    s = _sig(rows)
+    assert s["grade"] == "2X" and ("best" in s["books"]) is ok
+
+
+@pytest.mark.parametrize("paused, open_side", [("PUT", "CALL"), ("CALL", "PUT")])
+def test_best_book_only_buys_allowed_sides(paused, open_side):
+    """best_sides comes from entry_sides_csv: the paused side is marked side_paused (mirror)."""
+    p = TwoXParams(budget_inr=14450.0, best_sides=(open_side,))
+    for side, ok in ((paused, False), (open_side, True)):
+        tr = TwoXTracker(p)
+        s = _sig(_feed(tr, _key(side), _breakout_path(_t(10, 0))))
+        assert ("best" in s["books"]) is ok
+        assert s["bestSkip"] == (None if ok else "side_paused")
+        assert s["books"].get("breakout") == ["trail", "50", "100"]   # other books unchanged
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_best_book_one_trade_at_a_time_across_indices(side):
+    """A SENSEX launch (10:32) while the NIFTY best trade (10:31) is still open: book_busy."""
+    tr = TwoXTracker(_best_params())
+    kn, ks = _key(side), f"SENSEX:{side}:82000"
+    p1 = _breakout_path(_t(10, 0))
+    p2 = _scaled(_breakout_path(_t(10, 1)), 3.0)
+    rows = []
+    for i in range(len(p1)):
+        when = p1[i][0]
+        batch = [{"key": kn, "premium": p1[i][1], "spot": 25000.0}]
+        j = [x for x in p2 if x[0] == when]
+        if j:
+            batch.append({"key": ks, "premium": j[0][1], "spot": 82000.0})
+        rows += tr.observe(when, batch)
+    a, b = _sig(rows, kn), _sig(rows, ks)
+    assert a["books"]["best"] == ["trail", "50", "100"]
+    assert "best" not in b["books"] and b["bestSkip"] == "book_busy"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_best_book_picks_nearest_the_money_when_two_fire_together(side):
+    """Two strikes launch in the same batch: the one nearer the money takes the best book."""
+    tr = TwoXTracker(_best_params())
+    sgn = 1 if side == "CALL" else -1
+    near, far = f"NIFTY:{side}:{25000 + 50 * sgn}", f"NIFTY:{side}:{25000 + 150 * sgn}"
+    rows = []
+    for when, px in _breakout_path(_t(10, 0)):
+        rows += tr.observe(when, [{"key": far, "premium": px, "spot": 25000.0},
+                                  {"key": near, "premium": px * 1.2, "spot": 25000.0}])
+    a, b = _sig(rows, near), _sig(rows, far)
+    assert a["signalAt"] == b["signalAt"]
+    assert a["books"]["best"] == ["trail", "50", "100"] and "best" not in b["books"]
+    assert b["bestSkip"] == "not_best_pick"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_best_book_skips_signals_the_skip_rules_skip(side):
+    tr = TwoXTracker(_best_params())
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0)), _against_5m(side)))
+    assert s["skipReasons"] == ["index_against_5m"]
+    assert s["bestSkip"] == "skip_rules" and "best" not in s["books"]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_best_book_not_used_before_10(side):
+    tr = TwoXTracker(_best_params())
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(9, 15))[:63], lambda when: 25000.0))
+    assert s["entryTypes"] == ["early"] and "best" not in s["books"] and s["bestSkip"] is None
+
+
+def test_best_book_in_summary_and_status():
+    tr = TwoXTracker(_best_params())
+    _feed(tr, _key("CALL"), _breakout_path(_t(10, 0)))
+    st = tr.status()
+    assert st["summary"]["books"]["best"]["trail"]["closed"] == 1
+    assert st["bestBands"] == {"NIFTY": [30.0, 80.0], "SENSEX": [100.0, 300.0]}
+    assert st["dataGapsRefused"] == 0
+
+
+def test_parse_bands_and_settings():
+    d = TwoXParams().best_bands
+    assert tx.parse_bands("NIFTY:30-80, sensex:100-300", d) == (("NIFTY", 30.0, 80.0), ("SENSEX", 100.0, 300.0))
+    for bad in ("", None, "NIFTY", "NIFTY:80-30", "NIFTY:a-b", 5):
+        assert tx.parse_bands(bad, d) == d
+    from tests.mock_defaults import settings_mock
+
+    s = settings_mock()
+    p = tx.params_from_settings(s)
+    assert p.best_bands == (("NIFTY", 30.0, 80.0), ("SENSEX", 100.0, 300.0))
+    assert p.best_sides == ("CALL",)          # entry_sides_csv "CALL": PUT entries paused
+    assert p.data_gap_s == 60.0
+    s.entry_sides_csv = "CALL,PUT"
+    assert tx.params_from_settings(s).best_sides == ("CALL", "PUT")
+
+
+# ------------------------------------------- data gap: no launch on the first price after a gap
+@pytest.mark.parametrize("side", SIDES)
+def test_strike_missing_from_feed_cannot_launch_on_return(side):
+    """The strike drops out of the feed for 3 min at 49 and comes back at 56: no launch; after it
+    dips back under the trigger it can launch again. CALL and PUT the same."""
+    tr = TwoXTracker(_quiet_params())
+    path = _breakout_path(_t(10, 0))
+    t = path[61][0]                                    # (t, 49.0)
+    gap = path[:62] + [(t + timedelta(minutes=3), 56.0), (t + timedelta(minutes=3, seconds=30), 57.0)]
+    rows = _feed(tr, _key(side), gap)
+    assert [r for r in rows if r["status"] == "signal"] == []
+    assert tr.data_gaps == 1
+    t2 = t + timedelta(minutes=4)
+    rows = _feed(tr, _key(side), [(t2, 49.0), (t2 + timedelta(seconds=30), 58.0)])
+    assert _sig(rows)["observedPremium"] == 58.0
+
+
+def _chain(side, n, px_for):
+    sgn = 1 if side == "CALL" else -1
+    return [{"key": f"NIFTY:{side}:{25000 + sgn * 50 * i}", "premium": px_for(i), "spot": 25000.0} for i in range(n)]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_frozen_chain_cannot_launch_when_it_resumes(side):
+    """Dec 28 10:10-10:24: the whole chain froze, then every price jumped at once. Batches keep
+    coming with the same prices for 5 min; the first moved batch launches nothing."""
+    tr = TwoXTracker(_quiet_params())
+    path = _breakout_path(_t(10, 0))
+    rows = []
+    for when, px in path[:62]:                         # up to (t, 49.0); other strikes wiggle
+        rows += tr.observe(when, _chain(side, 12, lambda i: px if i == 0 else 40.0 + i + (when.second % 2)))
+    t = path[61][0]
+    for s in range(1, 11):                             # frozen: identical prices every 30 s
+        rows += tr.observe(t + timedelta(seconds=30 * s), _chain(side, 12, lambda i: 49.0 if i == 0 else 40.0 + i + (t.second % 2)))
+    t3 = t + timedelta(minutes=5, seconds=30)
+    rows += tr.observe(t3, _chain(side, 12, lambda i: 60.0 if i == 0 else 47.0 + i))
+    assert [r for r in rows if r["status"] == "signal"] == []
+    assert tr.data_gaps >= 1
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_small_feed_is_not_judged_as_a_frozen_chain(side):
+    """Fewer than freeze_min_strikes strikes: a quiet strike is just quiet; it can launch."""
+    tr = TwoXTracker(_quiet_params())
+    path = _breakout_path(_t(10, 0))
+    t = path[61][0]
+    flat = path[:62] + [(t + timedelta(seconds=30 * s), 49.0) for s in range(1, 6)]
+    rows = _feed(tr, _key(side), flat + [(t + timedelta(seconds=180), 56.0)])
+    assert _sig(rows)["observedPremium"] == 56.0 and tr.data_gaps == 0
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_data_gap_guard_off_with_zero(side):
+    tr = TwoXTracker(TwoXParams(budget_inr=14450.0, data_gap_s=0.0))
+    path = _breakout_path(_t(10, 0))
+    t = path[61][0]
+    rows = _feed(tr, _key(side), path[:62] + [(t + timedelta(minutes=3), 56.0)])
+    assert _sig(rows)["observedPremium"] == 56.0
+
+
+def test_best_book_and_data_gap_rule_text():
+    from tests.mock_defaults import settings_mock
+
+    rule = tx.status_summary(settings_mock())["rule"]
+    assert "NIFTY Rs 30-80, SENSEX Rs 100-300" in rule["best"] and "side CALL," in rule["best"]
+    assert rule["dataGap"].startswith("no launch on the first price after 60s")
