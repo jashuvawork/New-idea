@@ -150,6 +150,7 @@ const ENTRY_LABEL: Record<string, string> = {
   with_day: 'With day',
   gap_fade: 'Gap fade 09:15',
   range_break: 'Open range break',
+  early: 'Early 09:30–10:00',
 };
 
 function targetCell(t?: TargetState): { text: string; cls: string } {

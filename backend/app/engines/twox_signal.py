@@ -40,6 +40,12 @@ The exit plan followed for every signal (paper only):
   peak minus 10 % of the buy price;
 * flat at ``flat_hm``.
 
+Launches are scanned from ``start_hm`` (09:15; a launch needs ``low_window_minutes`` of prices,
+so the first come about 09:30). A breakout / with-day launch before ``early_until_hm`` (10:00)
+goes to its own ``early`` books (``earlyKinds`` keeps its kinds), so the morning is covered without
+displacing the 10:00+ books: on the 37 days, mixing them in cut the breakout +50 % book from
++Rs 52.8k to +Rs 26.8k.
+
 Paper books (on-time 2X signals only): one per entry type (``breakout``; ``with_day`` = the
 index already >= ``with_day_min_index_pct`` % our way since the 09:15 open) and exit plan
 (trail / sell at +50 % / sell at 2x), one trade at a time, each with its own daily loss stop
@@ -96,7 +102,7 @@ logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 EVENT = "TWOX_SIGNAL"
 SHAPES = ("breakout", "dip", "v", "flat_vertical", "fast", "day_low", "other")
-ENTRY_TYPES = ("breakout", "with_day", "gap_fade", "range_break")
+ENTRY_TYPES = ("breakout", "with_day", "gap_fade", "range_break", "early")
 OPEN_TYPES = ("gap_fade", "range_break")
 STRIKE_STEP = {"NIFTY": 50.0, "SENSEX": 100.0}
 OPEN_SOD = 9 * 3600 + 15 * 60                     # 09:15:00 IST, seconds of the day
@@ -107,8 +113,9 @@ class TwoXParams:
     launch_pct: float = 15.0
     low_window_minutes: float = 15.0
     min_premium: float = 8.0
-    start_hm: str = "10:00"
+    start_hm: str = "09:15"                 # launches need low_window_minutes of prices: first ~09:30
     end_hm: str = "15:00"
+    early_until_hm: str = "10:00"           # 2X launches before this go to their own "early" books
     flat_hm: str = "15:15"
     stop_pct: float = 25.0
     sensex_stop_cap_pts: float = 55.0
@@ -182,6 +189,7 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         min_premium=float(getattr(s, "twox_signal_min_premium", d.min_premium)),
         start_hm=str(getattr(s, "twox_signal_start_hm", d.start_hm)),
         end_hm=str(getattr(s, "twox_signal_end_hm", d.end_hm)),
+        early_until_hm=str(getattr(s, "twox_signal_early_until_hm", d.early_until_hm)),
         stop_pct=float(getattr(s, "twox_signal_stop_pct", d.stop_pct)),
         max_fill_gap_pct=float(getattr(s, "twox_signal_max_fill_gap_pct", d.max_fill_gap_pct)),
         risk_per_trade_inr=float(getattr(s, "twox_signal_risk_per_trade_inr", d.risk_per_trade_inr)),
@@ -310,7 +318,7 @@ def lots_for(p: TwoXParams, fill: float, stop: float, lot: float, budget: float)
 
 
 class _Strike:
-    __slots__ = ("hist", "mins", "day_high", "day_low", "first_ts", "prev", "armed_below")
+    __slots__ = ("hist", "mins", "day_high", "day_low", "first_ts", "prev", "armed_below", "early_armed")
 
     def __init__(self) -> None:
         self.hist: deque[tuple[float, float]] = deque()   # (epoch s, premium), ~90 min kept
@@ -320,6 +328,7 @@ class _Strike:
         self.first_ts = 0.0
         self.prev = 0.0
         self.armed_below = True
+        self.early_armed = True    # own arming before early_until_hm, so 10:00+ launches are unchanged
 
 
 class TwoXTracker:
@@ -421,7 +430,10 @@ class TwoXTracker:
                 st.day_low = _num(c.get("sessionLow")) or px
                 st.day_high = _num(c.get("sessionPeak"))
             row = None
-            if key not in self._open and self.p.start_hm <= hm <= self.p.end_hm:
+            # Before early_until_hm a strike's followed row lives under "early:<key>", so a morning
+            # signal never stops the same strike from launching for the 10:00+ books.
+            okey = f"early:{key}" if hm < self.p.early_until_hm else key
+            if okey not in self._open and self.p.start_hm <= hm <= self.p.end_hm:
                 sym = key.split(":", 1)[0]
                 if sym not in sizing:
                     sizing[sym] = _lot_and_budget(sym, self.p)
@@ -440,7 +452,7 @@ class TwoXTracker:
             st.day_low = min(st.day_low, px) if st.day_low > 0 else px
             st.prev = px
             if row is not None:
-                self._open[key] = row
+                self._open[okey] = row
                 self.signals.append(row)
                 if row["grade"] == "2X":
                     self._follow_rows[id(row)] = row
@@ -473,12 +485,19 @@ class TwoXTracker:
         if base < p.min_premium:
             return None
         trig = base * (1.0 + p.launch_pct / 100.0)
+        early_win = _hm(now) < p.early_until_hm
         if px < trig:
-            st.armed_below = True
+            if early_win:
+                st.early_armed = True
+            else:
+                st.armed_below = True
             return None
-        if not st.armed_below or st.prev >= trig:
+        if not (st.early_armed if early_win else st.armed_below) or st.prev >= trig:
             return None          # not a fresh touch: already above the launch level
-        st.armed_below = False
+        if early_win:
+            st.early_armed = False
+        else:
+            st.armed_below = False
         day_high_before = st.day_high
         level = max(trig, day_high_before) if px > day_high_before > 0 else trig
         base_age = (ts - base_ts) / 60.0
@@ -536,6 +555,12 @@ class TwoXTracker:
             entry_types.append("breakout")
         if from_open is not None and from_open >= p.with_day_min_index_pct and shape != "fast":
             entry_types.append("with_day")
+        # Before early_until_hm (10:00) a breakout / with-day launch goes to its own "early" books,
+        # so the morning is covered without displacing the 10:00+ books. Its kinds stay on the row.
+        kinds = list(entry_types)
+        early = bool(kinds) and early_win
+        if early:
+            entry_types = ["early"]
         # Breakout books that need a big move (breakout_expensive_plans: trail, sell at 2x), CALL and
         # PUT the same: an option costing >= breakout_max_premium_pct % of the index needs a bigger
         # index move than a normal day gives to double (37 days: 4 % of those breakouts doubled, 45 %
@@ -545,13 +570,15 @@ class TwoXTracker:
         type_skip: dict[str, list[str]] = {}
         if (
             p.skip_rules
-            and "breakout" in entry_types
+            and "breakout" in kinds
             and p.breakout_max_premium_pct > 0
             and prem_pct is not None
             and prem_pct >= p.breakout_max_premium_pct
         ):
-            for plan in p.breakout_expensive_plans:
-                type_skip[f"breakout:{plan}"] = ["expensive"]
+            # Early books: only a breakout-only launch is judged expensive (with-day has no such rule).
+            book = "breakout" if not early else ("early" if "with_day" not in kinds else "")
+            for plan in p.breakout_expensive_plans if book else ():
+                type_skip[f"{book}:{plan}"] = ["expensive"]
         # 2X = an entry type the book can actually buy (>= 1 lot inside the risk and budget limits).
         grade = "2X" if entry_types and lots >= 1 else "WATCH"
         # Paper books: on-time 2X signals only. Each (entry type, exit plan) book holds one trade
@@ -600,6 +627,7 @@ class TwoXTracker:
             "dayLow": round(st.day_low, 2),
             "fellPct": round(fell, 1),
             "entryTypes": entry_types,
+            "earlyKinds": kinds if early else [],
             "indexFromOpenPct": round(from_open, 3) if from_open is not None else None,
             "ranFromLowPct": round((px / st.day_low - 1.0) * 100.0, 1) if st.day_low > 0 else None,
             "indexSpot": round(spot, 2),
@@ -1139,7 +1167,7 @@ def live_view(limit: int = 40) -> dict[str, Any]:
         "bookRows": latest(lambda r: bool(r.get("books"))),       # what the paper books took
         "breakoutRows": latest(is_type("breakout")),
         "withDayRows": latest(is_type("with_day")),
-        "openRows": latest(lambda r: r.get("shape") == "open"),
+        "openRows": latest(lambda r: r.get("shape") == "open" or "early" in (r.get("entryTypes") or [])),
         "recentRows": latest(lambda r: True),
         "status": t.status(),
     }
@@ -1157,6 +1185,10 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
             "window": f"{p.start_hm}-{p.end_hm}",
             "twoXShape": "breakout (launch through the premium's own day high)",
             "entryTypes": f"breakout; with the day (index >= {p.with_day_min_index_pct:g}% our way since the open)",
+            "early": (
+                f"breakout / with-day launches before {p.early_until_hm} (from about 09:30, after "
+                f"{p.low_window_minutes:g} min of prices) go to their own Early books"
+            ),
             "books": (
                 "one paper book per entry type and exit (trail / sell at +50 % / sell at 2x), "
                 f"one trade at a time, each stops for the day at -Rs {p.daily_stop_inr:,.0f}"

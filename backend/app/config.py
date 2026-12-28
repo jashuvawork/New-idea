@@ -2566,8 +2566,11 @@ class Settings(BaseSettings):
     twox_signal_launch_pct: float = 15.0
     twox_signal_low_window_minutes: float = 15.0
     twox_signal_min_premium: float = 8.0
-    twox_signal_start_hm: str = "10:00"
+    # Launch scan from 09:15 (first launches ~09:30, after 15 min of prices). Launches before
+    # twox_signal_early_until_hm go to their own paper "early" books (paper only).
+    twox_signal_start_hm: str = "09:15"
     twox_signal_end_hm: str = "15:00"
+    twox_signal_early_until_hm: str = "10:00"
     twox_signal_stop_pct: float = 25.0
     twox_signal_max_fill_gap_pct: float = 5.0
     # 0 = no risk cap: each paper trade buys as many lots as the per-trade capital (85 % of the

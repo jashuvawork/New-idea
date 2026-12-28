@@ -516,7 +516,7 @@ def test_summary_books_per_entry_type_and_exit():
 
 def test_summary_books_exist_before_any_trade():
     out = summarize([])
-    assert set(out["books"]) == {"breakout", "with_day", "gap_fade", "range_break"}
+    assert set(out["books"]) == {"breakout", "with_day", "gap_fade", "range_break", "early"}
     assert set(out["books"]["breakout"]) == {"trail", "50", "100"}
     assert out["books"]["with_day"]["50"]["closed"] == 0
 
@@ -1060,3 +1060,129 @@ def test_expensive_rule_reads_settings_and_rule_text():
     assert p.breakout_max_premium_pct == 0.45 and p.breakout_expensive_plans == ("trail", "100")
     rule = tx.status_summary(settings_mock())["rule"]
     assert "trail and 2x books also skip options costing >= 0.3% of the index" in rule["skipRules"]
+
+
+# ----------------------------------------- early window 09:30-10:00 (paper: own "early" books)
+@pytest.mark.parametrize("side", SIDES)
+def test_morning_breakout_goes_to_the_early_books(side):
+    """Scan from 09:15: a breakout at 09:46 (after 15 min of prices) is a 2X signal booked in the
+    early books; the 10:00+ breakout books stay free. CALL and PUT the same."""
+    tr = TwoXTracker(_quiet_params())
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(9, 15))[:63], lambda when: 25000.0))
+    assert s["signalAt"][11:16] == "09:46" and s["grade"] == "2X"
+    assert s["entryTypes"] == ["early"] and s["earlyKinds"] == ["breakout"] and s["shape"] == "breakout"
+    assert s["books"] == {"early": ["trail", "50", "100"]} and s["solo"] is False
+    assert all(not tr._books[("breakout", pl)]["busy"] for pl in ("trail", "50", "100"))
+    assert tr._books[("early", "trail")]["busy"]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_no_launch_before_15_min_of_prices(side):
+    """Seen from 09:15, a strike cannot launch before 09:30 (its 15-min low is not known yet)."""
+    tr = TwoXTracker(_quiet_params())
+    path = [(_t(9, 15) + timedelta(seconds=30 * i), 50.0) for i in range(20)]
+    path += [(_t(9, 25), 60.0), (_t(9, 26), 70.0)]
+    rows = _feed_spot(tr, _key(side), path, lambda when: 25000.0)
+    assert [r for r in rows if r["status"] == "signal"] == []
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_early_trade_does_not_block_the_10am_breakout_book(side):
+    """An early trade still open at 10:31 leaves the breakout book free for a 10:31 breakout."""
+    tr = TwoXTracker(_quiet_params())
+    k1, k2 = _key(side), f"NIFTY:{side}:{25050 if side == 'CALL' else 24950}"
+    early = _breakout_path(_t(9, 15))[:63]
+    later = _breakout_path(_t(10, 0))[:63]
+    out = []
+    for when, px in early:
+        out += tr.observe(when, [{"key": k1, "premium": px, "spot": 25000.0}])
+    for when, px in later:
+        out += tr.observe(when, [{"key": k1, "premium": 60.0, "spot": 25000.0},
+                                 {"key": k2, "premium": px, "spot": 25000.0}])
+    a, b = _sig(out, k1), _sig(out, k2)
+    assert a["books"] == {"early": ["trail", "50", "100"]}
+    assert b["entryTypes"] == ["breakout"] and b["earlyKinds"] == []
+    assert b["books"] == {"breakout": ["trail", "50", "100"]}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_early_expensive_breakout_skips_early_trail_and_2x_only(side):
+    tr = TwoXTracker(_quiet_params())
+    key = f"NIFTY:{side}:15200"
+    s = _sig(_feed_spot(tr, key, _breakout_path(_t(9, 15))[:63], lambda when: 15200.0))
+    assert s["entryTypes"] == ["early"] and s["premiumPctOfIndex"] >= 0.3
+    assert s["typeSkips"] == {"early:trail": ["expensive"], "early:100": ["expensive"]}
+    assert s["books"] == {"early": ["50"]}
+    assert tr.status()["summary"]["skippedByRules"]["early"]["signals"] == 1     # reasons once followed
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_early_with_day_is_not_judged_expensive(side):
+    """Expensive breakout that is also with the day: the early books all take it (the expensive
+    rule is a breakout-only rule)."""
+    tr = TwoXTracker(_quiet_params())
+    rows = _feed_open(tr, "NIFTY:%s:15000" % side, _breakout_path(_t(9, 15))[:63],
+                      spot=15000.0 * (1 + 0.012 * _sgn(side)), index_open=15000.0)
+    s = [r for r in rows if r["status"] == "signal"][0]
+    assert s["entryTypes"] == ["early"] and s["earlyKinds"] == ["breakout", "with_day"]
+    assert s["typeSkips"] == {} and s["books"] == {"early": ["trail", "50", "100"]}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_early_signals_still_obey_the_skip_rules(side):
+    tr = TwoXTracker(_quiet_params())
+    against = lambda when: 25000.0 * (1 - 0.002 * _sgn(side)) if when >= _t(9, 42) else 25000.0
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(9, 15))[:63], against))
+    assert s["entryTypes"] == ["early"] and s["skipReasons"] == ["index_against_5m"] and s["books"] == {}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_early_trade_is_followed_booked_and_counted(side):
+    tr = TwoXTracker(_quiet_params())
+    path = _breakout_path(_t(9, 15)) + [(_t(15, 15), 110.0)]
+    _feed_spot(tr, _key(side), path, lambda when: 25000.0)
+    sm = tr.status()["summary"]
+    assert sm["byEntryType"]["early"]["signals"] == 1 and sm["byEntryType"]["early"]["reached2x"] == 1
+    assert sm["books"]["early"]["trail"]["closed"] == 1 and sm["books"]["early"]["100"]["closed"] == 1
+    assert sm["books"]["breakout"]["trail"]["closed"] == 0
+
+
+def test_early_rows_show_in_the_open_window_view(monkeypatch):
+    tx.reset_for_tests()
+    monkeypatch.setattr(tx, "params_from_settings", lambda settings=None: _quiet_params())
+    monkeypatch.setattr(tx, "enabled", lambda settings=None: True)
+    for when, px in _breakout_path(_t(9, 15))[:63]:
+        tx.observe_tape_batch(when, [{"key": "NIFTY:CALL:25000", "premium": px, "spot": 25000.0}])
+    view = tx.live_view(limit=5)
+    assert [r["entryTypes"] for r in view["openRows"]] == [["early"]]
+    assert view["breakoutRows"] == []
+    tx.reset_for_tests()
+
+
+def test_early_window_settings_and_rule_text():
+    from tests.mock_defaults import settings_mock
+
+    p = tx.params_from_settings(settings_mock())
+    assert p.start_hm == "09:15" and p.early_until_hm == "10:00"
+    assert tx.params_from_settings(settings_mock(twox_signal_early_until_hm="09:45")).early_until_hm == "09:45"
+    rule = tx.status_summary(settings_mock())["rule"]
+    assert rule["window"] == "09:15-15:00" and "before 10:00" in rule["early"]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_morning_signal_does_not_change_the_10am_launch_of_the_same_strike(side):
+    """The same strike launches at 09:46 (early book) and again from a new base after 10:00: the
+    10:00+ launch is identical to a tracker that never scanned the morning. CALL and PUT the same."""
+    from dataclasses import replace
+
+    path = _breakout_path(_t(9, 15))[:63] + [(_t(9, 47) + timedelta(seconds=30 * i), 40.0) for i in range(60)]
+    path += _breakout_path(_t(10, 20))[:63]
+    with_morning = TwoXTracker(_quiet_params())
+    no_morning = TwoXTracker(replace(_quiet_params(), start_hm="10:00"))
+    a = _feed_spot(with_morning, _key(side), path, lambda when: 25000.0)
+    b = _feed_spot(no_morning, _key(side), path, lambda when: 25000.0)
+    sa = [r for r in a if r["status"] == "signal"]
+    sb = [r for r in b if r["status"] == "signal"]
+    assert len(sa) == 2 and sa[0]["entryTypes"] == ["early"] and "early" not in sa[1]["entryTypes"]
+    assert len(sb) == 1 and sa[1]["signalAt"] == sb[0]["signalAt"]
+    assert {k: v for k, v in sa[1].items() if k != "id"} == {k: v for k, v in sb[0].items() if k != "id"}
