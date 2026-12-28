@@ -29,6 +29,7 @@ import { ComposerMonitorPanel } from '../components/ComposerMonitorPanel';
 import { SnapshotLagPanel } from '../components/SnapshotLagPanel';
 import { MissedTradeExplainerPanel } from '../components/MissedTradeExplainerPanel';
 import { TwoXSignalPanel } from '../components/TwoXSignalPanel';
+import { DirectionalV2Panel } from '../components/DirectionalV2Panel';
 import { AnalysisReportsPanel } from '../components/AnalysisReportsPanel';
 import { DayModePanel } from '../components/DayModePanel';
 import { StrategyRouter } from '../components/StrategyRouter';
@@ -312,6 +313,9 @@ export function AnalysisPage(props: {
           <DashboardSection title="Signals & Trades" subtitle="Day mode, router, heatmap, swing lane">
             <div className="col-span-12">
               <TwoXSignalPanel />
+            </div>
+            <div className="col-span-12">
+              <DirectionalV2Panel />
             </div>
             <div className="col-span-12">
               <TomorrowPlaybookPanel auto={auto} snapshots={data.snapshots} deployment={deployment} />

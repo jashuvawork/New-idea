@@ -146,6 +146,16 @@ def _twox_signal_status(settings) -> dict:
         return {"error": str(exc)[:120]}
 
 
+def _directional_v2_status() -> dict:
+    try:
+        from app.engines.directional.shadow import status_summary
+
+        st = status_summary()
+        return {k: st.get(k) for k in ("enabled", "running", "shadowOnly", "books", "trackedStrikes")}
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"error": str(exc)[:120]}
+
+
 def _index_turn_lift_shadow_status(settings) -> dict:
     return {
         "enabled": bool(getattr(settings, "index_turn_lift_shadow_enabled", True)),
@@ -389,6 +399,7 @@ async def deployment_status():
             "indexTurnLiftShadow": _index_turn_lift_shadow_status(settings),
             "plus50Shadow": _plus50_shadow_status(settings),
             "twoXSignal": _twox_signal_status(settings),
+            "directionalV2": _directional_v2_status(),
             "chaseShadow": _chase_shadow_status(),
             "withDayGateShadow": _with_day_gate_shadow_status(settings),
             "baseDepthShadow": _base_depth_shadow_status(settings),

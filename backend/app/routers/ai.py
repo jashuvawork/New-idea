@@ -614,6 +614,27 @@ async def twox_signal(date: str):
     return {"date": date, "ordersPlaced": False, "summary": summarize(events), "events": events}
 
 
+@router.get("/directional-v2")
+async def directional_v2_live():
+    """Directional V2 shadow (never orders): index direction states, open paper trades, books."""
+    from app.engines.directional.shadow import status_summary
+
+    return {"ordersPlaced": False, **status_summary()}
+
+
+@router.get("/directional-v2/{date}")
+async def directional_v2(date: str):
+    """Directional V2 shadow for one session: CE/PE signals, rejects, paper trades, outcomes."""
+    from app.engines.directional.shadow import summarize
+    from app.services.radar_learning import read_directional_v2
+
+    try:
+        events = await asyncio.to_thread(read_directional_v2, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "ordersPlaced": False, "summary": summarize(events), "events": events}
+
+
 @router.get("/index-turn-lift-shadow/{date}")
 async def index_turn_lift_shadow(date: str):
     """Shadow-only: picks the index-already-turned waivers lifted (or would have), on the tape."""

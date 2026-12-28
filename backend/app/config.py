@@ -2626,6 +2626,24 @@ class Settings(BaseSettings):
     twox_signal_split_target_pct: int = 75
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
     twox_signal_checkpoint_seconds: int = 60
+    # SHADOW ONLY, never orders (app/engines/directional/): Directional V2 — independent CE and PE
+    # detectors on top of index-direction pressure (spot + CE - PE), adaptive bases, flips, one
+    # paper book per side (half at +75 %, rest at 2x, 25 % stop, flat 15:15). Owner doc Dec 28.
+    directional_v2_enabled: bool = True
+    directional_v2_ce_enabled: bool = True
+    directional_v2_pe_enabled: bool = True
+    # Ablation switches (replay variants V2-V7 turn these on one at a time).
+    directional_v2_direction_enabled: bool = True
+    directional_v2_base_enabled: bool = True
+    directional_v2_flip_enabled: bool = True
+    directional_v2_continuation_enabled: bool = True
+    directional_v2_exhaustion_enabled: bool = True
+    # Premium bands per index (owner: NIFTY 30-80, SENSEX 100-300).
+    directional_v2_bands_csv: str = "NIFTY:30-80,SENSEX:100-300"
+    directional_v2_half_pct: float = 75.0
+    directional_v2_min_score: float = 60.0
+    directional_v2_min_base_quality: float = 55.0
+    directional_v2_daily_stop_inr: float = 4250.0
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the
