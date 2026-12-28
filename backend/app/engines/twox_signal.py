@@ -106,7 +106,11 @@ ENTRY_TYPES = ("breakout", "with_day", "gap_fade", "range_break", "early")
 # "best" = one trade at a time across NIFTY + SENSEX: the 10:00+ on-time 2X signal (breakout or
 # with-day, no skip rule) inside its index's premium band, nearest the money when several fire.
 BEST_BOOK = "best"
-BOOKS = (*ENTRY_TYPES, BEST_BOOK)
+# "predict" = one trade at a time across NIFTY + SENSEX, measuring what comes next: a 10:00+ on-time
+# launch inside its index's premium band is bought at once when it is graded 2X; any other one only
+# if predict_wait_s later the option is >= predict_follow_pct % above its launch fill (follow-through).
+PREDICT_BOOK = "predict"
+BOOKS = (*ENTRY_TYPES, BEST_BOOK, PREDICT_BOOK)
 OPEN_TYPES = ("gap_fade", "range_break")
 STRIKE_STEP = {"NIFTY": 50.0, "SENSEX": 100.0}
 OPEN_SOD = 9 * 3600 + 15 * 60                     # 09:15:00 IST, seconds of the day
@@ -154,6 +158,12 @@ class TwoXParams:
     # freeze_min_strikes strikes). The strike must dip and launch again.
     data_gap_s: float = 60.0
     freeze_min_strikes: int = 10
+    # Predict book (paper, owner Dec 28 "measure what comes next"). 37 days, one trade at a time:
+    # every follow-through level from 6 % to 12 % at 60 s made money in both November and December;
+    # waiting 180 s was worse. 0 % = only 2X launches (bought at once). Same bands / sides as best.
+    predict_follow_pct: float = 8.0
+    predict_wait_s: float = 60.0
+    predict_end_hm: str = "14:45"
 
     @property
     def exit_plans(self) -> tuple[str, ...]:
@@ -220,6 +230,9 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         best_bands=parse_bands(getattr(s, "twox_signal_best_bands_csv", None), d.best_bands),
         best_sides=_best_sides_from_settings(s, d.best_sides),
         data_gap_s=float(getattr(s, "twox_signal_data_gap_s", d.data_gap_s)),
+        predict_follow_pct=float(getattr(s, "twox_signal_predict_follow_pct", d.predict_follow_pct)),
+        predict_wait_s=float(getattr(s, "twox_signal_predict_wait_s", d.predict_wait_s)),
+        predict_end_hm=str(getattr(s, "twox_signal_predict_end_hm", d.predict_end_hm)),
     )
 
 
@@ -410,6 +423,10 @@ class TwoXTracker:
         self._spot_hist: dict[str, deque] = {}                  # symbol -> live (epoch s, price), ~10 min
         self._sess: dict[str, dict[str, Any]] = {}              # open setups: per-index 09:15 state
         self._pending: list[dict[str, Any]] = []                # open-setup buys waiting for a price
+        self._predict_wait: list[dict[str, Any]] = []           # launches waiting for their follow-through check
+        self.predict_counts: dict[str, int] = {
+            "confirmed": 0, "noFollowThrough": 0, "dataGap": 0, "noPrice": 0, "notPicked": 0,
+        }
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -524,7 +541,9 @@ class TwoXTracker:
                     self._follow_rows[id(row)] = row
                 new_rows.append(row)
         self._pick_best(new_rows, ts)
+        entries = self._predict_step(new_rows, prices, frozen, now, ts)
         out += [self._public(r, "signal") for r in new_rows]
+        out += [self._public(r, "signal") for r in entries]
         return out
 
     def _chain_resumed(self, prices: Mapping[str, float], ts: float) -> set[str]:
@@ -575,6 +594,127 @@ class TwoXTracker:
         else:
             for r in cands:
                 r["bestSkip"] = "daily_stop" if stopped else "book_busy"
+
+    def _predict_step(
+        self,
+        new_rows: list[dict[str, Any]],
+        prices: Mapping[str, float],
+        frozen: set[str],
+        now: datetime,
+        ts: float,
+    ) -> list[dict[str, Any]]:
+        """Predict book (CALL / PUT alike): 2X launches now; other launches only on follow-through.
+
+        A waiting launch is checked on the first batch >= predict_wait_s after it: bought at that
+        price (+ entry slip) if it is >= predict_follow_pct % above its launch fill, else dropped.
+        Not judged on the first price after a frozen chain (data gap). One trade at a time across
+        both indices, nearest the money first; the launch's stop is kept."""
+        p = self.p
+        cands: list[tuple[float, str, dict[str, Any], Optional[float]]] = []
+        keep: list[dict[str, Any]] = []
+        for w in self._predict_wait:
+            row = w["row"]
+            if ts < w["due"]:
+                keep.append(w)
+                continue
+            px = prices.get(row["key"])
+            if px is None:
+                if ts - w["due"] < max(p.predict_wait_s / 2.0, 30.0):
+                    keep.append(w)
+                else:
+                    self.predict_counts["noPrice"] += 1
+                continue
+            if row["key"].split(":", 1)[0] in frozen:
+                self.predict_counts["dataGap"] += 1
+                continue
+            if px >= row["fillPremium"] * (1.0 + p.predict_follow_pct / 100.0):
+                self.predict_counts["confirmed"] += 1
+                cands.append((_otm_rank(row), row["key"], row, px))
+            else:
+                self.predict_counts["noFollowThrough"] += 1
+        self._predict_wait = keep
+        for r in new_rows:
+            kind = r.get("_predict")
+            if kind == "now":
+                cands.append((_otm_rank(r), r["key"], r, None))
+            elif kind == "wait":
+                self._predict_wait.append({"row": r, "due": ts + p.predict_wait_s})
+        if not cands:
+            return []
+        cands.sort(key=lambda c: (c[0], c[1]))
+        plans: list[str] = []
+        stopped = False
+        for plan in p.exit_plans:
+            b = self._books[(PREDICT_BOOK, plan)]
+            if p.daily_stop_inr > 0 and b["dayPnl"] <= -p.daily_stop_inr:
+                stopped = True
+                continue
+            if ts >= b["busy"]:
+                plans.append(plan)
+        entries: list[dict[str, Any]] = []
+        picked = False
+        for _rank, _key, row, px in cands:
+            if plans and not picked:
+                if px is None:
+                    row["books"][PREDICT_BOOK] = list(plans)
+                    picked = True
+                else:
+                    entry = self._predict_entry(row, px, now, list(plans))
+                    if entry is not None:
+                        entries.append(entry)
+                        picked = True
+                if picked:
+                    for plan in plans:
+                        self._books[(PREDICT_BOOK, plan)]["busy"] = float("inf")
+                    continue
+            reason = "not_best_pick" if picked else ("daily_stop" if stopped else "book_busy")
+            if px is None:
+                row["predictSkip"] = reason
+            else:
+                self.predict_counts["notPicked"] += 1
+        return entries
+
+    def _predict_entry(
+        self, launch: Mapping[str, Any], px: float, now: datetime, plans: list[str]
+    ) -> Optional[dict[str, Any]]:
+        """Paper buy after a follow-through: a new 2X row at the confirm price, the launch's stop."""
+        p = self.p
+        fill = px * (1.0 + p.entry_slip_pct / 100.0)
+        stop = _num(launch.get("stopPremium"))
+        lot = _num(launch.get("lotUnits"))
+        budget = _num(launch.get("budgetInr"))
+        lots = lots_for(p, fill, stop, lot, budget)
+        if lots < 1 or fill <= stop:
+            return None
+        row: dict[str, Any] = {k: v for k, v in launch.items() if not k.startswith("_") and k not in ("peak", "last")}
+        row.update({
+            "grade": "2X",
+            "entryKind": "follow_through",
+            "signalAt": now.isoformat(),
+            "launchAt": launch["signalAt"],
+            "launchFill": launch["fillPremium"],
+            "followPct": round((px / launch["fillPremium"] - 1.0) * 100.0, 2),
+            "observedPremium": round(px, 2),
+            "fillPremium": round(fill, 2),
+            "fillGapPct": 0.0,
+            "late": False,
+            "solo": False,
+            "books": {PREDICT_BOOK: plans},
+            "typeSkips": {},
+            "bestSkip": None,
+            "predictSkip": None,
+            "lots": lots,
+            "riskInr": round(max(fill - stop, 0.0) * lot * lots, 2),
+            "peak": fill,
+            "last": px,
+            "_tgt": {str(t): {"done": False} for t in p.targets_pct},
+            "_peakAll": fill,
+            "_lastAll": px,
+        })
+        self.signals.append(row)
+        self._open[f"predict:{row['key']}"] = row
+        self._follow_rows[id(row)] = row
+        return row
 
     def _check_launch(
         self,
@@ -727,6 +867,18 @@ class TwoXTracker:
                 best_skip = "side_paused"
             elif not in_best_band(p, sym, fill):
                 best_skip = "premium_band"
+        # Predict book candidate: an on-time launch from early_until_hm (10:00) to predict_end_hm,
+        # side allowed, premium inside its index band, >= 1 lot. 2X: bought now; else waits for its
+        # follow-through check (_predict_step). CALL and PUT the same.
+        predict = None
+        if (
+            not late and not early_win and _hm(now) <= p.predict_end_hm and lots >= 1
+            and side in p.best_sides and in_best_band(p, sym, fill)
+        ):
+            if grade == "2X":
+                predict = "now"
+            elif p.predict_follow_pct > 0 and p.predict_wait_s > 0:
+                predict = "wait"
         targets: dict[str, dict[str, Any]] = {}
         if grade == "2X":
             targets = {str(t): {"done": False} for t in p.targets_pct}
@@ -752,6 +904,8 @@ class TwoXTracker:
             "typeSkips": type_skip,
             "bestSkip": best_skip,
             "_best": grade == "2X" and not late and bool(entry_types) and not early and best_skip is None,
+            "_predict": predict,
+            "predictSkip": None,
             "premiumPctOfIndex": round(prem_pct, 3) if prem_pct is not None else None,
             "indexMove5mPct": round(move5, 3) if move5 is not None else None,
             "otmPct": round(otm, 2) if otm is not None else None,
@@ -1064,6 +1218,8 @@ class TwoXTracker:
             },
             "summary": summarize([*self.signals_public(), *self.closed, *self.followups]),
             "dataGapsRefused": self.data_gaps,
+            "predictWaiting": len(self._predict_wait),
+            "predict": dict(self.predict_counts),
             "bestBands": {sym: [lo, hi] for sym, lo, hi in self.p.best_bands},
             "bestSides": list(self.p.best_sides),
             "openSetups": {
@@ -1074,6 +1230,10 @@ class TwoXTracker:
 
     def signals_public(self) -> list[dict[str, Any]]:
         return [self._public(r, "signal") for r in self.signals]
+
+
+def _otm_rank(row: Mapping[str, Any]) -> float:
+    return abs(_num(row.get("otmPct"))) if row.get("otmPct") is not None else 99.0
 
 
 def _count(rows: Iterable[Mapping[str, Any]], field: str) -> dict[str, int]:
@@ -1112,7 +1272,9 @@ def _target_book(rows: list[Mapping[str, Any]], k: str) -> dict[str, Any]:
 
 def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """Signals by shape, and the paper outcome of each shape / side / the one-at-a-time 2X book."""
-    rows = [e for e in events if e.get("event") == EVENT]
+    every = [e for e in events if e.get("event") == EVENT]
+    # Follow-through buys (predict book) are paper entries, not launches: books only.
+    rows = [r for r in every if r.get("entryKind") != "follow_through"]
     sig = [r for r in rows if r.get("status") == "signal"]
     closed = [r for r in rows if r.get("status") == "closed"]
     by_shape = {}
@@ -1130,10 +1292,12 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         return plan in ((r.get("books") or {}).get(et) or [])
 
     # One paper book per entry type and exit plan, each one trade at a time with its own daily stop.
+    twox_all = [r for r in every if r.get("status") == "closed" and r.get("grade") == "2X"]
+    fol_all = [r for r in every if r.get("status") == "followup" and r.get("grade") == "2X"]
     books = {
         et: {
-            "trail": _book([r for r in twox if took(r, et, "trail")]),
-            **{k: _target_book([r for r in fol if took(r, et, k)], k) for k in keys},
+            "trail": _book([r for r in twox_all if took(r, et, "trail")]),
+            **{k: _target_book([r for r in fol_all if took(r, et, k)], k) for k in keys},
         }
         for et in BOOKS
     }
@@ -1193,6 +1357,11 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         # Why on-time 2X signals stayed out of the best book (premium_band, side_paused, skip_rules,
         # book_busy, daily_stop, not_best_pick).
         "bestSkipped": _count([r for r in sig if r.get("bestSkip")], "bestSkip"),
+        # Predict book: follow-through buys today, and why on-time 2X launches stayed out of it.
+        "predictEntries": sum(
+            1 for r in every if r.get("entryKind") == "follow_through" and r.get("status") == "signal"
+        ),
+        "predictSkipped": _count([r for r in sig if r.get("predictSkip")], "predictSkip"),
     }
 
 
@@ -1339,6 +1508,15 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 f"{'/'.join(p.best_sides) or 'none'}, premium "
                 + ", ".join(f"{sym} Rs {lo:g}-{hi:g}" for sym, lo, hi in p.best_bands)
                 + "; nearest the money when several fire together"
+            ),
+            "predict": (
+                "Predict book: one trade at a time across NIFTY + SENSEX, same premium bands and "
+                f"sides as best; a {p.early_until_hm}-{p.predict_end_hm} on-time launch is bought at "
+                "once when graded 2X, otherwise only if "
+                f"{p.predict_wait_s:g}s later it is >= {p.predict_follow_pct:g}% above its launch "
+                "price (bought at that price, launch stop kept); nearest the money first"
+                if p.predict_follow_pct > 0 else
+                "Predict book: 2X launches only (follow-through check off)"
             ),
             "dataGap": (
                 f"no launch on the first price after {p.data_gap_s:g}s without fresh data (strike missing "

@@ -152,6 +152,7 @@ const ENTRY_LABEL: Record<string, string> = {
   range_break: 'Open range break',
   early: 'Early 09:30–10:00',
   best: 'Best pick (one at a time)',
+  predict: 'Predict: 2X now, else +8% follow-through in 60s',
 };
 
 function targetCell(t?: TargetState): { text: string; cls: string } {

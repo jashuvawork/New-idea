@@ -2607,6 +2607,12 @@ class Settings(BaseSettings):
     # No launch on a strike's first price after this many seconds without a fresh price (frozen
     # feed / strike missing from the chain, e.g. Dec 28 10:10-10:24). 0 = off.
     twox_signal_data_gap_s: float = 60.0
+    # Predict paper book (owner Dec 28: "measure what comes next"): a 10:00+ on-time launch in its
+    # band is bought at once when 2X, else only if this many seconds later it is >= follow % above
+    # its launch price. 37 days: 6-12 % at 60 s all profitable in Nov and Dec. 0 % = 2X only.
+    twox_signal_predict_follow_pct: float = 8.0
+    twox_signal_predict_wait_s: float = 60.0
+    twox_signal_predict_end_hm: str = "14:45"
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the
