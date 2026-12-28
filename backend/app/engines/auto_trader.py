@@ -800,6 +800,22 @@ def _stash_broker_reject(
     candidate.pretrade_meta = base
 
 
+def _stash_entry_chart_confidence(candidate: EntryCandidate, conf: Optional[float], source: str = "") -> None:
+    """Keep the chart confidence this entry attempt was judged on, for the funnel ORDER_REJECTED row
+    (Dec 28: NIFTY 25050 PE orders sent with no chart score on record, only blocks logged it).
+    ``None`` clears it at the start of an attempt so a retried candidate never shows an old score."""
+    base = dict(getattr(candidate, "pretrade_meta", None) or {})
+    if conf is None:
+        if "entryChartConfidence" not in base:
+            return
+        base.pop("entryChartConfidence", None)
+        base.pop("entryChartConfidenceSource", None)
+    else:
+        base["entryChartConfidence"] = round(float(conf), 1)
+        base["entryChartConfidenceSource"] = source
+    candidate.pretrade_meta = base
+
+
 def _stash_gate_reject_meta(candidate: EntryCandidate, gate: str, meta: Any) -> None:
     if not bool(getattr(get_settings(), "rejection_context_logging_enabled", True)):
         return
@@ -829,6 +845,7 @@ async def _open_from_candidate(
     entry_cycle_id: Optional[str] = None,
 ) -> tuple[bool, str]:
     """Open one trade from best-ranked setup — paper journal + optional live broker order."""
+    _stash_entry_chart_confidence(candidate, None)
     settings = get_settings()
     symbol = candidate.symbol
     from app.engines.capital_allocator import entry_symbol_allowed
@@ -2703,9 +2720,12 @@ async def _open_from_candidate(
         return False, final_risk_reason
 
     entry_chart_conf = float(exit_plan.get("chartConfidence") or 0)
+    chart_conf_source = "exit_plan"
     if entry_chart_conf <= 0:
         from app.engines.chart_exit_levels import chart_trade_confidence
         entry_chart_conf, _ = chart_trade_confidence(snap, candidate.side)
+        chart_conf_source = "chart_trade_confidence"
+    _stash_entry_chart_confidence(candidate, entry_chart_conf, chart_conf_source)
     conf_floor_blocked, conf_floor_reason = entry_chart_confidence_floor_blocks(
         entry_chart_conf, datetime.now(IST), settings,
     )
@@ -6127,6 +6147,10 @@ async def _process_locked(
                         )
                         if _broker_reject:
                             reject_evt["brokerReject"] = _broker_reject
+                        # Chart score this attempt was judged on (set only once it got that far).
+                        if _pre.get("entryChartConfidence") is not None:
+                            reject_evt["chartConfidence"] = _pre.get("entryChartConfidence")
+                            reject_evt["chartConfidenceSource"] = _pre.get("entryChartConfidenceSource")
                         await _record_funnel_event_safe(reject_evt)
                         from app.services.operator_event_log import append_operator_event
 
