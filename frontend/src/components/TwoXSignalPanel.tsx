@@ -208,8 +208,9 @@ const ENTRY_LABEL: Record<string, string> = {
   range_break: 'Open range break',
   early: 'Early 09:30–10:00',
   best: 'Best pick (one at a time)',
+  best_paused: 'Best pick, side paused on live (paper)',
   predict_ce: 'Predict CE: 2X now; else option led the index, +8% in 60s and index joined',
-  predict_pe: 'Predict PE: near the money, put +8% in 60s while the index is not yet sliding',
+  predict_pe: 'Predict PE: 2X now; else near the money, put +8% in 60s while the index is not yet sliding',
 };
 
 function targetCell(t?: TargetState): { text: string; cls: string } {

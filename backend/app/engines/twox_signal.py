@@ -109,21 +109,26 @@ ENTRY_TYPES = ("breakout", "with_day", "gap_fade", "range_break", "early")
 # "best" = one trade at a time across NIFTY + SENSEX: the 10:00+ on-time 2X signal (breakout or
 # with-day, no skip rule) inside its index's premium band, nearest the money when several fire.
 BEST_BOOK = "best"
+# "best_paused" = the same best-pick rules for the side live trading has paused (entry_sides_csv),
+# paper only, with its own slot and daily stop, so it never blocks or stops the live-side best book.
+# Owner Dec 28: "Anyway it's paper, so take puts also." 38 days with PUTs paused live: 12 PUT
+# trades, 4 won, +Rs 4,084 (half at +75 %); no CALL best trade displaced.
+BEST_PAUSED_BOOK = "best_paused"
 # Predict books (paper), one per side, each one trade at a time across NIFTY + SENSEX, measuring
 # what comes next. A 10:00+ on-time launch inside its index's premium band is judged:
 #   CALL ("predict_ce"): graded 2X -> bought at once. Otherwise it waits predict_wait_s and is bought
 #     only if the option is then >= predict_follow_pct % above its launch fill AND the option led the
 #     index (index moved < predict_ce_lead_max_index15_pct % up in the 15 min before the launch) AND
 #     the index joined during the check (>= predict_ce_join_min_index_pct % up).
-#   PUT ("predict_pe"): 2X launches are not bought at once (37 days: no edge in December). A launch
-#     at most predict_pe_max_otm_pct % out of the money is bought only if 60 s later the option is
+#   PUT ("predict_pe"): 2X launches bought at once (owner Dec 28: paper takes PUTs; 38 days, half
+#     at +75 %: -Rs 21,365 on 24 trades vs -Rs 30,421 on 12 without them). A launch at most predict_pe_max_otm_pct % out of the money is bought only if 60 s later the option is
 #     >= predict_follow_pct % up while the index moved < predict_pe_max_join_index_pct % down in that
 #     minute: the put premium leads. A put whose index is already sliding fast is the end of the
 #     slide (#59 study: PUT bought into a fast slide loses), so this mirror is deliberately different.
 PREDICT_BOOKS = {"CALL": "predict_ce", "PUT": "predict_pe"}
 # Launch-time "no" judgements (kept on the prediction scorecard as NO calls).
 PREDICT_RULE_SKIPS = ("index_already_ran", "far_from_money", "put_2x_not_bought")
-BOOKS = (*ENTRY_TYPES, BEST_BOOK, *PREDICT_BOOKS.values())
+BOOKS = (*ENTRY_TYPES, BEST_BOOK, BEST_PAUSED_BOOK, *PREDICT_BOOKS.values())
 # Prediction scorecard: every predict-book judgement (UP = 2X at launch or follow-through, NO = no
 # follow-through) is followed from its check price: did the option reach +20 % before -10 %,
 # +50 % before -25 %, 2x before -25 % (by 15:15)? Measures whether the prediction comes true.
@@ -185,7 +190,9 @@ class TwoXParams:
     predict_ce_buy_2x: bool = True
     predict_ce_lead_max_index15_pct: float = 0.05
     predict_ce_join_min_index_pct: float = 0.03
-    predict_pe_buy_2x: bool = False
+    predict_pe_buy_2x: bool = True
+    # Paper best-pick book for the side live trading has paused (see BEST_PAUSED_BOOK).
+    best_paused_book: bool = True
     predict_pe_max_otm_pct: float = 0.3
     predict_pe_max_join_index_pct: float = 0.03
     # Split exit plan "h<split_target_pct>": sell half at +split_target_pct %, then the rest at
@@ -279,6 +286,8 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
             getattr(s, "twox_signal_predict_pe_max_join_index_pct", d.predict_pe_max_join_index_pct)
         ),
         split_target_pct=int(getattr(s, "twox_signal_split_target_pct", d.split_target_pct)),
+        predict_pe_buy_2x=bool(getattr(s, "twox_signal_predict_pe_buy_2x", d.predict_pe_buy_2x)),
+        best_paused_book=bool(getattr(s, "twox_signal_best_paused_book", d.best_paused_book)),
     )
 
 
@@ -621,8 +630,15 @@ class TwoXTracker:
 
     def _pick_best(self, rows: list[dict[str, Any]], ts: float) -> None:
         """Best book: one trade at a time across both indices. Of the eligible signals in this
-        batch, the one nearest the money (CALL / PUT alike) goes to every free exit plan."""
-        cands = [r for r in rows if r.get("_best")]
+        batch, the one nearest the money (CALL / PUT alike) goes to every free exit plan. The
+        side paused on live gets the same pick in its own paper book (best_paused)."""
+        self._pick_into(rows, ts, BEST_BOOK, "_best", "bestSkip")
+        self._pick_into(rows, ts, BEST_PAUSED_BOOK, "_bestPaused", "bestPausedSkip")
+
+    def _pick_into(
+        self, rows: list[dict[str, Any]], ts: float, book: str, flag: str, skip_key: str
+    ) -> None:
+        cands = [r for r in rows if r.get(flag)]
         if not cands:
             return
         cands.sort(key=lambda r: (abs(_num(r.get("otmPct"))) if r.get("otmPct") is not None else 99.0, r["key"]))
@@ -630,7 +646,7 @@ class TwoXTracker:
         plans: list[str] = []
         stopped = False
         for plan in p.exit_plans:
-            b = self._books[(BEST_BOOK, plan)]
+            b = self._books[(book, plan)]
             if p.daily_stop_inr > 0 and b["dayPnl"] <= -p.daily_stop_inr:
                 stopped = True
                 continue
@@ -639,12 +655,12 @@ class TwoXTracker:
                 plans.append(plan)
         pick = cands[0]
         if plans:
-            pick["books"][BEST_BOOK] = plans
+            pick["books"][book] = plans
             for r in cands[1:]:
-                r["bestSkip"] = "not_best_pick"
+                r[skip_key] = "not_best_pick"
         else:
             for r in cands:
-                r["bestSkip"] = "daily_stop" if stopped else "book_busy"
+                r[skip_key] = "daily_stop" if stopped else "book_busy"
 
     def _predict_step(
         self,
@@ -852,6 +868,7 @@ class TwoXTracker:
             "books": {book: plans},
             "typeSkips": {},
             "bestSkip": None,
+            "bestPausedSkip": None,
             "predictSkip": None,
             "lots": lots,
             "riskInr": round(max(fill - stop, 0.0) * lot * lots, 2),
@@ -1017,6 +1034,10 @@ class TwoXTracker:
                 best_skip = "side_paused"
             elif not in_best_band(p, sym, fill):
                 best_skip = "premium_band"
+        # Paused-side paper best book: the same pick rules, for the side live trading has paused.
+        best_paused = bool(
+            best_skip == "side_paused" and p.best_paused_book and in_best_band(p, sym, fill)
+        )
         # Predict book candidate (one book per side, paper, see PREDICT_BOOKS): an on-time launch from
         # early_until_hm (10:00) to predict_end_hm, premium inside its index band, >= 1 lot.
         predict = predict_skip = None
@@ -1070,6 +1091,8 @@ class TwoXTracker:
             "typeSkips": type_skip,
             "bestSkip": best_skip,
             "_best": grade == "2X" and not late and bool(entry_types) and not early and best_skip is None,
+            "_bestPaused": best_paused,
+            "bestPausedSkip": None,
             "_predict": predict,
             "predictSkip": predict_skip,
             "indexMove15mPct": round(index15, 3) if index15 is not None else None,
@@ -1566,6 +1589,9 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         # Why on-time 2X signals stayed out of the best book (premium_band, side_paused, skip_rules,
         # book_busy, daily_stop, not_best_pick).
         "bestSkipped": _count([r for r in sig if r.get("bestSkip")], "bestSkip"),
+        # Paused-side best book (paper): why its candidates stayed out (book_busy, daily_stop,
+        # not_best_pick).
+        "bestPausedSkipped": _count([r for r in sig if r.get("bestPausedSkip")], "bestPausedSkip"),
         # Predict book: follow-through buys today, and why on-time 2X launches stayed out of it.
         "predictEntries": sum(
             1 for r in every if r.get("entryKind") == "follow_through" and r.get("status") == "signal"
@@ -1607,7 +1633,7 @@ _restore_info: dict[str, Any] = {}
 _ckpt_last = 0.0
 _seen_index: dict[str, dict[str, float]] = {"open": {}, "prev": {}}
 _sig_cache: Optional[str] = None
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
 RESTORE_TAIL_MAX_BYTES = 16 * 1024 * 1024   # ~15 min of tape; a checkpoint is at most a minute old
 
 
@@ -1903,6 +1929,11 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 f"{'/'.join(p.best_sides) or 'none'}, premium "
                 + ", ".join(f"{sym} Rs {lo:g}-{hi:g}" for sym, lo, hi in p.best_bands)
                 + "; nearest the money when several fire together"
+            ),
+            "bestPaused": (
+                "Paused-side best book (paper): the same best-pick rules for the side live trading "
+                "has paused, with its own slot and daily stop, so it never blocks the live-side book"
+                if p.best_paused_book else "off"
             ),
             "predictScore": (
                 "every predict judgement (UP = 2X at launch or follow-through, NO = no follow-through) "

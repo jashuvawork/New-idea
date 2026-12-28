@@ -2622,6 +2622,10 @@ class Settings(BaseSettings):
     twox_signal_predict_pe_max_otm_pct: float = 0.3
     # ... and while the index fell < this % in the 60 s check (put premium leads; fast slide = end).
     twox_signal_predict_pe_max_join_index_pct: float = 0.03
+    # Paper: PE predict book buys PUT 2X launches at once (owner Dec 28: paper takes PUTs too).
+    twox_signal_predict_pe_buy_2x: bool = True
+    # Paper: best-pick book for the side live trading has paused (own slot and daily stop).
+    twox_signal_best_paused_book: bool = True
     # Paper exit plan h<N>: sell half at +N %, the rest at 2x with its stop moved to entry. 0 = off.
     twox_signal_split_target_pct: int = 75
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
