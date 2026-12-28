@@ -971,3 +971,92 @@ def test_module_reads_previous_close_from_snapshot_premarket(monkeypatch):
     assert look("NIFTY") == 24900.0 and look("SENSEX") == 81000.0
     assert look("BANKNIFTY") == 0.0 and look("MISSING") == 0.0
     assert tx._prev_close_lookup(None)("NIFTY") == 0.0
+
+
+# ------------------------------------------- expensive breakout (paper: trail and 2x books skip)
+def _cheap_or_dear(side, spot):
+    """Breakout launch (fill 56.28) on the strike nearest the index price, index flat at spot."""
+    tr = TwoXTracker(_quiet_params())
+    key = f"NIFTY:{side}:{int(round(spot / 50) * 50)}"
+    rows = _feed_spot(tr, key, _breakout_path(_t(10, 0)) + [(_t(15, 15), 110.0)], lambda when: spot)
+    return tr, rows, _sig(rows)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_expensive_breakout_skips_the_trail_and_2x_books_only(side):
+    """Option costs 0.37 % of the index (>= 0.30 %): the breakout trail and 2x books skip it, the
+    +50 % book still buys it. CALL and PUT the same."""
+    tr, rows, s = _cheap_or_dear(side, 15200.0)
+    assert s["grade"] == "2X" and s["entryTypes"] == ["breakout"]
+    assert s["premiumPctOfIndex"] == pytest.approx(56.28 / 15200.0 * 100, abs=1e-3)
+    assert s["skipReasons"] == []
+    assert s["typeSkips"] == {"breakout:trail": ["expensive"], "breakout:100": ["expensive"]}
+    assert s["books"] == {"breakout": ["50"]} and s["solo"] is False
+    assert tr._books[("breakout", "50")]["busy"] and not tr._books[("breakout", "100")]["busy"]
+    sk = tr.status()["summary"]["skippedByRules"]
+    assert sk["breakout"]["signals"] == 1 and sk["breakout"]["byReason"] == {"expensive": 1}
+    assert sk["breakout"]["reached2x"] == 1                  # still followed to 15:15
+    books = tr.status()["summary"]["books"]["breakout"]
+    assert books["50"]["closed"] == 1 and books["100"]["closed"] == 0 and books["trail"]["closed"] == 0
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("pct, skipped", [(0.29, False), (0.31, True)])
+def test_expensive_threshold_is_0_30_pct_of_the_index(side, pct, skipped):
+    tr, rows, s = _cheap_or_dear(side, 56.28 / (pct / 100))
+    assert s["premiumPctOfIndex"] == pytest.approx(pct, abs=1e-3)
+    if skipped:
+        assert s["books"] == {"breakout": ["50"]} and set(s["typeSkips"]) == {"breakout:trail", "breakout:100"}
+    else:
+        assert s["books"] == {"breakout": ["trail", "50", "100"]} and s["typeSkips"] == {}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_cheap_breakout_keeps_every_book(side):
+    tr, rows, s = _cheap_or_dear(side, 25000.0)                # 56.28 / 25000 = 0.225 %
+    assert s["premiumPctOfIndex"] == pytest.approx(0.225, abs=1e-3)
+    assert s["typeSkips"] == {} and s["books"] == {"breakout": ["trail", "50", "100"]} and s["solo"] is True
+    assert tr.status()["summary"]["skippedByRules"]["breakout"]["signals"] == 0
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_expensive_rule_leaves_the_with_day_books_alone(side):
+    """Breakout + with-day signal on an expensive option: with-day books all buy it, the breakout
+    trail and 2x books skip it, and the with-day books do not count it as skipped."""
+    tr = TwoXTracker(_quiet_params())
+    rows = _feed_open(tr, "NIFTY:%s:15000" % side, _breakout_path(_t(10, 0))[:63],
+                      spot=15000.0 * (1 + 0.012 * _sgn(side)), index_open=15000.0)
+    s = [r for r in rows if r["status"] == "signal"][0]
+    assert s["entryTypes"] == ["breakout", "with_day"] and s["premiumPctOfIndex"] >= 0.3
+    assert s["books"] == {"breakout": ["50"], "with_day": ["trail", "50", "100"]}
+    sk = tr.status()["summary"]["skippedByRules"]
+    assert sk["breakout"]["signals"] == 1 and sk["with_day"]["signals"] == 0
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_expensive_rule_needs_the_index_price(side):
+    """No live index price: the rule cannot judge and does not skip."""
+    tr = TwoXTracker(_quiet_params())
+    s = _sig(_feed_spot(tr, _key(side), _breakout_path(_t(10, 0))[:63], lambda when: None))
+    assert s["premiumPctOfIndex"] is None and s["typeSkips"] == {}
+    assert s["books"] == {"breakout": ["trail", "50", "100"]}
+
+
+@pytest.mark.parametrize("params", [{"skip_rules": False}, {"breakout_max_premium_pct": 0.0}])
+def test_expensive_rule_off(params):
+    from dataclasses import replace
+
+    tr = TwoXTracker(replace(_quiet_params(), **params))
+    rows = _feed_spot(tr, "NIFTY:CALL:15200", _breakout_path(_t(10, 0))[:63], lambda when: 15200.0)
+    s = _sig(rows)
+    assert s["typeSkips"] == {} and s["books"] == {"breakout": ["trail", "50", "100"]}
+
+
+def test_expensive_rule_reads_settings_and_rule_text():
+    from tests.mock_defaults import settings_mock
+
+    assert tx.params_from_settings(settings_mock()).breakout_max_premium_pct == 0.30
+    p = tx.params_from_settings(settings_mock(twox_signal_breakout_max_premium_pct=0.45))
+    assert p.breakout_max_premium_pct == 0.45 and p.breakout_expensive_plans == ("trail", "100")
+    rule = tx.status_summary(settings_mock())["rule"]
+    assert "trail and 2x books also skip options costing >= 0.3% of the index" in rule["skipRules"]

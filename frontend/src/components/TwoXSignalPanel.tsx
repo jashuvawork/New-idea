@@ -36,6 +36,8 @@ interface TwoXRow {
   peakAfterSignal?: number | null;
   books?: Record<string, string[]>;
   skipReasons?: string[];
+  typeSkips?: Record<string, string[]>;
+  premiumPctOfIndex?: number | null;
   indexMove5mPct?: number | null;
   otmPct?: number | null;
 }
@@ -43,6 +45,7 @@ interface TwoXRow {
 const SKIP_LABEL: Record<string, string> = {
   index_against_5m: 'index against us (last 5 min)',
   far_otm: 'more than 2% out of the money',
+  expensive: 'option costs 0.3%+ of the index (breakout trail and 2× books)',
 };
 
 interface TargetState {
@@ -243,14 +246,22 @@ function RowLine({ r }: { r: TwoXRow }) {
             paper trade
           </span>
         ) : null}
-        {r.skipReasons && r.skipReasons.length ? (
-          <span
-            className="ml-1 rounded bg-nexus-red/20 px-1 text-[10px] text-nexus-red"
-            title={`Paper books skipped it: ${r.skipReasons.map((x) => SKIP_LABEL[x] ?? x).join(', ')}`}
-          >
-            skipped
-          </span>
-        ) : null}
+        {(() => {
+          const reasons = [...(r.skipReasons ?? [])];
+          Object.values(r.typeSkips ?? {}).forEach((xs) =>
+            xs.forEach((x) => {
+              if (!reasons.includes(x)) reasons.push(x);
+            }),
+          );
+          return reasons.length ? (
+            <span
+              className="ml-1 rounded bg-nexus-red/20 px-1 text-[10px] text-nexus-red"
+              title={`Paper books skipped it: ${reasons.map((x) => SKIP_LABEL[x] ?? x).join(', ')}`}
+            >
+              skipped
+            </span>
+          ) : null;
+        })()}
       </td>
       <td className="py-1 pr-2 font-mono text-gray-300">
         {r.fillPremium.toFixed(1)}
@@ -329,7 +340,9 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
           2× — each one trade at a time with the same 25% stop, and each stops for the day at the daily loss stop.
           Each paper trade is sized like live: as many lots as 85% of the day&apos;s capital buys. The books skip a
           signal when the index moved against it in the last 5 minutes, or the strike is more than 2% out of the
-          money (marked <span className="text-nexus-red">skipped</span>; still followed to 15:15). Open window, own
+          money; the breakout trail and 2× books also skip an option costing 0.3% of the index or more (it needs a
+          bigger index move than a normal day gives to double) (marked <span className="text-nexus-red">skipped</span>;
+          still followed to 15:15). Open window, own
           books: <b className="text-white">gap fade</b> at 09:15:30 (index opened 0.2%+ away from yesterday&apos;s close:
           ATM option against the gap) and <b className="text-white">open range break</b> 09:20–10:00 (first move past the
           09:15–09:20 high/low: 1 strike OTM that way).
