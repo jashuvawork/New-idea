@@ -91,6 +91,9 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import pickle
+import threading
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -106,7 +109,25 @@ ENTRY_TYPES = ("breakout", "with_day", "gap_fade", "range_break", "early")
 # "best" = one trade at a time across NIFTY + SENSEX: the 10:00+ on-time 2X signal (breakout or
 # with-day, no skip rule) inside its index's premium band, nearest the money when several fire.
 BEST_BOOK = "best"
-BOOKS = (*ENTRY_TYPES, BEST_BOOK)
+# Predict books (paper), one per side, each one trade at a time across NIFTY + SENSEX, measuring
+# what comes next. A 10:00+ on-time launch inside its index's premium band is judged:
+#   CALL ("predict_ce"): graded 2X -> bought at once. Otherwise it waits predict_wait_s and is bought
+#     only if the option is then >= predict_follow_pct % above its launch fill AND the option led the
+#     index (index moved < predict_ce_lead_max_index15_pct % up in the 15 min before the launch) AND
+#     the index joined during the check (>= predict_ce_join_min_index_pct % up).
+#   PUT ("predict_pe"): 2X launches are not bought at once (37 days: no edge in December). A launch
+#     at most predict_pe_max_otm_pct % out of the money is bought only if 60 s later the option is
+#     >= predict_follow_pct % up while the index moved < predict_pe_max_join_index_pct % down in that
+#     minute: the put premium leads. A put whose index is already sliding fast is the end of the
+#     slide (#59 study: PUT bought into a fast slide loses), so this mirror is deliberately different.
+PREDICT_BOOKS = {"CALL": "predict_ce", "PUT": "predict_pe"}
+# Launch-time "no" judgements (kept on the prediction scorecard as NO calls).
+PREDICT_RULE_SKIPS = ("index_already_ran", "far_from_money", "put_2x_not_bought")
+BOOKS = (*ENTRY_TYPES, BEST_BOOK, *PREDICT_BOOKS.values())
+# Prediction scorecard: every predict-book judgement (UP = 2X at launch or follow-through, NO = no
+# follow-through) is followed from its check price: did the option reach +20 % before -10 %,
+# +50 % before -25 %, 2x before -25 % (by 15:15)? Measures whether the prediction comes true.
+PREDICT_LEVELS = (("20", 0.20, 0.10), ("50", 0.50, 0.25), ("100", 1.00, 0.25))
 OPEN_TYPES = ("gap_fade", "range_break")
 STRIKE_STEP = {"NIFTY": 50.0, "SENSEX": 100.0}
 OPEN_SOD = 9 * 3600 + 15 * 60                     # 09:15:00 IST, seconds of the day
@@ -154,10 +175,34 @@ class TwoXParams:
     # freeze_min_strikes strikes). The strike must dip and launch again.
     data_gap_s: float = 60.0
     freeze_min_strikes: int = 10
+    # Predict book (paper, owner Dec 28 "measure what comes next"). 37 days, one trade at a time:
+    # every follow-through level from 6 % to 12 % at 60 s made money in both November and December;
+    # waiting 180 s was worse. 0 % = only 2X launches (bought at once). Same bands / sides as best.
+    predict_follow_pct: float = 8.0
+    predict_wait_s: float = 60.0
+    predict_end_hm: str = "14:45"
+    # Per-side predict rules (37 days, one trade at a time per side; see PREDICT_BOOKS). 0 = rule off.
+    predict_ce_buy_2x: bool = True
+    predict_ce_lead_max_index15_pct: float = 0.05
+    predict_ce_join_min_index_pct: float = 0.03
+    predict_pe_buy_2x: bool = False
+    predict_pe_max_otm_pct: float = 0.3
+    predict_pe_max_join_index_pct: float = 0.03
+    # Split exit plan "h<split_target_pct>": sell half at +split_target_pct %, then the rest at
+    # +split_runner_pct % with its stop moved to the entry price (25 % stop before the first half).
+    # Owner choice Dec 28: half at +75 %. 37 days (CALL predict, one at a time): +Rs 1,36,365,
+    # 59 % of trades won, vs +Rs 82,838 / 77 % for half at +20 %. 0 = plan off.
+    split_target_pct: int = 75
+    split_runner_pct: int = 100
+
+    @property
+    def target_keys(self) -> tuple[str, ...]:
+        split = (f"h{self.split_target_pct}",) if self.split_target_pct > 0 else ()
+        return (*(str(t) for t in self.targets_pct), *split)
 
     @property
     def exit_plans(self) -> tuple[str, ...]:
-        return ("trail", *(str(t) for t in self.targets_pct))
+        return ("trail", *self.target_keys)
 
 
 def _num(v: Any) -> float:
@@ -220,6 +265,20 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         best_bands=parse_bands(getattr(s, "twox_signal_best_bands_csv", None), d.best_bands),
         best_sides=_best_sides_from_settings(s, d.best_sides),
         data_gap_s=float(getattr(s, "twox_signal_data_gap_s", d.data_gap_s)),
+        predict_follow_pct=float(getattr(s, "twox_signal_predict_follow_pct", d.predict_follow_pct)),
+        predict_wait_s=float(getattr(s, "twox_signal_predict_wait_s", d.predict_wait_s)),
+        predict_end_hm=str(getattr(s, "twox_signal_predict_end_hm", d.predict_end_hm)),
+        predict_ce_lead_max_index15_pct=float(
+            getattr(s, "twox_signal_predict_ce_lead_max_index15_pct", d.predict_ce_lead_max_index15_pct)
+        ),
+        predict_ce_join_min_index_pct=float(
+            getattr(s, "twox_signal_predict_ce_join_min_index_pct", d.predict_ce_join_min_index_pct)
+        ),
+        predict_pe_max_otm_pct=float(getattr(s, "twox_signal_predict_pe_max_otm_pct", d.predict_pe_max_otm_pct)),
+        predict_pe_max_join_index_pct=float(
+            getattr(s, "twox_signal_predict_pe_max_join_index_pct", d.predict_pe_max_join_index_pct)
+        ),
+        split_target_pct=int(getattr(s, "twox_signal_split_target_pct", d.split_target_pct)),
     )
 
 
@@ -410,6 +469,13 @@ class TwoXTracker:
         self._spot_hist: dict[str, deque] = {}                  # symbol -> live (epoch s, price), ~10 min
         self._sess: dict[str, dict[str, Any]] = {}              # open setups: per-index 09:15 state
         self._pending: list[dict[str, Any]] = []                # open-setup buys waiting for a price
+        self._predict_wait: list[dict[str, Any]] = []           # launches waiting for their follow-through check
+        self._pred_track: list[dict[str, Any]] = []             # open prediction scorecard rows
+        self.predictions: list[dict[str, Any]] = []              # resolved prediction scorecard rows
+        self.predict_counts: dict[str, int] = {
+            "confirmed": 0, "noFollowThrough": 0, "dataGap": 0, "noPrice": 0, "notPicked": 0,
+            "indexNotJoined": 0, "indexAlreadySliding": 0, "noIndex": 0,
+        }
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -454,7 +520,7 @@ class TwoXTracker:
                 hist[-1] = (ts, spot)
             else:
                 hist.append((ts, spot))
-            while hist and ts - hist[0][0] > 2 * self.p.index_move_window_s + 60.0:
+            while hist and ts - hist[0][0] > max(2 * self.p.index_move_window_s, 900.0) + 120.0:
                 hist.popleft()
         # 1) follow open signals first (a strike can re-signal only after its last one closes)
         for key in list(self._open):
@@ -470,6 +536,8 @@ class TwoXTracker:
             if done is not None:
                 out.append(done)
                 del self._follow_rows[rid]
+        # 1b2) prediction scorecard: did each UP / NO call come true?
+        out += self._follow_predictions(prices, now, hm)
         # 1c) open-window paper setups (gap fade at 09:15:30, 09:15-09:20 range break to 10:00)
         if self.p.open_setups:
             out += self._open_setups(now, ts, prices, prev_close_for)
@@ -524,7 +592,9 @@ class TwoXTracker:
                     self._follow_rows[id(row)] = row
                 new_rows.append(row)
         self._pick_best(new_rows, ts)
+        entries = self._predict_step(new_rows, prices, frozen, now, ts)
         out += [self._public(r, "signal") for r in new_rows]
+        out += [self._public(r, "signal") for r in entries]
         return out
 
     def _chain_resumed(self, prices: Mapping[str, float], ts: float) -> set[str]:
@@ -575,6 +645,226 @@ class TwoXTracker:
         else:
             for r in cands:
                 r["bestSkip"] = "daily_stop" if stopped else "book_busy"
+
+    def _predict_step(
+        self,
+        new_rows: list[dict[str, Any]],
+        prices: Mapping[str, float],
+        frozen: set[str],
+        now: datetime,
+        ts: float,
+    ) -> list[dict[str, Any]]:
+        """Predict book (CALL / PUT alike): 2X launches now; other launches only on follow-through.
+
+        A waiting launch is checked on the first batch >= predict_wait_s after it: bought at that
+        price (+ entry slip) if it is >= predict_follow_pct % above its launch fill, else dropped.
+        Not judged on the first price after a frozen chain (data gap). One trade at a time across
+        both indices, nearest the money first; the launch's stop is kept."""
+        p = self.p
+        cands: list[tuple[float, str, dict[str, Any], Optional[float]]] = []
+        keep: list[dict[str, Any]] = []
+        for w in self._predict_wait:
+            row = w["row"]
+            if ts < w["due"]:
+                keep.append(w)
+                continue
+            px = prices.get(row["key"])
+            if px is None:
+                if ts - w["due"] < max(p.predict_wait_s / 2.0, 30.0):
+                    keep.append(w)
+                else:
+                    self.predict_counts["noPrice"] += 1
+                continue
+            if row["key"].split(":", 1)[0] in frozen:
+                self.predict_counts["dataGap"] += 1
+                continue
+            if px >= row["fillPremium"] * (1.0 + p.predict_follow_pct / 100.0):
+                why = self._predict_index_check(row, ts)
+                if why is None:
+                    self.predict_counts["confirmed"] += 1
+                    cands.append((_otm_rank(row), row["key"], row, px))
+                    self._track_prediction(row, "up", "follow_through", px, now)
+                else:
+                    self.predict_counts[why] += 1
+                    self._track_prediction(row, "no", why, px, now)
+            else:
+                self.predict_counts["noFollowThrough"] += 1
+                self._track_prediction(row, "no", "no_follow_through", px, now)
+        self._predict_wait = keep
+        for r in new_rows:
+            kind = r.get("_predict")
+            if kind == "now":
+                cands.append((_otm_rank(r), r["key"], r, None))
+                self._track_prediction(r, "up", "2x_launch", _num(r.get("observedPremium")), now)
+            elif kind == "wait":
+                self._predict_wait.append({"row": r, "due": ts + p.predict_wait_s})
+            elif r.get("predictSkip") in PREDICT_RULE_SKIPS:
+                self._track_prediction(r, "no", r["predictSkip"], _num(r.get("observedPremium")), now)
+        entries: list[dict[str, Any]] = []
+        for side, book in PREDICT_BOOKS.items():
+            mine = sorted((c for c in cands if c[2].get("side") == side), key=lambda c: (c[0], c[1]))
+            if mine:
+                entries += self._predict_pick(book, mine, now, ts)
+        return entries
+
+    def _predict_pick(
+        self,
+        book: str,
+        cands: list[tuple[float, str, dict[str, Any], Optional[float]]],
+        now: datetime,
+        ts: float,
+    ) -> list[dict[str, Any]]:
+        """One side's predict book: the first candidate (nearest the money) takes the free plans."""
+        p = self.p
+        plans: list[str] = []
+        stopped = False
+        for plan in p.exit_plans:
+            b = self._books[(book, plan)]
+            if p.daily_stop_inr > 0 and b["dayPnl"] <= -p.daily_stop_inr:
+                stopped = True
+                continue
+            if ts >= b["busy"]:
+                plans.append(plan)
+        entries: list[dict[str, Any]] = []
+        picked = False
+        for _rank, _key, row, px in cands:
+            if plans and not picked:
+                if px is None:
+                    row["books"][book] = list(plans)
+                    picked = True
+                else:
+                    entry = self._predict_entry(row, px, now, list(plans), book)
+                    if entry is not None:
+                        entries.append(entry)
+                        picked = True
+                if picked:
+                    for plan in plans:
+                        self._books[(book, plan)]["busy"] = float("inf")
+                    continue
+            reason = "not_best_pick" if picked else ("daily_stop" if stopped else "book_busy")
+            if px is None:
+                row["predictSkip"] = reason
+            else:
+                self.predict_counts["notPicked"] += 1
+        return entries
+
+    def _predict_index_check(self, row: Mapping[str, Any], ts: float) -> Optional[str]:
+        """Index move (our way) from the launch to the follow-through check. None = passes.
+        CALL: the index must join (>= predict_ce_join_min_index_pct). PUT: the index must not
+        already be sliding (< predict_pe_max_join_index_pct): the put premium leads."""
+        p = self.p
+        side = row.get("side")
+        need = p.predict_ce_join_min_index_pct if side == "CALL" else p.predict_pe_max_join_index_pct
+        if need <= 0:
+            return None
+        s0 = _num(row.get("indexSpot"))
+        s1 = self._index_spot(str(row.get("symbol") or row["key"].split(":", 1)[0]), ts)
+        if s0 <= 0 or s1 <= 0:
+            return "noIndex"
+        move = round((s1 / s0 - 1.0) * 100.0 * (1.0 if side == "CALL" else -1.0), 6)   # % (no float edge)
+        if side == "CALL":
+            return None if move >= need else "indexNotJoined"
+        return None if move < need else "indexAlreadySliding"
+
+    def _track_prediction(
+        self, row: Mapping[str, Any], call: str, basis: str, px: float, now: datetime
+    ) -> None:
+        if px <= 0:
+            return
+        fill = _num(row.get("fillPremium"))
+        self._pred_track.append({
+            "event": EVENT,
+            "status": "prediction",
+            "key": row["key"],
+            "symbol": row.get("symbol"),
+            "side": row.get("side"),
+            "call": call,
+            "basis": basis,
+            "launchAt": row.get("signalAt"),
+            "checkAt": now.isoformat(),
+            "checkPremium": round(px, 2),
+            "followPct": round((px / fill - 1.0) * 100.0, 2) if fill > 0 else None,
+            "outcome": {k: None for k, _up, _dn in PREDICT_LEVELS},
+            "_peak": px,
+            "_low": px,
+        })
+
+    def _follow_predictions(
+        self, prices: Mapping[str, float], now: datetime, hm: str
+    ) -> list[dict[str, Any]]:
+        """Resolve scorecard rows: each level is "up" (reached first), "down" (fell first) or, at
+        15:15, "none". A row is published once every level is decided or at 15:15."""
+        flat = hm >= self.p.flat_hm
+        done: list[dict[str, Any]] = []
+        keep: list[dict[str, Any]] = []
+        for t in self._pred_track:
+            px = prices.get(t["key"])
+            if px is not None and now.isoformat() > t["checkAt"]:
+                p0 = t["checkPremium"]
+                t["_peak"] = max(t["_peak"], px)
+                t["_low"] = min(t["_low"], px)
+                for k, up, dn in PREDICT_LEVELS:
+                    if t["outcome"][k] is None:
+                        if px >= p0 * (1.0 + up):
+                            t["outcome"][k] = "up"
+                        elif px <= p0 * (1.0 - dn):
+                            t["outcome"][k] = "down"
+            if flat or all(v is not None for v in t["outcome"].values()):
+                for k in t["outcome"]:
+                    if t["outcome"][k] is None:
+                        t["outcome"][k] = "none"
+                row = {k: v for k, v in t.items() if not k.startswith("_")}
+                row["maxGainPct"] = round((t["_peak"] / t["checkPremium"] - 1.0) * 100.0, 2)
+                row["maxDropPct"] = round((t["_low"] / t["checkPremium"] - 1.0) * 100.0, 2)
+                row["resolvedAt"] = now.isoformat()
+                self.predictions.append(row)
+                done.append(row)
+            else:
+                keep.append(t)
+        self._pred_track = keep
+        return done
+
+    def _predict_entry(
+        self, launch: Mapping[str, Any], px: float, now: datetime, plans: list[str], book: str
+    ) -> Optional[dict[str, Any]]:
+        """Paper buy after a follow-through: a new 2X row at the confirm price, the launch's stop."""
+        p = self.p
+        fill = px * (1.0 + p.entry_slip_pct / 100.0)
+        stop = _num(launch.get("stopPremium"))
+        lot = _num(launch.get("lotUnits"))
+        budget = _num(launch.get("budgetInr"))
+        lots = lots_for(p, fill, stop, lot, budget)
+        if lots < 1 or fill <= stop:
+            return None
+        row: dict[str, Any] = {k: v for k, v in launch.items() if not k.startswith("_") and k not in ("peak", "last")}
+        row.update({
+            "grade": "2X",
+            "entryKind": "follow_through",
+            "signalAt": now.isoformat(),
+            "launchAt": launch["signalAt"],
+            "launchFill": launch["fillPremium"],
+            "followPct": round((px / launch["fillPremium"] - 1.0) * 100.0, 2),
+            "observedPremium": round(px, 2),
+            "fillPremium": round(fill, 2),
+            "fillGapPct": 0.0,
+            "late": False,
+            "solo": False,
+            "books": {book: plans},
+            "typeSkips": {},
+            "bestSkip": None,
+            "predictSkip": None,
+            "lots": lots,
+            "riskInr": round(max(fill - stop, 0.0) * lot * lots, 2),
+            "peak": fill,
+            "last": px,
+            "_tgt": {k: {"done": False} for k in p.target_keys},
+            "_peakAll": fill,
+            "_lastAll": px,
+        })
+        self.signals.append(row)
+        self._open[f"{book}:{row['key']}"] = row
+        self._follow_rows[id(row)] = row
+        return row
 
     def _check_launch(
         self,
@@ -727,9 +1017,37 @@ class TwoXTracker:
                 best_skip = "side_paused"
             elif not in_best_band(p, sym, fill):
                 best_skip = "premium_band"
+        # Predict book candidate (one book per side, paper, see PREDICT_BOOKS): an on-time launch from
+        # early_until_hm (10:00) to predict_end_hm, premium inside its index band, >= 1 lot.
+        predict = predict_skip = None
+        index15 = None
+        ago15 = self._index_spot_ago(sym, ts, 900.0)
+        if spot > 0 and ago15 > 0:
+            index15 = round((spot / ago15 - 1.0) * 100.0 * sgn, 6)
+        if (
+            not late and not early_win and _hm(now) <= p.predict_end_hm and lots >= 1
+            and in_best_band(p, sym, fill)
+        ):
+            buy_now = p.predict_ce_buy_2x if side == "CALL" else p.predict_pe_buy_2x
+            if grade == "2X" and buy_now:
+                predict = "now"
+            elif grade == "2X":
+                predict_skip = "put_2x_not_bought"
+            elif p.predict_follow_pct <= 0 or p.predict_wait_s <= 0:
+                pass
+            elif side == "CALL" and p.predict_ce_lead_max_index15_pct > 0 and (
+                index15 is not None and index15 >= p.predict_ce_lead_max_index15_pct
+            ):
+                predict_skip = "index_already_ran"
+            elif side == "PUT" and p.predict_pe_max_otm_pct > 0 and (
+                otm is None or otm >= p.predict_pe_max_otm_pct
+            ):
+                predict_skip = "far_from_money"
+            else:
+                predict = "wait"
         targets: dict[str, dict[str, Any]] = {}
         if grade == "2X":
-            targets = {str(t): {"done": False} for t in p.targets_pct}
+            targets = {k: {"done": False} for k in p.target_keys}
         return {
             "event": EVENT,
             "key": key,
@@ -752,6 +1070,9 @@ class TwoXTracker:
             "typeSkips": type_skip,
             "bestSkip": best_skip,
             "_best": grade == "2X" and not late and bool(entry_types) and not early and best_skip is None,
+            "_predict": predict,
+            "predictSkip": predict_skip,
+            "indexMove15mPct": round(index15, 3) if index15 is not None else None,
             "premiumPctOfIndex": round(prem_pct, 3) if prem_pct is not None else None,
             "indexMove5mPct": round(move5, 3) if move5 is not None else None,
             "otmPct": round(otm, 2) if otm is not None else None,
@@ -901,7 +1222,7 @@ class TwoXTracker:
             **o["extra"],
             "peak": fill,
             "last": px,
-            "_tgt": {str(t): {"done": False} for t in p.targets_pct} if grade == "2X" else {},
+            "_tgt": {k: {"done": False} for k in p.target_keys} if grade == "2X" else {},
             "_peakAll": fill,
             "_lastAll": px,
         }
@@ -968,6 +1289,9 @@ class TwoXTracker:
         for k, t in row["_tgt"].items():
             if t["done"]:
                 continue
+            if k.startswith("h"):
+                self._follow_split(row, k, t, px, now, flat)
+                continue
             target = fill * (1.0 + int(k) / 100.0)
             if px <= row["stopPremium"]:
                 reason, res = "stop", px / fill - 1.0
@@ -996,6 +1320,43 @@ class TwoXTracker:
         })
         self.followups.append(out)
         return out
+
+    def _follow_split(
+        self, row: dict[str, Any], k: str, t: dict[str, Any], px: float, now: datetime, flat: bool
+    ) -> None:
+        """Split plan h<N>: half sold at +N %, the rest at +split_runner_pct % with its stop moved
+        to the entry price; before the first half the launch's stop applies to all of it."""
+        fill = row["fillPremium"]
+        first = int(k[1:]) / 100.0
+        runner = self.p.split_runner_pct / 100.0
+        reason = None
+        if not t.get("half"):
+            if px <= row["stopPremium"]:
+                reason, res = "stop", px / fill - 1.0
+            elif px >= fill * (1.0 + first):
+                t["half"] = True
+                t["halfAt"] = now.isoformat()
+                return
+            elif flat:
+                reason, res = "flat_15_15", px / fill - 1.0
+        else:
+            if px >= fill * (1.0 + runner):
+                reason, res = "target", 0.5 * first + 0.5 * runner
+            elif px <= fill:
+                reason, res = "breakeven_stop", 0.5 * first + 0.5 * (px / fill - 1.0)
+            elif flat:
+                reason, res = "flat_15_15", 0.5 * first + 0.5 * (px / fill - 1.0)
+        if reason is None:
+            return
+        units = int(row.get("lotUnits") or 0)
+        lots = int(row.get("lots") or 0)
+        pnl = round(res * fill * units * lots, 2)
+        t.update({
+            "done": True, "reason": reason, "at": now.isoformat(),
+            "resultPct": round(res * 100.0, 2),
+            "pnlSizedInr": pnl,
+        })
+        self._release(row, k, now, pnl)
 
     def _follow(self, row: dict[str, Any], px: Optional[float], now: datetime, hm: str) -> Optional[dict[str, Any]]:
         flat = hm >= self.p.flat_hm
@@ -1062,8 +1423,11 @@ class TwoXTracker:
                 et: sum(1 for r in self.signals if et in (r.get("entryTypes") or []) and r["grade"] == "2X")
                 for et in ENTRY_TYPES
             },
-            "summary": summarize([*self.signals_public(), *self.closed, *self.followups]),
+            "summary": summarize([*self.signals_public(), *self.closed, *self.followups, *self.predictions]),
             "dataGapsRefused": self.data_gaps,
+            "predictWaiting": len(self._predict_wait),
+            "predict": dict(self.predict_counts),
+            "predictionsOpen": len(self._pred_track),
             "bestBands": {sym: [lo, hi] for sym, lo, hi in self.p.best_bands},
             "bestSides": list(self.p.best_sides),
             "openSetups": {
@@ -1074,6 +1438,10 @@ class TwoXTracker:
 
     def signals_public(self) -> list[dict[str, Any]]:
         return [self._public(r, "signal") for r in self.signals]
+
+
+def _otm_rank(row: Mapping[str, Any]) -> float:
+    return abs(_num(row.get("otmPct"))) if row.get("otmPct") is not None else 99.0
 
 
 def _count(rows: Iterable[Mapping[str, Any]], field: str) -> dict[str, int]:
@@ -1105,6 +1473,7 @@ def _target_book(rows: list[Mapping[str, Any]], k: str) -> dict[str, Any]:
         "closed": len(res),
         "wins": sum(1 for v in pnl if v > 0),
         "hitTarget": sum(1 for t in res if t.get("reason") == "target"),
+        "hitFirstHalf": sum(1 for t in res if t.get("half")),
         "pnlSizedInr": round(sum(pnl), 2),
         "avgResultPct": round(sum(_num(t.get("resultPct")) for t in res) / len(res), 2) if res else 0.0,
     }
@@ -1112,7 +1481,9 @@ def _target_book(rows: list[Mapping[str, Any]], k: str) -> dict[str, Any]:
 
 def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """Signals by shape, and the paper outcome of each shape / side / the one-at-a-time 2X book."""
-    rows = [e for e in events if e.get("event") == EVENT]
+    every = [e for e in events if e.get("event") == EVENT]
+    # Follow-through buys (predict book) are paper entries, not launches: books only.
+    rows = [r for r in every if r.get("entryKind") != "follow_through"]
     sig = [r for r in rows if r.get("status") == "signal"]
     closed = [r for r in rows if r.get("status") == "closed"]
     by_shape = {}
@@ -1123,17 +1494,19 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     twox = [r for r in closed if r.get("grade") == "2X"]
     solo = [r for r in twox if r.get("solo")]
     fol = [r for r in rows if r.get("status") == "followup" and r.get("grade") == "2X"]
-    keys = {str(t) for t in TwoXParams().targets_pct} | {k for r in fol for k in (r.get("targets") or {})}
-    keys = sorted(keys, key=int)
+    keys = set(TwoXParams().target_keys) | {k for r in fol for k in (r.get("targets") or {})}
+    keys = sorted(keys, key=lambda k: (k.startswith("h"), int(k.lstrip("h"))))
 
     def took(r: Mapping[str, Any], et: str, plan: str) -> bool:
         return plan in ((r.get("books") or {}).get(et) or [])
 
     # One paper book per entry type and exit plan, each one trade at a time with its own daily stop.
+    twox_all = [r for r in every if r.get("status") == "closed" and r.get("grade") == "2X"]
+    fol_all = [r for r in every if r.get("status") == "followup" and r.get("grade") == "2X"]
     books = {
         et: {
-            "trail": _book([r for r in twox if took(r, et, "trail")]),
-            **{k: _target_book([r for r in fol if took(r, et, k)], k) for k in keys},
+            "trail": _book([r for r in twox_all if took(r, et, "trail")]),
+            **{k: _target_book([r for r in fol_all if took(r, et, k)], k) for k in keys},
         }
         for et in BOOKS
     }
@@ -1193,11 +1566,49 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         # Why on-time 2X signals stayed out of the best book (premium_band, side_paused, skip_rules,
         # book_busy, daily_stop, not_best_pick).
         "bestSkipped": _count([r for r in sig if r.get("bestSkip")], "bestSkip"),
+        # Predict book: follow-through buys today, and why on-time 2X launches stayed out of it.
+        "predictEntries": sum(
+            1 for r in every if r.get("entryKind") == "follow_through" and r.get("status") == "signal"
+        ),
+        "predictSkipped": _count([r for r in sig if r.get("predictSkip")], "predictSkip"),
+        "predictScore": predict_score(every),
     }
+
+
+def predict_score(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Prediction scorecard per side and call (UP / NO): how often the option then reached +20 %
+    (before -10 %), +50 % and 2x (before -25 %). UP should beat NO by a clear margin."""
+    rows = [e for e in events if e.get("event") == EVENT and e.get("status") == "prediction"]
+    out: dict[str, Any] = {}
+    for side in ("CALL", "PUT"):
+        per: dict[str, Any] = {}
+        for call in ("up", "no"):
+            x = [r for r in rows if r.get("side") == side and r.get("call") == call]
+            n = len(x)
+            cell: dict[str, Any] = {"n": n}
+            for k, _up, _dn in PREDICT_LEVELS:
+                hit = sum(1 for r in x if (r.get("outcome") or {}).get(k) == "up")
+                cell[f"hit{k}"] = hit
+                cell[f"hit{k}Pct"] = round(hit / n * 100.0, 1) if n else None
+            cell["avgMaxGainPct"] = round(sum(_num(r.get("maxGainPct")) for r in x) / n, 1) if n else None
+            per[call] = cell
+        if per["up"]["n"] or per["no"]["n"]:
+            out[side] = per
+    return out
 
 
 # ------------------------------------------------------------------ module API
 _tracker: Optional[TwoXTracker] = None
+# NIFTY and SENSEX snapshots are recorded from parallel worker threads; one lock keeps the
+# tracker fed one batch at a time, in tape order, exactly like the replay reads it.
+_obs_lock = threading.Lock()
+_restore_tried = False
+_restore_info: dict[str, Any] = {}
+_ckpt_last = 0.0
+_seen_index: dict[str, dict[str, float]] = {"open": {}, "prev": {}}
+_sig_cache: Optional[str] = None
+CHECKPOINT_VERSION = 1
+RESTORE_TAIL_MAX_BYTES = 16 * 1024 * 1024   # ~15 min of tape; a checkpoint is at most a minute old
 
 
 def _instance() -> TwoXTracker:
@@ -1207,9 +1618,134 @@ def _instance() -> TwoXTracker:
     return _tracker
 
 
-def reset_for_tests() -> None:
-    global _tracker
+def _checkpoint_every_s(settings: Any = None) -> float:
+    s = settings or _settings()
+    try:
+        return max(0.0, float(getattr(s, "twox_signal_checkpoint_seconds", 60) or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _state_signature() -> str:
+    """Changes whenever the tracker's fields change, so a checkpoint written by older code is
+    never loaded into newer code (that day then starts fresh, as before)."""
+    global _sig_cache
+    if _sig_cache is None:
+        names = sorted(k for k in TwoXTracker().__dict__ if k != "p")
+        _sig_cache = f"v{CHECKPOINT_VERSION}:" + ",".join(names) + "|" + ",".join(_Strike.__slots__)
+    return _sig_cache
+
+
+def _checkpoint_path(day: str):
+    from app.services.radar_learning import _telemetry_dir
+
+    return _telemetry_dir() / f"{day}.twox_state.pkl"
+
+
+def _save_checkpoint(tr: TwoXTracker, now: datetime) -> None:
+    """Every ``twox_signal_checkpoint_seconds``: write the tracker's memory (open launches, paper
+    positions, books, daily stops, price windows) so a restart resumes instead of forgetting."""
+    global _ckpt_last
+    every = _checkpoint_every_s()
+    ts = now.timestamp()
+    if every <= 0 or not tr._day or 0 <= ts - _ckpt_last < every:
+        return
+    _ckpt_last = ts
+    try:
+        path = _checkpoint_path(tr._day)
+        blob = pickle.dumps(
+            {
+                "sig": _state_signature(), "day": tr._day, "ts": ts,
+                "index": {k: dict(v) for k, v in _seen_index.items()},
+                "state": {k: v for k, v in tr.__dict__.items() if k != "p"},
+            },
+            protocol=pickle.HIGHEST_PROTOCOL,
+        )
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(blob)
+        os.replace(tmp, path)
+        for old in path.parent.glob("*.twox_state.pkl"):
+            if old != path:
+                old.unlink(missing_ok=True)
+    except Exception as exc:  # research must never disturb the live loop
+        logger.debug("2x checkpoint skipped: %s", exc)
+
+
+def _restore(now: datetime) -> Optional[TwoXTracker]:
+    """After a restart: load today's checkpoint (written by this app into its own telemetry
+    folder), then replay the premium tape written since it, so the tracker continues as if the
+    process never stopped. Rows from that catch-up were already logged before the restart and
+    are not logged again. Anything unexpected starts the day fresh, as before."""
+    day = _ist(now).strftime("%Y-%m-%d")
+    info: dict[str, Any] = {"at": now.isoformat(), "day": day}
+    _restore_info.clear()
+    _restore_info.update(info)
+    try:
+        path = _checkpoint_path(day)
+        if not path.exists():
+            _restore_info["result"] = "no_checkpoint"
+            return None
+        blob = pickle.loads(path.read_bytes())
+        if not isinstance(blob, dict) or blob.get("day") != day:
+            _restore_info["result"] = "other_day"
+            return None
+        if blob.get("sig") != _state_signature():
+            _restore_info["result"] = "code_changed"
+            return None
+        tr = TwoXTracker(params_from_settings())
+        tr.__dict__.update(blob["state"])
+        tr._follow_rows = {id(r): r for r in tr._follow_rows.values()}
+        since = float(blob.get("ts") or 0.0)
+        for kind in ("open", "prev"):
+            _seen_index[kind].update((blob.get("index") or {}).get(kind) or {})
+        from app.services.radar_learning import _read_jsonl_tail, premium_tape_path
+
+        tail = _read_jsonl_tail(premium_tape_path(day), max_bytes=RESTORE_TAIL_MAX_BYTES)
+        fed, first = 0, None
+        stop = now.timestamp()
+        for batch in tail:
+            try:
+                bt = _ist(datetime.fromisoformat(str(batch.get("ts"))))
+            except (TypeError, ValueError):
+                continue
+            bts = bt.timestamp()
+            if bts <= since or bts >= stop:
+                continue
+            first = first if first is not None else bts
+            tr.observe(
+                bt, batch.get("contracts") or [], None,
+                lambda sym: _seen_index["open"].get(sym, 0.0),
+                lambda sym: _seen_index["prev"].get(sym, 0.0),
+            )
+            fed += 1
+        _restore_info.update({
+            "result": "restored",
+            "checkpointAt": datetime.fromtimestamp(since, IST).isoformat(),
+            "checkpointAgeS": round(stop - since, 1),
+            "tailBatches": fed,
+            # the tape tail did not reach back to the checkpoint: some batches were not replayed
+            "tailGap": bool(fed and first is not None and first - since > 120),
+            "openLaunches": len(tr._open),
+        })
+        return tr
+    except Exception as exc:
+        _restore_info["result"] = f"failed: {type(exc).__name__}"
+        logger.warning("2x tracker restore failed, starting fresh: %s", exc)
+        return None
+
+
+def restore_status() -> dict[str, Any]:
+    return dict(_restore_info)
+
+
+def reset_for_tests(*, allow_restore: bool = False) -> None:
+    global _tracker, _restore_tried, _ckpt_last
     _tracker = None
+    _restore_tried = not allow_restore
+    _ckpt_last = 0.0
+    _restore_info.clear()
+    _seen_index["open"].clear()
+    _seen_index["prev"].clear()
 
 
 def _greeks_lookup(snapshots: Optional[Mapping[str, Any]]):
@@ -1256,20 +1792,48 @@ def observe_tape_batch(
 
         if quiet() or not enabled():
             return []
-        tr = _instance()
-        if tr._day != _ist(now).strftime("%Y-%m-%d"):
-            tr.p = params_from_settings()      # new session: today's settings and daily stop
-        return tr.observe(
-            now, contracts, _greeks_lookup(snapshots), _index_open_lookup(snapshots),
-            _prev_close_lookup(snapshots),
-        )
+        global _tracker, _restore_tried
+        with _obs_lock:
+            if _tracker is None and not _restore_tried:
+                _restore_tried = True
+                _tracker = _restore(_ist(now))
+            tr = _instance()
+            if tr._day != _ist(now).strftime("%Y-%m-%d"):
+                tr.p = params_from_settings()      # new session: today's settings and daily stop
+            open_for, prev_for = _index_open_lookup(snapshots), _prev_close_lookup(snapshots)
+
+            def _open(sym: str) -> float:
+                val = open_for(sym)
+                if val > 0:
+                    _seen_index["open"][sym] = val
+                return val
+
+            def _prev(sym: str) -> float:
+                val = prev_for(sym)
+                if val > 0:
+                    _seen_index["prev"][sym] = val
+                return val
+
+            rows = tr.observe(now, contracts, _greeks_lookup(snapshots), _open, _prev)
+            _save_checkpoint(tr, _ist(now))
+            return rows
     except Exception as exc:  # pragma: no cover - must never disturb the live loop
         logger.debug("2x signal skipped: %s", exc)
         return []
 
 
 def live_view(limit: int = 40) -> dict[str, Any]:
-    """Today's 2X signals and the latest launches of every shape (newest first), with outcomes."""
+    """Today's 2X signals and the latest launches of every shape (newest first), with outcomes.
+    Waits briefly for the batch being fed so it never reads the tracker half-updated."""
+    got = _obs_lock.acquire(timeout=0.5)
+    try:
+        return _live_view(limit)
+    finally:
+        if got:
+            _obs_lock.release()
+
+
+def _live_view(limit: int) -> dict[str, Any]:
     t = _tracker
     if t is None:
         return {
@@ -1340,6 +1904,31 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 + ", ".join(f"{sym} Rs {lo:g}-{hi:g}" for sym, lo, hi in p.best_bands)
                 + "; nearest the money when several fire together"
             ),
+            "predictScore": (
+                "every predict judgement (UP = 2X at launch or follow-through, NO = no follow-through) "
+                "is followed from its check price: +20 % before -10 %, +50 % and 2x before -25 %, by "
+                f"{p.flat_hm}"
+            ),
+            "predict": (
+                "Predict books, one per side (CE, PE), each one trade at a time across NIFTY + SENSEX, "
+                f"premium inside the best bands, {p.early_until_hm}-{p.predict_end_hm} on-time launches; "
+                "nearest the money first; follow-through buys at the check price, launch stop kept. "
+                f"CE: 2X {'bought at once' if p.predict_ce_buy_2x else 'not bought'}; any other launch "
+                f"only if the index moved < {p.predict_ce_lead_max_index15_pct:g}% up in the 15 min "
+                f"before it (the option led), {p.predict_wait_s:g}s later the option is >= "
+                f"{p.predict_follow_pct:g}% up and the index rose >= {p.predict_ce_join_min_index_pct:g}% "
+                f"in that time. PE: 2X {'bought at once' if p.predict_pe_buy_2x else 'not bought'}; a "
+                f"launch < {p.predict_pe_max_otm_pct:g}% out of the money only if {p.predict_wait_s:g}s "
+                f"later the option is >= {p.predict_follow_pct:g}% up while the index fell < "
+                f"{p.predict_pe_max_join_index_pct:g}% (the put premium leads; a fast slide is its end)"
+                if p.predict_follow_pct > 0 else
+                "Predict books: 2X launches only (follow-through check off)"
+            ),
+            "splitExit": (
+                f"plan h{p.split_target_pct}: sell half at +{p.split_target_pct}%, the rest at "
+                f"+{p.split_runner_pct}% with its stop moved to the entry price"
+                if p.split_target_pct > 0 else "off"
+            ),
             "dataGap": (
                 f"no launch on the first price after {p.data_gap_s:g}s without fresh data (strike missing "
                 f"from the feed, or its index's chain of >= {p.freeze_min_strikes} strikes frozen)"
@@ -1368,8 +1957,22 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
             "maxFillGapPct": p.max_fill_gap_pct,
         },
     }
+    out["restart"] = {
+        "checkpointEverySeconds": _checkpoint_every_s(s),
+        "text": (
+            f"memory saved every {_checkpoint_every_s(s):g} s; after a restart the tracker loads it and "
+            "replays the tape since, so open launches and paper trades carry on"
+            if _checkpoint_every_s(s) > 0 else "off: a restart starts the tracker fresh"
+        ),
+        "lastRestore": restore_status() or None,
+    }
     if _tracker is not None:
-        st = _tracker.status()
+        got = _obs_lock.acquire(timeout=0.5)
+        try:
+            st = _tracker.status()
+        finally:
+            if got:
+                _obs_lock.release()
         out["today"] = {k: st[k] for k in ("date", "strikesWatched", "signals", "byShape")}
         out["today"]["open"] = len(st["open"])
         out["today"]["twoX"] = st["summary"]["twoX"]
