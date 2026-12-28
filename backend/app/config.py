@@ -2582,6 +2582,10 @@ class Settings(BaseSettings):
     # Found on the losing book trades of the same 37 days (in-sample, paper only).
     twox_signal_skip_rules: bool = True
     twox_signal_max_otm_pct: float = 2.0
+    # Paper breakout book also skips options costing >= this % of the index (NIFTY ~Rs 77, SENSEX
+    # ~Rs 250 at today's levels): 37 days, 4 % of those breakouts doubled vs 45 % of cheaper ones.
+    # CALL / PUT the same; 0 = off.
+    twox_signal_breakout_max_premium_pct: float = 0.30
     # Open-window paper setups (own books, paper only): gap fade at 09:15:30 when the index opened
     # >= twox_signal_open_gap_min_pct % from the previous close (ATM option against the gap), and the
     # 09:15-09:20 range break until 10:00 (1 strike OTM). Tape replay Nov 2-Dec 24, one at a time,

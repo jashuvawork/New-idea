@@ -46,8 +46,11 @@ index already >= ``with_day_min_index_pct`` % our way since the 09:15 open) and 
 (25 % of the capital book). Skip rules (``skip_rules``, mirrored for CALL / PUT), found on the
 losing book trades of the same 37 days, so in-sample and paper only: no book trade while the
 index moved against the signal over the last ``index_move_window_s`` (``index_against_5m``),
-nor on a strike more than ``max_otm_pct`` % out of the money (``far_otm``). When the index price
-is unknown the rule cannot judge and does not skip. Skipped signals are still followed to 15:15
+nor on a strike more than ``max_otm_pct`` % out of the money (``far_otm``). The breakout books
+in ``breakout_expensive_plans`` (trail, sell at 2x) also skip an option costing
+``breakout_max_premium_pct`` % of the index or more (``expensive``, ``typeSkips`` keyed
+"entry type:plan"): to double it needs a bigger index move than a normal day gives. When the index
+price is unknown a rule cannot judge and does not skip. Skipped signals are still followed to 15:15
 so the rules can be judged forward (``summary.skippedByRules``). Size: like the live book, as
 many lots as the per-trade capital (85 % of the day's capital book) buys, so it grows with the
 capital set each morning; ``risk_per_trade_inr`` > 0 adds a risk cap (0 = none).
@@ -122,6 +125,8 @@ class TwoXParams:
     skip_rules: bool = True                 # books skip index-against-5m and far-OTM signals
     max_otm_pct: float = 2.0
     index_move_window_s: float = 300.0
+    breakout_max_premium_pct: float = 0.30  # breakout books skip options costing >= this % of the index
+    breakout_expensive_plans: tuple[str, ...] = ("trail", "100")   # ... in these exit plans (not +50 %)
     open_setups: bool = True                # paper: gap fade at 09:15:30 + 09:15-09:20 range break
     open_gap_min_pct: float = 0.2
     open_fade_after_s: float = 30.0         # gap fade decided at 09:15:30
@@ -186,6 +191,9 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         daily_stop_inr=_daily_stop_from_settings(s, d.daily_stop_inr),
         skip_rules=bool(getattr(s, "twox_signal_skip_rules", d.skip_rules)),
         max_otm_pct=float(getattr(s, "twox_signal_max_otm_pct", d.max_otm_pct)),
+        breakout_max_premium_pct=float(
+            getattr(s, "twox_signal_breakout_max_premium_pct", d.breakout_max_premium_pct)
+        ),
         open_setups=bool(getattr(s, "twox_signal_open_setups", d.open_setups)),
         open_gap_min_pct=float(getattr(s, "twox_signal_open_gap_min_pct", d.open_gap_min_pct)),
     )
@@ -528,6 +536,22 @@ class TwoXTracker:
             entry_types.append("breakout")
         if from_open is not None and from_open >= p.with_day_min_index_pct and shape != "fast":
             entry_types.append("with_day")
+        # Breakout books that need a big move (breakout_expensive_plans: trail, sell at 2x), CALL and
+        # PUT the same: an option costing >= breakout_max_premium_pct % of the index needs a bigger
+        # index move than a normal day gives to double (37 days: 4 % of those breakouts doubled, 45 %
+        # of the cheaper ones; the +50 % book still profits from them). Keyed "entry type:plan".
+        # Unknown index price: no judgement, no skip.
+        prem_pct = fill / spot * 100.0 if spot > 0 else None
+        type_skip: dict[str, list[str]] = {}
+        if (
+            p.skip_rules
+            and "breakout" in entry_types
+            and p.breakout_max_premium_pct > 0
+            and prem_pct is not None
+            and prem_pct >= p.breakout_max_premium_pct
+        ):
+            for plan in p.breakout_expensive_plans:
+                type_skip[f"breakout:{plan}"] = ["expensive"]
         # 2X = an entry type the book can actually buy (>= 1 lot inside the risk and budget limits).
         grade = "2X" if entry_types and lots >= 1 else "WATCH"
         # Paper books: on-time 2X signals only. Each (entry type, exit plan) book holds one trade
@@ -536,6 +560,8 @@ class TwoXTracker:
         if grade == "2X" and not late and not skip:
             for et in entry_types:
                 for plan in p.exit_plans:
+                    if type_skip.get(f"{et}:{plan}"):
+                        continue
                     b = self._books[(et, plan)]
                     under_stop = p.daily_stop_inr <= 0 or b["dayPnl"] > -p.daily_stop_inr
                     if ts >= b["busy"] and under_stop:
@@ -565,6 +591,8 @@ class TwoXTracker:
             "solo": solo,
             "books": books,
             "skipReasons": skip,
+            "typeSkips": type_skip,
+            "premiumPctOfIndex": round(prem_pct, 3) if prem_pct is not None else None,
             "indexMove5mPct": round(move5, 3) if move5 is not None else None,
             "otmPct": round(otm, 2) if otm is not None else None,
             "stopPremium": round(stop, 2),
@@ -954,20 +982,29 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "reached1_5x": sum(1 for r in f if r.get("reached1_5x")),
             "reached2x": sum(1 for r in f if r.get("reached2x")),
         }
-    # On-time 2X signals the skip rules kept out of the books, still followed to 15:15.
+    # On-time 2X signals the skip rules kept out of (some of) an entry type's books, still followed
+    # to 15:15. Reasons: the signal-wide ones plus that entry type's per-book ones (typeSkips,
+    # keyed "entry type:plan").
+    def skip_for(r: Mapping[str, Any], et: str) -> list[str]:
+        out = list(r.get("skipReasons") or [])
+        for k, v in (r.get("typeSkips") or {}).items():
+            if str(k).split(":")[0] == et:
+                out += [x for x in v or [] if x not in out]
+        return out
+
     skipped = {}
     for et in ENTRY_TYPES:
-        f = [r for r in fol if et in (r.get("entryTypes") or []) and not r.get("late") and r.get("skipReasons")]
+        f = [r for r in fol if et in (r.get("entryTypes") or []) and not r.get("late") and skip_for(r, et)]
         skipped[et] = {
             "signals": sum(
                 1 for r in sig
-                if r.get("grade") == "2X" and not r.get("late") and r.get("skipReasons")
+                if r.get("grade") == "2X" and not r.get("late") and skip_for(r, et)
                 and et in (r.get("entryTypes") or [])
             ),
             "followed": len(f),
             "reached1_5x": sum(1 for r in f if r.get("reached1_5x")),
             "reached2x": sum(1 for r in f if r.get("reached2x")),
-            "byReason": _count([{"r": x} for r in f for x in r.get("skipReasons") or []], "r"),
+            "byReason": _count([{"r": x} for r in f for x in skip_for(r, et)], "r"),
         }
     return {
         "signals": len(sig),
@@ -1134,7 +1171,8 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
             "skipRules": (
                 f"books skip a signal when the index moved against it over the last "
                 f"{p.index_move_window_s / 60:g} min, or the strike is more than {p.max_otm_pct:g}% "
-                "out of the money (CALL and PUT mirrored)"
+                "out of the money; the breakout trail and 2x books also skip options costing "
+                f">= {p.breakout_max_premium_pct:g}% of the index (CALL and PUT mirrored)"
                 if p.skip_rules else "off"
             ),
             "sizing": (
