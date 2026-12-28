@@ -1565,3 +1565,88 @@ def test_predict_config_defaults_match_params():
     assert st.twox_signal_predict_follow_pct == d.predict_follow_pct
     assert st.twox_signal_predict_wait_s == d.predict_wait_s
     assert st.twox_signal_predict_end_hm == d.predict_end_hm
+
+
+# ------------------------- prediction scorecard: did the UP / NO call come true? (CE + PE)
+def _preds(rows):
+    return [r for r in rows if r.get("status") == "prediction"]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_prediction_up_call_comes_true(side):
+    """+24 % at 60 s -> UP at Rs 70; then 85 (+21 %), 105+ (+50 %), 141 (2x): all three 'up'."""
+    tr = TwoXTracker(_predict_params())
+    rows = _feed(tr, _key(side), _watch_path(_t(10, 0), after=(70, 85, 100, 141, 150, 130)), sessionPeak=90.0)
+    (pr,) = _preds(rows)
+    assert pr["side"] == side and pr["call"] == "up" and pr["basis"] == "follow_through"
+    assert pr["checkPremium"] == 70.0 and pr["followPct"] == pytest.approx(24.38, abs=0.01)
+    assert pr["outcome"] == {"20": "up", "50": "up", "100": "up"}
+    assert pr["maxGainPct"] == pytest.approx(101.43, abs=0.01)
+    assert "_peak" not in pr and tr.status()["predictionsOpen"] == 0
+    sc = tr.status()["summary"]["predictScore"][side]
+    assert sc["up"]["n"] == 1 and sc["up"]["hit100Pct"] == 100.0 and sc["no"]["n"] == 0
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_prediction_no_call_and_its_outcome(side):
+    """+3 % at 60 s -> NO at Rs 58; then 52 (-10 %) and 43 (-25 %): all three 'down' (NO was right)."""
+    tr = TwoXTracker(_predict_params())
+    rows = _feed(tr, _key(side), _watch_path(_t(10, 0), after=(58, 52, 50, 48, 45, 43)), sessionPeak=90.0)
+    (pr,) = _preds(rows)
+    assert pr["call"] == "no" and pr["basis"] == "no_follow_through" and pr["checkPremium"] == 58.0
+    assert pr["outcome"] == {"20": "down", "50": "down", "100": "down"}
+    sc = tr.status()["summary"]["predictScore"][side]
+    assert sc["no"] == {
+        "n": 1, "hit20": 0, "hit20Pct": 0.0, "hit50": 0, "hit50Pct": 0.0, "hit100": 0, "hit100Pct": 0.0,
+        "avgMaxGainPct": 0.0,
+    }
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_prediction_open_levels_close_as_none_at_15_15(side):
+    """UP at Rs 70, reaches 85 (+20 % 'up') but neither +50 % nor -25 %: 'none' for those at 15:15."""
+    tr = TwoXTracker(_predict_params())
+    rows = _feed(tr, _key(side), _watch_path(_t(10, 0), after=(70, 85, 90, 80)), sessionPeak=90.0)
+    assert _preds(rows) == [] and tr.status()["predictionsOpen"] == 1
+    rows = _feed(tr, _key(side), [(_t(15, 15), 80.0)], sessionPeak=90.0)
+    (pr,) = _preds(rows)
+    assert pr["outcome"] == {"20": "up", "50": "none", "100": "none"}
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_prediction_2x_launch_is_an_up_call_at_the_launch_price(side):
+    tr = TwoXTracker(_predict_params())
+    _feed(tr, _key(side), _breakout_path(_t(10, 0)))
+    _feed(tr, _key(side), [(_t(15, 15), 110.0)])
+    (pr,) = tr.predictions
+    assert pr["call"] == "up" and pr["basis"] == "2x_launch" and pr["checkPremium"] == 56.0
+    assert pr["outcome"]["20"] == "up" and pr["outcome"]["100"] == "up"        # 56 -> 121
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_no_prediction_for_launches_the_predict_book_never_judges(side):
+    """Out of band, frozen chain or side paused: no scorecard row (CALL / PUT mirror)."""
+    tr = TwoXTracker(_predict_params())
+    _feed(tr, _key(side), _scaled(_watch_path(_t(10, 0)), 1.6), sessionPeak=144.0)
+    assert tr.predictions == [] and tr.status()["predictionsOpen"] == 0
+    tr2 = TwoXTracker(_predict_params(best_sides=("PUT" if side == "CALL" else "CALL",)))
+    _feed(tr2, _key(side), _watch_path(_t(10, 0)), sessionPeak=90.0)
+    assert tr2.predictions == [] and tr2.status()["predictionsOpen"] == 0
+
+
+def test_predict_score_from_stored_events_and_rule_text():
+    ev = [
+        {"event": "TWOX_SIGNAL", "status": "prediction", "side": "CALL", "call": "up",
+         "outcome": {"20": "up", "50": "up", "100": "down"}, "maxGainPct": 60.0},
+        {"event": "TWOX_SIGNAL", "status": "prediction", "side": "CALL", "call": "up",
+         "outcome": {"20": "down", "50": "down", "100": "down"}, "maxGainPct": 4.0},
+        {"event": "TWOX_SIGNAL", "status": "prediction", "side": "CALL", "call": "no",
+         "outcome": {"20": "up", "50": "none", "100": "none"}, "maxGainPct": 25.0},
+    ]
+    sc = tx.summarize(ev)["predictScore"]
+    assert set(sc) == {"CALL"}
+    assert sc["CALL"]["up"]["n"] == 2 and sc["CALL"]["up"]["hit20Pct"] == 50.0 and sc["CALL"]["up"]["hit100"] == 0
+    assert sc["CALL"]["up"]["avgMaxGainPct"] == 32.0
+    assert sc["CALL"]["no"]["hit20"] == 1 and sc["CALL"]["no"]["hit50"] == 0
+    assert tx.summarize(ev)["signals"] == 0
+    assert "+20 % before -10 %" in tx.status_summary()["rule"]["predictScore"]

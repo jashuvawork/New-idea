@@ -111,6 +111,10 @@ BEST_BOOK = "best"
 # if predict_wait_s later the option is >= predict_follow_pct % above its launch fill (follow-through).
 PREDICT_BOOK = "predict"
 BOOKS = (*ENTRY_TYPES, BEST_BOOK, PREDICT_BOOK)
+# Prediction scorecard: every predict-book judgement (UP = 2X at launch or follow-through, NO = no
+# follow-through) is followed from its check price: did the option reach +20 % before -10 %,
+# +50 % before -25 %, 2x before -25 % (by 15:15)? Measures whether the prediction comes true.
+PREDICT_LEVELS = (("20", 0.20, 0.10), ("50", 0.50, 0.25), ("100", 1.00, 0.25))
 OPEN_TYPES = ("gap_fade", "range_break")
 STRIKE_STEP = {"NIFTY": 50.0, "SENSEX": 100.0}
 OPEN_SOD = 9 * 3600 + 15 * 60                     # 09:15:00 IST, seconds of the day
@@ -424,6 +428,8 @@ class TwoXTracker:
         self._sess: dict[str, dict[str, Any]] = {}              # open setups: per-index 09:15 state
         self._pending: list[dict[str, Any]] = []                # open-setup buys waiting for a price
         self._predict_wait: list[dict[str, Any]] = []           # launches waiting for their follow-through check
+        self._pred_track: list[dict[str, Any]] = []             # open prediction scorecard rows
+        self.predictions: list[dict[str, Any]] = []              # resolved prediction scorecard rows
         self.predict_counts: dict[str, int] = {
             "confirmed": 0, "noFollowThrough": 0, "dataGap": 0, "noPrice": 0, "notPicked": 0,
         }
@@ -487,6 +493,8 @@ class TwoXTracker:
             if done is not None:
                 out.append(done)
                 del self._follow_rows[rid]
+        # 1b2) prediction scorecard: did each UP / NO call come true?
+        out += self._follow_predictions(prices, now, hm)
         # 1c) open-window paper setups (gap fade at 09:15:30, 09:15-09:20 range break to 10:00)
         if self.p.open_setups:
             out += self._open_setups(now, ts, prices, prev_close_for)
@@ -630,13 +638,16 @@ class TwoXTracker:
             if px >= row["fillPremium"] * (1.0 + p.predict_follow_pct / 100.0):
                 self.predict_counts["confirmed"] += 1
                 cands.append((_otm_rank(row), row["key"], row, px))
+                self._track_prediction(row, "up", "follow_through", px, now)
             else:
                 self.predict_counts["noFollowThrough"] += 1
+                self._track_prediction(row, "no", "no_follow_through", px, now)
         self._predict_wait = keep
         for r in new_rows:
             kind = r.get("_predict")
             if kind == "now":
                 cands.append((_otm_rank(r), r["key"], r, None))
+                self._track_prediction(r, "up", "2x_launch", _num(r.get("observedPremium")), now)
             elif kind == "wait":
                 self._predict_wait.append({"row": r, "due": ts + p.predict_wait_s})
         if not cands:
@@ -673,6 +684,64 @@ class TwoXTracker:
             else:
                 self.predict_counts["notPicked"] += 1
         return entries
+
+    def _track_prediction(
+        self, row: Mapping[str, Any], call: str, basis: str, px: float, now: datetime
+    ) -> None:
+        if px <= 0:
+            return
+        fill = _num(row.get("fillPremium"))
+        self._pred_track.append({
+            "event": EVENT,
+            "status": "prediction",
+            "key": row["key"],
+            "symbol": row.get("symbol"),
+            "side": row.get("side"),
+            "call": call,
+            "basis": basis,
+            "launchAt": row.get("signalAt"),
+            "checkAt": now.isoformat(),
+            "checkPremium": round(px, 2),
+            "followPct": round((px / fill - 1.0) * 100.0, 2) if fill > 0 else None,
+            "outcome": {k: None for k, _up, _dn in PREDICT_LEVELS},
+            "_peak": px,
+            "_low": px,
+        })
+
+    def _follow_predictions(
+        self, prices: Mapping[str, float], now: datetime, hm: str
+    ) -> list[dict[str, Any]]:
+        """Resolve scorecard rows: each level is "up" (reached first), "down" (fell first) or, at
+        15:15, "none". A row is published once every level is decided or at 15:15."""
+        flat = hm >= self.p.flat_hm
+        done: list[dict[str, Any]] = []
+        keep: list[dict[str, Any]] = []
+        for t in self._pred_track:
+            px = prices.get(t["key"])
+            if px is not None and now.isoformat() > t["checkAt"]:
+                p0 = t["checkPremium"]
+                t["_peak"] = max(t["_peak"], px)
+                t["_low"] = min(t["_low"], px)
+                for k, up, dn in PREDICT_LEVELS:
+                    if t["outcome"][k] is None:
+                        if px >= p0 * (1.0 + up):
+                            t["outcome"][k] = "up"
+                        elif px <= p0 * (1.0 - dn):
+                            t["outcome"][k] = "down"
+            if flat or all(v is not None for v in t["outcome"].values()):
+                for k in t["outcome"]:
+                    if t["outcome"][k] is None:
+                        t["outcome"][k] = "none"
+                row = {k: v for k, v in t.items() if not k.startswith("_")}
+                row["maxGainPct"] = round((t["_peak"] / t["checkPremium"] - 1.0) * 100.0, 2)
+                row["maxDropPct"] = round((t["_low"] / t["checkPremium"] - 1.0) * 100.0, 2)
+                row["resolvedAt"] = now.isoformat()
+                self.predictions.append(row)
+                done.append(row)
+            else:
+                keep.append(t)
+        self._pred_track = keep
+        return done
 
     def _predict_entry(
         self, launch: Mapping[str, Any], px: float, now: datetime, plans: list[str]
@@ -1216,10 +1285,11 @@ class TwoXTracker:
                 et: sum(1 for r in self.signals if et in (r.get("entryTypes") or []) and r["grade"] == "2X")
                 for et in ENTRY_TYPES
             },
-            "summary": summarize([*self.signals_public(), *self.closed, *self.followups]),
+            "summary": summarize([*self.signals_public(), *self.closed, *self.followups, *self.predictions]),
             "dataGapsRefused": self.data_gaps,
             "predictWaiting": len(self._predict_wait),
             "predict": dict(self.predict_counts),
+            "predictionsOpen": len(self._pred_track),
             "bestBands": {sym: [lo, hi] for sym, lo, hi in self.p.best_bands},
             "bestSides": list(self.p.best_sides),
             "openSetups": {
@@ -1362,7 +1432,30 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             1 for r in every if r.get("entryKind") == "follow_through" and r.get("status") == "signal"
         ),
         "predictSkipped": _count([r for r in sig if r.get("predictSkip")], "predictSkip"),
+        "predictScore": predict_score(every),
     }
+
+
+def predict_score(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Prediction scorecard per side and call (UP / NO): how often the option then reached +20 %
+    (before -10 %), +50 % and 2x (before -25 %). UP should beat NO by a clear margin."""
+    rows = [e for e in events if e.get("event") == EVENT and e.get("status") == "prediction"]
+    out: dict[str, Any] = {}
+    for side in ("CALL", "PUT"):
+        per: dict[str, Any] = {}
+        for call in ("up", "no"):
+            x = [r for r in rows if r.get("side") == side and r.get("call") == call]
+            n = len(x)
+            cell: dict[str, Any] = {"n": n}
+            for k, _up, _dn in PREDICT_LEVELS:
+                hit = sum(1 for r in x if (r.get("outcome") or {}).get(k) == "up")
+                cell[f"hit{k}"] = hit
+                cell[f"hit{k}Pct"] = round(hit / n * 100.0, 1) if n else None
+            cell["avgMaxGainPct"] = round(sum(_num(r.get("maxGainPct")) for r in x) / n, 1) if n else None
+            per[call] = cell
+        if per["up"]["n"] or per["no"]["n"]:
+            out[side] = per
+    return out
 
 
 # ------------------------------------------------------------------ module API
@@ -1508,6 +1601,11 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 f"{'/'.join(p.best_sides) or 'none'}, premium "
                 + ", ".join(f"{sym} Rs {lo:g}-{hi:g}" for sym, lo, hi in p.best_bands)
                 + "; nearest the money when several fire together"
+            ),
+            "predictScore": (
+                "every predict judgement (UP = 2X at launch or follow-through, NO = no follow-through) "
+                "is followed from its check price: +20 % before -10 %, +50 % and 2x before -25 %, by "
+                f"{p.flat_hm}"
             ),
             "predict": (
                 "Predict book: one trade at a time across NIFTY + SENSEX, same premium bands and "

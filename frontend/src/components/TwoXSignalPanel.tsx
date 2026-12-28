@@ -73,6 +73,61 @@ interface BookStats {
   avgResultPct: number;
 }
 
+interface ScoreCell {
+  n: number;
+  hit20Pct?: number | null;
+  hit50Pct?: number | null;
+  hit100Pct?: number | null;
+  avgMaxGainPct?: number | null;
+}
+
+function pct(v?: number | null): string {
+  return v === null || v === undefined ? '—' : `${v.toFixed(0)}%`;
+}
+
+function PredictScore({ score }: { score?: Record<string, { up: ScoreCell; no: ScoreCell }> }) {
+  const sides = Object.keys(score ?? {});
+  if (!score || !sides.length) return null;
+  return (
+    <div className="space-y-1">
+      <div className="text-[10px] uppercase text-nexus-muted" title="Each predict-book call is followed from its check price until 15:15">
+        Prediction score today — did the option move after the call?
+      </div>
+      <table className="w-full text-[11px] font-mono">
+        <thead>
+          <tr className="text-nexus-muted">
+            <th className="text-left font-normal">Call</th>
+            <th className="text-right font-normal">n</th>
+            <th className="text-right font-normal">+20%</th>
+            <th className="text-right font-normal">+50%</th>
+            <th className="text-right font-normal">2×</th>
+            <th className="text-right font-normal">avg best</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sides.flatMap((side) =>
+            (['up', 'no'] as const).map((call) => {
+              const c = score[side][call];
+              return (
+                <tr key={`${side}-${call}`}>
+                  <td className={call === 'up' ? 'text-nexus-green' : 'text-nexus-muted'}>
+                    {side} {call === 'up' ? 'UP' : 'NO'}
+                  </td>
+                  <td className="text-right">{c.n}</td>
+                  <td className="text-right">{pct(c.hit20Pct)}</td>
+                  <td className="text-right">{pct(c.hit50Pct)}</td>
+                  <td className="text-right">{pct(c.hit100Pct)}</td>
+                  <td className="text-right">{pct(c.avgMaxGainPct)}</td>
+                </tr>
+              );
+            }),
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 interface TwoXView {
   date: string | null;
   rule?: Record<string, string | number>;
@@ -101,6 +156,7 @@ interface TwoXView {
         reached2xAfterSignal?: number;
       };
       books?: Record<string, Record<string, BookStats | TargetBook>>;
+      predictScore?: Record<string, { up: ScoreCell; no: ScoreCell }>;
     };
   } | null;
 }
@@ -380,6 +436,7 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
             </div>
             <div className="space-y-1">
               <BookGrid books={sum?.books} />
+              <PredictScore score={sum?.predictScore} />
               <BookLine label="Breakout · trail exit · CALL" b={sum?.twoX.oneAtATimeCall} />
               <BookLine label="Breakout · trail exit · PUT" b={sum?.twoX.oneAtATimePut} />
               {sum?.twoX.followed ? (
