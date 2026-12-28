@@ -179,3 +179,12 @@ def _reset_module_globals_between_tests():
     _reset_all_engine_globals()
     yield
     _reset_all_engine_globals()
+
+
+@pytest.fixture
+def allow_both_entry_sides(monkeypatch):
+    """PUT entry-logic tests: run with both sides allowed (production pauses PUT entries via
+    entry_sides_csv="CALL"; the PUT logic must keep working for when it is switched back on)."""
+    import app.engines.entry_side_pause as esp
+
+    monkeypatch.setattr(esp, "allowed_entry_sides", lambda settings=None: esp.SIDES)
