@@ -190,8 +190,9 @@ class TwoXParams:
     predict_pe_max_join_index_pct: float = 0.03
     # Split exit plan "h<split_target_pct>": sell half at +split_target_pct %, then the rest at
     # +split_runner_pct % with its stop moved to the entry price (25 % stop before the first half).
-    # 37 days (CALL predict): wins 69 % of trades vs 49 % for sell-all-at-2x. 0 = plan off.
-    split_target_pct: int = 20
+    # Owner choice Dec 28: half at +75 %. 37 days (CALL predict, one at a time): +Rs 1,36,365,
+    # 59 % of trades won, vs +Rs 82,838 / 77 % for half at +20 %. 0 = plan off.
+    split_target_pct: int = 75
     split_runner_pct: int = 100
 
     @property

@@ -2623,7 +2623,7 @@ class Settings(BaseSettings):
     # ... and while the index fell < this % in the 60 s check (put premium leads; fast slide = end).
     twox_signal_predict_pe_max_join_index_pct: float = 0.03
     # Paper exit plan h<N>: sell half at +N %, the rest at 2x with its stop moved to entry. 0 = off.
-    twox_signal_split_target_pct: int = 20
+    twox_signal_split_target_pct: int = 75
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
     twox_signal_checkpoint_seconds: int = 60
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,

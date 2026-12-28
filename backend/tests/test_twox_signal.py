@@ -20,8 +20,9 @@ from app.engines.twox_signal import (
 )
 
 IST = ZoneInfo("Asia/Kolkata")
-# every paper book's exit plans: trail, +50 %, 2x, and the split plan (half at +20 %, rest 2x)
-PLANS = ["trail", "50", "100", "h20"]
+# every paper book's exit plans: trail, +50 %, 2x, and the split plan (half at +75 %, rest 2x)
+SPLIT = "h75"
+PLANS = ["trail", "50", "100", SPLIT]
 SIDES = ("CALL", "PUT")
 
 
@@ -542,7 +543,7 @@ def test_live_view_rows_carry_targets_and_module_passes_index_open(monkeypatch):
     view = tx.live_view()
     r = view["twoXRows"][0]
     assert r["entryTypes"] == ["breakout", "with_day"]
-    assert set(r["targets"]) == {"50", "100", "h20"} and r["peakAfterSignal"] == pytest.approx(1.0)
+    assert set(r["targets"]) == {"50", "100", SPLIT} and r["peakAfterSignal"] == pytest.approx(1.0)
     assert view["bookRows"] == view["breakoutRows"] == view["withDayRows"] == [r]
     assert r["books"] == {"breakout": PLANS, "with_day": PLANS}
     st = tx.status_summary()
@@ -1003,7 +1004,7 @@ def test_expensive_breakout_skips_the_trail_and_2x_books_only(side):
     assert s["premiumPctOfIndex"] == pytest.approx(56.28 / 15200.0 * 100, abs=1e-3)
     assert s["skipReasons"] == []
     assert s["typeSkips"] == {"breakout:trail": ["expensive"], "breakout:100": ["expensive"]}
-    assert s["books"] == {"breakout": ["50", "h20"]} and s["solo"] is False
+    assert s["books"] == {"breakout": ["50", SPLIT]} and s["solo"] is False
     assert tr._books[("breakout", "50")]["busy"] and not tr._books[("breakout", "100")]["busy"]
     sk = tr.status()["summary"]["skippedByRules"]
     assert sk["breakout"]["signals"] == 1 and sk["breakout"]["byReason"] == {"expensive": 1}
@@ -1018,7 +1019,7 @@ def test_expensive_threshold_is_0_30_pct_of_the_index(side, pct, skipped):
     tr, rows, s = _cheap_or_dear(side, 56.28 / (pct / 100))
     assert s["premiumPctOfIndex"] == pytest.approx(pct, abs=1e-3)
     if skipped:
-        assert s["books"] == {"breakout": ["50", "h20"]} and set(s["typeSkips"]) == {"breakout:trail", "breakout:100"}
+        assert s["books"] == {"breakout": ["50", SPLIT]} and set(s["typeSkips"]) == {"breakout:trail", "breakout:100"}
     else:
         assert s["books"] == {"breakout": PLANS} and s["typeSkips"] == {}
 
@@ -1040,7 +1041,7 @@ def test_expensive_rule_leaves_the_with_day_books_alone(side):
                       spot=15000.0 * (1 + 0.012 * _sgn(side)), index_open=15000.0)
     s = [r for r in rows if r["status"] == "signal"][0]
     assert s["entryTypes"] == ["breakout", "with_day"] and s["premiumPctOfIndex"] >= 0.3
-    assert s["books"] == {"breakout": ["50", "h20"], "with_day": PLANS}
+    assert s["books"] == {"breakout": ["50", SPLIT], "with_day": PLANS}
     sk = tr.status()["summary"]["skippedByRules"]
     assert sk["breakout"]["signals"] == 1 and sk["with_day"]["signals"] == 0
 
@@ -1124,7 +1125,7 @@ def test_early_expensive_breakout_skips_early_trail_and_2x_only(side):
     s = _sig(_feed_spot(tr, key, _breakout_path(_t(9, 15))[:63], lambda when: 15200.0))
     assert s["entryTypes"] == ["early"] and s["premiumPctOfIndex"] >= 0.3
     assert s["typeSkips"] == {"early:trail": ["expensive"], "early:100": ["expensive"]}
-    assert s["books"] == {"early": ["50", "h20"]}
+    assert s["books"] == {"early": ["50", SPLIT]}
     assert tr.status()["summary"]["skippedByRules"]["early"]["signals"] == 1     # reasons once followed
 
 
@@ -1488,8 +1489,8 @@ def test_predict_follow_through_trade_is_followed_and_booked(side):
     books = tr.status()["summary"]["books"][BOOK[side]]
     assert books["100"]["closed"] == 1 and books["100"]["hitTarget"] == 1       # 70.35 -> 140.7
     assert books["50"]["closed"] == 1 and books["50"]["hitTarget"] == 1
-    assert books["h20"]["closed"] == 1 and books["h20"]["hitTarget"] == 1 and books["h20"]["hitFirstHalf"] == 1
-    assert books["h20"]["avgResultPct"] == pytest.approx(60.0)                  # half +20 %, half 2x
+    assert books[SPLIT]["closed"] == 1 and books[SPLIT]["hitTarget"] == 1 and books[SPLIT]["hitFirstHalf"] == 1
+    assert books[SPLIT]["avgResultPct"] == pytest.approx(87.5)                  # half +75 %, half 2x
     assert books["trail"]["closed"] == 1 and books["trail"]["pnlSizedInr"] > 0
     other = "predict_pe" if side == "CALL" else "predict_ce"
     assert tr.status()["summary"]["books"][other]["trail"]["closed"] == 0
@@ -1680,9 +1681,10 @@ def test_predict_not_judged_on_first_price_after_frozen_chain(side):
     assert _entries(rows) == [] and tr.predict_counts["dataGap"] == 1
 
 
-# ----------------------- split exit plan h20: half at +20 %, rest at 2x with stop at entry (CE + PE)
-def _split_book(side, after, end_px):
-    tr = TwoXTracker(_predict_params())
+# ----------------------- split exit plan h<N>: half at +N %, rest at 2x with stop at entry (CE + PE)
+# The h20 cases pin the mechanics with small numbers; the default (owner, Dec 28) is h75.
+def _split_book(side, after, end_px, split=20):
+    tr = TwoXTracker(_predict_params(split_target_pct=split))
     start = _t(10, 0)
     path = _breakout_path(start)[:63]
     t = path[-1][0]
@@ -1691,7 +1693,7 @@ def _split_book(side, after, end_px):
         path.append((t, float(px)))
     _feed(tr, _key(side), path)
     _feed(tr, _key(side), [(_t(15, 16), end_px)])
-    return tr, tr.status()["summary"]["books"]["breakout"]["h20"]
+    return tr, tr.status()["summary"]["books"]["breakout"][f"h{split}"]
 
 
 @pytest.mark.parametrize("side", SIDES)
@@ -1730,6 +1732,23 @@ def test_split_plan_closes_at_15_15(side):
     assert t["resultPct"] == pytest.approx((0.1 + 0.5 * (90 / 56.28 - 1)) * 100, abs=0.01)
 
 
+@pytest.mark.parametrize("side", SIDES)
+def test_default_split_is_half_at_75_then_2x(side):
+    """Owner, Dec 28: half at +75 % (56.28 -> 98.49), the rest at 2x (112.56)."""
+    assert TwoXParams().split_target_pct == 75 and TwoXParams().target_keys[-1] == SPLIT
+    tr, b = _split_book(side, (70, 85, 100, 105, 108), 110.0, split=75)      # 100 >= 98.49, never 2x
+    t = tr.followups[0]["targets"][SPLIT]
+    assert t["half"] is True and t["reason"] == "flat_15_15"
+    assert t["resultPct"] == pytest.approx((0.375 + 0.5 * (110 / 56.28 - 1)) * 100, abs=0.01)
+    tr, b = _split_book(side, (70, 85, 100, 121), 110.0, split=75)
+    t = tr.followups[0]["targets"][SPLIT]
+    assert t["reason"] == "target" and t["resultPct"] == pytest.approx(87.5)
+    assert b["hitTarget"] == 1 and b["hitFirstHalf"] == 1
+    tr, b = _split_book(side, (70, 85, 90, 60, 40), 40.0, split=75)          # never +75 %: stop
+    t = tr.followups[0]["targets"][SPLIT]
+    assert t["reason"] == "stop" and not t.get("half")
+
+
 def test_split_plan_off():
     tr = TwoXTracker(_predict_params(split_target_pct=0))
     s = _sig(_feed(tr, _key("CALL"), _breakout_path(_t(10, 0))))
@@ -1752,7 +1771,7 @@ def test_predict_settings_and_status_summary():
     assert p.split_target_pct == 30 and p.exit_plans == ("trail", "50", "100", "h30")
     d = tx.params_from_settings(SimpleNamespace())
     assert (d.predict_follow_pct, d.predict_wait_s, d.predict_end_hm) == (8.0, 60.0, "14:45")
-    assert d.exit_plans == ("trail", "50", "100", "h20")
+    assert d.exit_plans == ("trail", "50", "100", SPLIT)
     rule = tx.status_summary(s)["rule"]
     assert "10%" in rule["predict"] and "90s" in rule["predict"] and "14:30" in rule["predict"]
     assert "0.07% up in the 15 min" in rule["predict"] and "rose >= 0.02%" in rule["predict"]

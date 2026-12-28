@@ -220,15 +220,22 @@ function targetCell(t?: TargetState): { text: string; cls: string } {
   return { text: `${res > 0 ? '+' : ''}${res.toFixed(0)}% ${why}`, cls: tone(res) };
 }
 
-const PLANS: [string, string][] = [
+const BASE_PLANS: [string, string][] = [
   ['trail', 'Trail exit'],
   ['50', 'Sell at +50%'],
   ['100', 'Sell at 2×'],
-  ['h20', 'Half at +20%, rest 2×'],
 ];
+
+/** Fixed plans plus the split plan the server reports (h<N> = half at +N %, rest at 2×). */
+function plansFor(books: Record<string, Record<string, BookStats | TargetBook>>): [string, string][] {
+  const split = new Set<string>();
+  Object.values(books).forEach((b) => Object.keys(b ?? {}).forEach((k) => /^h\d+$/.test(k) && split.add(k)));
+  return [...BASE_PLANS, ...[...split].sort().map((k): [string, string] => [k, `Half at +${k.slice(1)}%, rest 2×`])];
+}
 
 function BookGrid({ books }: { books?: Record<string, Record<string, BookStats | TargetBook>> }) {
   if (!books) return null;
+  const PLANS = plansFor(books);
   return (
     <table className="w-full text-[11px] font-mono">
       <thead>
