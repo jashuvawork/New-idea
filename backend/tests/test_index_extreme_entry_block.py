@@ -20,7 +20,8 @@ AT_11 = datetime(2026, 12, 10, 11, 13, tzinfo=IST)
 
 
 def _settings(**kw):
-    return Settings(**kw)
+    # The guard is off by default since Dec 29; these tests exercise it switched on.
+    return Settings(**{"index_extreme_entry_block_enabled": True, **kw})
 
 
 @pytest.fixture
@@ -198,3 +199,19 @@ def test_summary_for_status_page():
     assert s["rangePct"] == 20.0
     assert s["window"].startswith("10:00")
     assert set(s["reasons"]) == {"index_at_day_low_blocks_call", "index_at_day_high_blocks_put"}
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+def test_off_by_default_since_dec29(session, side):
+    """Owner, Dec 29: the block stopped the starts of the biggest moves (CE and PE alike)."""
+    assert Settings().index_extreme_entry_block_enabled is False
+    if side == Side.CALL:
+        session(26000.0, 26020.0, 25920.0, 25935.0)  # bottom of the range, below the open
+    else:
+        session(25900.0, 26000.0, 25900.0, 25985.0)  # top of the range, above the open
+    blocked, reason, _ = index_extreme_entry_blocked("NIFTY", side, SNAP, settings=Settings(), now=AT_11)
+    assert blocked is False
+    assert index_extreme_entry_block_summary(Settings())["enabled"] is False
+    # The same day, switched on, still blocks (the off switch is what changed, not the check).
+    on, _, _ = index_extreme_entry_blocked("NIFTY", side, SNAP, settings=_settings(), now=AT_11)
+    assert on is True
