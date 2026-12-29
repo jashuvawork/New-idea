@@ -704,6 +704,52 @@ def restore_session_extremes(
             changed += 1
     return changed
 
+
+def apply_session_gap_backfill(
+    entries: Mapping[str, tuple[float, float, float, float]],
+    *,
+    now: Optional[datetime] = None,
+) -> int:
+    """Merge a late start's missed morning (from 1m candles) into session state.
+
+    ``entries`` maps detector key -> (first, low, high, post_open_low) over the minutes
+    before the process saw its first premium (``session_gap_backfill``). The open is
+    replaced by ``first`` — the process never saw an earlier price, so its own open is
+    a late first poll. Low / post-open low only ever go down and the peak only up.
+    Returns the number of contracts whose state changed.
+    """
+    _roll_session(now)
+    floor = session_move_min_baseline()
+    changed = 0
+    for key, values in (entries or {}).items():
+        try:
+            first, low, high, post_low = (float(v or 0) for v in values)
+        except (TypeError, ValueError):
+            continue
+        touched = False
+        if first >= floor and _session_open.get(key) != first:
+            _session_open[key] = first
+            touched = True
+        if low >= floor:
+            cur = _session_low.get(key)
+            if cur is None or low < cur:
+                _session_low[key] = low
+                touched = True
+        if high >= floor:
+            cur = _session_peak.get(key)
+            if cur is None or high > cur:
+                _session_peak[key] = high
+                touched = True
+        if post_low >= floor:
+            cur = _session_low_post_open.get(key)
+            if cur is None or post_low < cur:
+                _session_low_post_open[key] = post_low
+                touched = True
+        if touched:
+            changed += 1
+    return changed
+
+
 def _seed_session_baseline_from_first_poll(
     key: str,
     premium: float,
