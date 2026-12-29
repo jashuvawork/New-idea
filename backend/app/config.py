@@ -2658,7 +2658,14 @@ class Settings(BaseSettings):
     # that pass the exec fade checks, one at a time, ₹22k): PF 0.98 → 1.25, −₹1.7k → +₹15.3k,
     # no week worse, no day worse; blocked picks 35 losers / 3 winners. From 10:00 only — the
     # 09:15–09:45 open book is untouched.
-    index_extreme_entry_block_enabled: bool = True
+    # OFF since Dec 29 (owner: "if they are cutting the winners, what is the point of having a
+    # rule"). Live funnel Dec 13–28 (after the replay above): 953 CALL blocks on 9 days; bought
+    # anyway (−20 % stop / +50 % target / 60 min) they were break-even, PF 1.08 (PUT 246, PF 1.00),
+    # and they included the starts of the biggest moves: Dec 28 NIFTY 25300/25250/25200 CE
+    # +177/+151/+127 % at 10:09–10:11, Dec 17 SENSEX 83600 PE +207 %. A call near the day low is
+    # what the owner wants once the dip is over; the falling-premium weak-index block and the
+    # lift-confirm wait (buy only after +12 % off the low) still keep out a still-falling one.
+    index_extreme_entry_block_enabled: bool = False
     index_extreme_entry_block_range_pct: float = 20.0
     index_extreme_entry_block_start_hm: str = "10:00"
     index_extreme_entry_block_end_hm: str = "15:30"
@@ -4968,6 +4975,9 @@ class Settings(BaseSettings):
     # as a chase or as still fading — step aside for it: 7 %/₹20 near-base cap, 8 % promoted-pad
     # cap, post-peak chase, the 5-min premium fade still printing the dip, and lift-confirm's
     # second 12 % lift wait. Same sides, band, hours and 1-a-day cap as the waiver above.
+    # It owns only that wait: the falling-premium weak-index block below keeps its say (Dec 29;
+    # 29 dip-rule CALL buys Nov 02–Dec 24: the 5 that block would stop were PF 0.71, −3.7 %/trade,
+    # the other 24 PF 2.17, +8.4 %/trade).
     dip_recovery_owns_rise_enabled: bool = True
     dip_recovery_owns_rise_reasons_csv: str = (
         "local_base_pullback_wait,tier_promotion_pad_chase_blocked,explosion_post_peak_chase,"

@@ -263,6 +263,18 @@ def _expire(max_wait: float, now: float) -> None:
         del _pending[k]
 
 
+# Lift-confirm reasons that are only a *wait for the lift* off the low. The dip-recovery rule
+# (dip_recovery_owns_rise) has already waited for that lift, so it may step over these two.
+# ``falling_premium_weak_index`` is not a wait: it is the Nov 25–26 block (falling premium and an
+# index not moving with the trade) and stays in force for every side (Dec 29).
+LIFT_WAIT_REASONS = frozenset({"lift_confirm_armed", "lift_confirm_waiting"})
+
+
+def dip_recovery_may_own_lift_block(blocked: bool, reason: str) -> bool:
+    """True only for a lift-confirm *wait*; never for the falling-premium weak-index block."""
+    return bool(blocked) and str(reason or "") in LIFT_WAIT_REASONS
+
+
 def lift_confirm_blocked(
     candidate: Any,
     *,

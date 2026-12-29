@@ -343,3 +343,29 @@ def test_lift_confirm_owned_and_cleared(side, clock, monkeypatch):
     assert M.dip_recovery_owns_rise_for(c, "lift_confirm")[0] is True
     L.clear_lift_confirm_key(c)
     assert L._key(c) not in L._pending
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_dip_rule_never_owns_falling_weak_index_block(side):
+    """Dec 29: the dip rule may step over the lift *wait* only. The falling-premium weak-index
+    block (Nov 25-26 losers: premium 10 %+ under its 5-min high, index < 0.5 % with the trade)
+    keeps its say for CE and PE alike."""
+    from app.engines.lift_confirm_entry import LIFT_WAIT_REASONS, dip_recovery_may_own_lift_block
+
+    assert dip_recovery_may_own_lift_block(True, "falling_premium_weak_index") is False
+    assert "falling_premium_weak_index" not in LIFT_WAIT_REASONS
+    assert dip_recovery_may_own_lift_block(True, "lift_confirm_armed") is True
+    assert dip_recovery_may_own_lift_block(True, "lift_confirm_waiting") is True
+    assert dip_recovery_may_own_lift_block(False, "lift_confirm_ok") is False
+    assert dip_recovery_may_own_lift_block(False, "lift_confirm_not_falling") is False
+
+
+def test_auto_trader_asks_before_letting_the_dip_rule_own_lift_confirm():
+    """The order path must route through the helper, not own every lift-confirm block."""
+    import inspect
+
+    from app.engines import auto_trader
+
+    src = inspect.getsource(auto_trader)
+    i = src.index("dip_recovery_owns_rise_for(candidate, \"lift_confirm\")")
+    assert "dip_recovery_may_own_lift_block(lc_blocked, lc_reason)" in src[max(0, i - 900):i]

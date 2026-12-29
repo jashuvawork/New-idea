@@ -3524,7 +3524,11 @@ async def _open_from_candidate(
         lc_blocked, lc_reason, lc_meta = False, "put_higher_low_rearm", {}
     else:
         lc_blocked, lc_reason, lc_meta = lift_confirm_blocked(candidate, settings=settings)
-        if lc_blocked:
+        from app.engines.lift_confirm_entry import dip_recovery_may_own_lift_block
+
+        # Only the lift *wait* may be owned by the dip rule; the falling-premium weak-index
+        # block (Nov 25-26 losers) keeps its say for every side (Dec 29).
+        if dip_recovery_may_own_lift_block(lc_blocked, lc_reason):
             from app.engines.dip_recovery_waiver import dip_recovery_owns_rise_for
 
             # Rising 8–25 % off its dip-stop low: lift-confirm reads the pre-dip 5-min high as
