@@ -38,6 +38,16 @@ def _session_move(event: Any) -> float:
     )
 
 
+def _late_move(event: Any, session: float, settings: Any) -> tuple[float, str, Optional[float]]:
+    """Move the LATE / session-chase checks judge (run off the low after a round trip)."""
+    try:
+        from app.engines.explosion_detector import late_move_off_low
+
+        return late_move_off_low(event, session, settings)
+    except Exception:
+        return session, "session", None
+
+
 def _live_v3(event: Any) -> float:
     if event is None:
         return 0.0
@@ -173,6 +183,8 @@ def assess_entry_timing(
     settings = get_settings()
     live_v = _live_v3(event)
     session = _session_move(event)
+    # Same move, but judged from the current low when the day's peak came before it.
+    late_move, late_basis, since_low = _late_move(event, session, settings)
     local = _local_base_pct(ict)
     structured = _structured(ict)
     heat = _has_heat(ict)
@@ -196,7 +208,7 @@ def assess_entry_timing(
         lo, hi = 28.0, 55.0
     if hi <= lo:
         lo, hi = 28.0, 55.0
-    move_for_window = local if local > 0 else session
+    move_for_window = local if local > 0 else late_move
     in_window = lo <= move_for_window <= hi if move_for_window > 0 else False
 
     cold_max = _f(getattr(settings, "entry_timing_cold_max_velocity_3s", 1.5), 1.5)
@@ -259,10 +271,10 @@ def assess_entry_timing(
         assessment = "CHASE"
         action = "block"
         reasons.append(f"local_base_{local:.0f}%>ceiling_{chase_hi:.0f}%")
-    elif local <= 0 and session > chase_hi > 0 and not (structured and heat and live_v >= good_min):
+    elif local <= 0 and late_move > chase_hi > 0 and not (structured and heat and live_v >= good_min):
         assessment = "CHASE"
         action = "block"
-        reasons.append(f"session_{session:.0f}%>ceiling_{chase_hi:.0f}%")
+        reasons.append(f"session_{late_move:.0f}%>ceiling_{chase_hi:.0f}%")
     elif structured_failed_launch:
         assessment = "FAILED_LAUNCH"
         action = "block"
@@ -285,14 +297,15 @@ def assess_entry_timing(
         reasons.append(f"local_base_{local:.0f}%_in_window")
         reasons.append(f"cold_base_lot_cap_{lot_cap}")
     elif (
-        session >= late_peak
+        late_move >= late_peak
         and live_v <= late_max_v
         and not (structured and in_window and live_v >= good_min)
     ):
         # Extended day peak with dead tape — late chase (unless hot structured in window).
+        # ``late_move`` is the run off the current low when the day's peak came before it.
         assessment = "LATE"
         action = "block"
-        reasons.append(f"peak_{session:.0f}%_live_v3_{live_v:.1f}")
+        reasons.append(f"peak_{late_move:.0f}%_live_v3_{live_v:.1f}")
     elif (
         not premium_capture
         and tier in ("ELITE", "EXPLODING", "BUILDING")
@@ -347,6 +360,9 @@ def assess_entry_timing(
         "lotCap": lot_cap,
         "liveVelocity3s": round(live_v, 3),
         "sessionMovePct": round(session, 2),
+        "lateMovePct": round(late_move, 2),
+        "lateMoveBasis": late_basis,
+        "peakMoveSinceLowPct": round(since_low, 2) if since_low is not None else None,
         "localBasePct": round(local, 2),
         "inWindow": in_window,
         "window": [round(lo, 1), round(hi, 1)],

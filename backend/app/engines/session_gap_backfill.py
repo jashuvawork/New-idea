@@ -195,13 +195,15 @@ def extremes_from_candles(
     end: datetime,
     scanned_at: Optional[Any] = None,
     settings: Any = None,
-) -> Optional[tuple[float, float, float, float]]:
-    """(first, low, high, post_open_low) over the gap's scanned minutes, or None.
+) -> Optional[tuple[float, float, float, float, float]]:
+    """(first, low, high, post_open_low, high_after_low) over the gap's scanned minutes.
 
     ``scanned_at(ts, price, day_volume) -> bool`` says whether the strike was inside the
     entry scan at that minute and price (None = always). Micro prints below the session
     baseline floor never count. ``post_open_low`` is 0 when no scanned minute fell after
-    the post-open cutoff.
+    the post-open cutoff. ``high_after_low`` is the highest scanned print from the minute
+    of the gap's low onward (that minute's own high included — order inside one minute is
+    unknown, so this errs toward an earlier, stricter read). None when nothing counted.
     """
     from app.engines.explosion_detector import post_open_cutoff_reached, session_move_min_baseline
 
@@ -211,14 +213,18 @@ def extremes_from_candles(
     def _ok(ts: datetime, price: float, vol: float) -> bool:
         return price >= floor and (scanned_at is None or scanned_at(ts, price, vol))
 
-    first = low = high = post_low = 0.0
+    first = low = high = post_low = after_low = 0.0
     for ts, o, h, lo, _c, vol in _minute_rows(candles, start, end):
         if first <= 0 and _ok(ts, o, vol):
             first = float(o)
         low_ok = _ok(ts, lo, vol)
+        high_ok = _ok(ts, h, vol)
         if low_ok and (low <= 0 or lo < low):
             low = float(lo)
-        if h > high and _ok(ts, h, vol):
+            after_low = float(h) if high_ok else float(lo)
+        elif low > 0 and high_ok and h > after_low:
+            after_low = float(h)
+        if h > high and high_ok:
             high = float(h)
         # The minute's low printed somewhere inside it; count it post-open only when the
         # whole minute is past the cutoff (never anchors to the opening auction print).
@@ -226,7 +232,7 @@ def extremes_from_candles(
             post_low = float(lo)
     if first <= 0 and low <= 0 and high <= 0:
         return None
-    return first, low, high, post_low
+    return first, low, high, post_low, after_low
 
 
 def _index_spot_by_minute(candles: list[Any], start: datetime, end: datetime) -> dict[datetime, float]:

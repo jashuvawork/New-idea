@@ -26,6 +26,16 @@ _session_low: dict[str, float] = {}
 _session_low_post_open: dict[str, float] = {}
 # Intraday peak premium — survives pullbacks so faded rips still show as signals
 _session_peak: dict[str, float] = {}
+# Highest premium seen AFTER the current session low (the run off the low), plus the low
+# it was measured from. ``_session_peak`` keeps no order: a 09:50 peak of 250 before a
+# collapse to 25 reads as "+900 %" at 26 (Dec 29 25200 CE). Absent key = unknown (a
+# restore lowered the low without telling us what printed after it) -> callers fall
+# back to the session peak, i.e. the old behaviour.
+_post_low_anchor: dict[str, float] = {}
+_post_low_peak: dict[str, float] = {}
+# Max premium this process has seen per contract (every one came after any earlier
+# low merged in later from the tape or from candles).
+_live_seen_max: dict[str, float] = {}
 # Peak 3s velocity retained briefly after spike fades
 _peak_velocity: dict[str, tuple[float, datetime]] = {}
 # Hold BUILDING+ tier briefly after velocity fades (vertical 1-min candle gaps)
@@ -193,6 +203,9 @@ def _roll_session(now: Optional[datetime] = None) -> None:
         _session_low.clear()
         _session_low_post_open.clear()
         _session_peak.clear()
+        _post_low_anchor.clear()
+        _post_low_peak.clear()
+        _live_seen_max.clear()
         _tier_sticky.clear()
         _score_sticky.clear()
         _peak_velocity.clear()
@@ -229,6 +242,9 @@ def reset_detector_state_for_tests() -> None:
     _session_low.clear()
     _session_low_post_open.clear()
     _session_peak.clear()
+    _post_low_anchor.clear()
+    _post_low_peak.clear()
+    _live_seen_max.clear()
     _tier_sticky.clear()
     _score_sticky.clear()
     _peak_velocity.clear()
@@ -706,14 +722,15 @@ def restore_session_extremes(
 
 
 def apply_session_gap_backfill(
-    entries: Mapping[str, tuple[float, float, float, float]],
+    entries: Mapping[str, tuple[float, ...]],
     *,
     now: Optional[datetime] = None,
 ) -> int:
     """Merge a late start's missed morning (from 1m candles) into session state.
 
-    ``entries`` maps detector key -> (first, low, high, post_open_low) over the minutes
-    before the process saw its first premium (``session_gap_backfill``). The open is
+    ``entries`` maps detector key -> (first, low, high, post_open_low[, high_after_low])
+    over the minutes before the process saw its first premium (``session_gap_backfill``).
+    ``high_after_low`` (optional) feeds the run-off-the-low tracker. The open is
     replaced by ``first`` — the process never saw an earlier price, so its own open is
     a late first poll. Low / post-open low only ever go down and the peak only up.
     Returns the number of contracts whose state changed.
@@ -723,7 +740,9 @@ def apply_session_gap_backfill(
     changed = 0
     for key, values in (entries or {}).items():
         try:
-            first, low, high, post_low = (float(v or 0) for v in values)
+            nums = [float(v or 0) for v in values]
+            first, low, high, post_low = nums[:4]
+            after_low = nums[4] if len(nums) > 4 else 0.0
         except (TypeError, ValueError):
             continue
         touched = False
@@ -745,9 +764,29 @@ def apply_session_gap_backfill(
             if cur is None or post_low < cur:
                 _session_low_post_open[key] = post_low
                 touched = True
+        if low >= floor and after_low > 0:
+            merge_post_low_peak(key, low, after_low)
         if touched:
             changed += 1
     return changed
+
+
+def restore_post_low_peaks(entries: Mapping[str, tuple[float, float]]) -> int:
+    """After a restart: (low, high_after_low) per key from today's tape, in tape order.
+
+    Call after ``restore_session_extremes``. Returns how many contracts now know the run
+    off their session low.
+    """
+    floor = session_move_min_baseline()
+    merged = 0
+    for key, values in (entries or {}).items():
+        try:
+            low, after_low = (float(v or 0) for v in values)
+        except (TypeError, ValueError):
+            continue
+        if low >= floor and merge_post_low_peak(key, low, after_low):
+            merged += 1
+    return merged
 
 
 def _seed_session_baseline_from_first_poll(
@@ -929,7 +968,119 @@ def _session_peak_move_pct(
         return 0.0
     peak = max(_session_peak.get(key, premium), premium)
     _session_peak[key] = peak
+    note_post_low_peak(key, premium)
     return ((peak - baseline) / baseline) * 100
+
+
+def note_post_low_peak(key: str, premium: float) -> None:
+    """Track the highest premium printed after the current session low (call each tick).
+
+    A new low printing now restarts the run at that low. A lower low that appeared
+    without printing now (restored from the tape / candles) leaves the run unknown
+    until ``merge_post_low_peak`` supplies it.
+    """
+    try:
+        price = float(premium or 0)
+        low = float(_session_low.get(key) or 0)
+    except (TypeError, ValueError):
+        return
+    if price <= 0 or low <= 0:
+        return
+    _live_seen_max[key] = max(float(_live_seen_max.get(key) or 0), price)
+    anchor = _post_low_anchor.get(key)
+    if anchor is None:
+        _post_low_anchor[key] = low
+        # Nothing above this print was ever recorded -> the whole run off the low is seen.
+        if float(_session_peak.get(key) or 0) <= price * 1.0001:
+            _post_low_peak[key] = max(price, low)
+        return
+    if low < float(anchor) - 1e-9:
+        _post_low_anchor[key] = low
+        if price <= low * 1.02:
+            # The new low is printing now: the run off it starts here.
+            _post_low_peak[key] = max(price, low)
+        elif low >= float(anchor) * 0.97 and key in _post_low_peak:
+            # Small wick between polls: keep the run seen so far (it can only read
+            # larger from the lower low -> stricter, never looser).
+            _post_low_peak[key] = max(float(_post_low_peak[key]), price)
+        else:
+            _post_low_peak.pop(key, None)
+        return
+    if key in _post_low_peak:
+        _post_low_peak[key] = max(float(_post_low_peak[key]), price)
+
+
+def merge_post_low_peak(key: str, low: float, high_after_low: float) -> bool:
+    """Merge the run off a low from an earlier window (today's tape / 1m candles).
+
+    Applied after the earlier window's low is merged into ``_session_low``. When that
+    low is the session low, every live print this process saw came after it, so the run
+    off the low is the max of the window's post-low high and everything seen live.
+    """
+    try:
+        low_v = float(low or 0)
+        high_v = float(high_after_low or 0)
+    except (TypeError, ValueError):
+        return False
+    if low_v <= 0:
+        return False
+    session_low = float(_session_low.get(key) or 0)
+    if session_low > 0 and low_v > session_low * 1.0001:
+        return False  # a lower low came later; live tracking owns the run after it
+    _post_low_anchor[key] = low_v
+    _post_low_peak[key] = max(low_v, high_v, float(_live_seen_max.get(key) or 0))
+    return True
+
+
+def session_peak_move_since_low_pct(symbol: str, strike: float, side: Side | str) -> Optional[float]:
+    """% from the session low to the highest print AFTER it; None when not known."""
+    _roll_session()
+    if side is None or not symbol:
+        return None
+    try:
+        side_val = side if isinstance(side, Side) else Side(str(side).upper())
+    except ValueError:
+        return None
+    key = _open_key(symbol, float(strike or 0), side_val)
+    low = float(_post_low_anchor.get(key) or 0)
+    peak = _post_low_peak.get(key)
+    if low <= 0 or peak is None or not _is_meaningful_premium(low):
+        return None
+    if abs(low - float(_session_low.get(key) or low)) > 1e-9:
+        return None
+    return max(0.0, (float(peak) - low) / low * 100.0)
+
+
+def late_move_off_low(
+    event: Any, session_move: float, settings: Any = None
+) -> tuple[float, str, Optional[float]]:
+    """The move "late / already ran" rules should judge, with its basis.
+
+    When the day's peak came BEFORE the current session low (round trip), the run off
+    that low is the live move — not peak/low, which can read +900 % at a fresh base.
+    Returns (move, "since_low" | "session", run_off_low_or_None). Unknown order or the
+    switch off -> the session move unchanged (old behaviour).
+    """
+    if settings is None:
+        from app.config import get_settings
+
+        settings = get_settings()
+    session = float(session_move or 0)
+    if event is None or not bool(getattr(settings, "late_peak_since_low_enabled", True)):
+        return session, "session", None
+    try:
+        since_low = session_peak_move_since_low_pct(
+            str(getattr(event, "symbol", "") or ""),
+            float(getattr(event, "strike", 0) or 0),
+            getattr(event, "side", None),
+        )
+    except Exception:
+        return session, "session", None
+    if since_low is None:
+        return session, "session", None
+    if since_low + 1e-6 < session:
+        return since_low, "since_low", since_low
+    return session, "session", since_low
 
 
 def _apply_sticky_tier(strike_key: str, tier: str) -> str:

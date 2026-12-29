@@ -968,6 +968,12 @@ class Settings(BaseSettings):
     entry_timing_good_min_velocity_3s: float = 2.0
     entry_timing_late_min_peak_pct: float = 55.0
     entry_timing_late_max_live_velocity_3s: float = 1.0
+    # Dec 29: LATE judged the move from the session low to the day's peak with no order —
+    # a 09:50 peak of 250 before a crash to 25 read "+974 %, late" at 26 (25200 CE). When
+    # the peak came before the current low, the "already ran" rules (entry_timing LATE /
+    # session chase, ict_late_fade_chase) judge the run off the low instead. Unknown order
+    # (e.g. right after a restart, before the tape restore) keeps the old read.
+    late_peak_since_low_enabled: bool = True
     entry_timing_cold_block_on_chop: bool = True
     entry_timing_cold_lot_cap: int = 3
     entry_timing_elite_bypass_requires_hot: bool = True

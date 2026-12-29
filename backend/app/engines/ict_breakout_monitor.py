@@ -3882,6 +3882,13 @@ def late_fade_chase_blocked(
     peak = float(getattr(event, "peak_move_pct", 0) or 0)
     daily = float(getattr(event, "daily_move_pct", 0) or 0)
     move = max(peak, daily, float(ict.session_move_pct) if ict else 0.0)
+    # Day peak printed before the current low (round trip): judge the run off the low.
+    try:
+        from app.engines.explosion_detector import late_move_off_low
+
+        move, _basis, _since = late_move_off_low(event, move, settings)
+    except Exception:
+        pass
     v3 = float(getattr(event, "velocity_3s", 0) or 0)
     min_peak = float(getattr(settings, "ict_late_chase_min_peak_pct", 75.0) or 75.0)
     max_v3 = float(getattr(settings, "ict_late_chase_max_live_velocity_3s", 1.0) or 1.0)
