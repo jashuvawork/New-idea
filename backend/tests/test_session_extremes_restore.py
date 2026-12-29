@@ -247,3 +247,26 @@ def test_startup_hook_timeout_is_non_fatal(tape):
             )
         )
     assert out == {"enabled": True, "timedOut": True}
+
+
+@pytest.mark.parametrize("side,strike", [("CALL", 25200), ("PUT", 25300)])
+def test_restart_restores_run_off_low_in_tape_order(tape, side, strike):
+    """Peak 250 at 09:50, crash to 25, lift to 31: after a restart the late rules must
+    read 25 -> 31 (+24 %), not 25 -> 250 (Dec 29 25200 CE)."""
+    rows = [
+        (_today(9, 50), [_contract("NIFTY", side, strike, 250.0)]),
+        (_today(11, 0), [_contract("NIFTY", side, strike, 25.0)]),
+        (_today(11, 30), [_contract("NIFTY", side, strike, 31.0)]),
+        (_today(11, 40), [_contract("NIFTY", side, strike, 29.0)]),
+    ]
+    _write_tape(tape, rows)
+    scan = scan_session_extremes_from_tape(now=_today(12, 0))
+    key = detector._open_key("NIFTY", float(strike), Side(side))
+    assert scan["highAfterLow"][key] == 31.0
+    detector.restore_session_extremes(scan["extremes"])
+    merged = detector.restore_post_low_peaks(
+        {k: (scan["extremes"][k][1], h) for k, h in scan["highAfterLow"].items()}
+    )
+    assert merged == 1
+    since = detector.session_peak_move_since_low_pct("NIFTY", float(strike), Side(side))
+    assert since == pytest.approx(24.0)

@@ -331,11 +331,24 @@ async def _restore_session_extremes_on_startup(settings: Any) -> dict[str, Any]:
         from app.engines.explosion_detector import restore_session_post_open_lows
 
         restore_session_post_open_lows(post_open_lows)
+    high_after_low = scan.get("highAfterLow") or {}
+    post_low_runs = 0
+    if extremes and high_after_low:
+        from app.engines.explosion_detector import restore_post_low_peaks
+
+        post_low_runs = restore_post_low_peaks(
+            {
+                key: (extremes[key][1], high)
+                for key, high in high_after_low.items()
+                if key in extremes
+            }
+        )
     summary = {
         "enabled": True,
         "date": scan.get("date"),
         "contractCount": len(extremes),
         "restoredCount": changed,
+        "runOffLowCount": post_low_runs,
         "batchCount": scan.get("batchCount", 0),
         "lastTs": scan.get("lastTs"),
     }

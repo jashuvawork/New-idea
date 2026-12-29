@@ -1567,6 +1567,10 @@ def scan_session_extremes_from_tape(
     acc: dict[str, list[float]] = {}
     post_open_lows: dict[str, float] = {}
     out["postOpenLows"] = post_open_lows
+    # Highest print after each contract's running low (tape order) — lets the detector
+    # tell a peak that came before the low from a run off it after a restart.
+    high_after_low: dict[str, float] = {}
+    out["highAfterLow"] = high_after_low
     samples = 0
     batches = 0
     last_ts: datetime | None = None
@@ -1604,9 +1608,13 @@ def scan_session_extremes_from_tape(
                 row = acc.get(key)
                 if row is None:
                     acc[key] = [premium, premium, premium]
+                    high_after_low[key] = premium
                 else:
                     if premium < row[1]:
                         row[1] = premium
+                        high_after_low[key] = premium
+                    elif premium > high_after_low.get(key, 0.0):
+                        high_after_low[key] = premium
                     if premium > row[2]:
                         row[2] = premium
                 samples += 1
