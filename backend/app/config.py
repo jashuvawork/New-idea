@@ -4200,6 +4200,21 @@ class Settings(BaseSettings):
     # a low/open or lowers a peak. Timeout bounds startup on oversized tapes.
     session_extremes_restore_on_startup_enabled: bool = True
     session_extremes_restore_timeout_seconds: float = 30.0
+    # Late start: the tape (and so the restore above) only holds what the process saw.
+    # Dec 29 the server came up at 12:16: every option's open/low/peak began at 12:17
+    # (the chain carries no day OHLC), so NIFTY 25200 CE — ₹190 → ₹250 at 09:50 → ₹25 —
+    # read "open +66%" and its bounce was rejected as a mid-rip coil. Once a day, when
+    # today's tape starts after 09:15 + min gap, fetch 1m candles for the chain's legs
+    # (nearest the money first, CE and PE alike) and merge the missed morning: only
+    # minutes the strike sat inside the entry scan count (#1133 late-join kept), open =
+    # first such minute, low/peak merge-only. Background task; never blocks the loop.
+    session_gap_candle_backfill_enabled: bool = True
+    session_gap_candle_backfill_min_gap_minutes: float = 5.0
+    # One request at a time + pause: all Upstox REST shares one throttle and a 429 pauses
+    # orders too. 40 legs/symbol = ±10 strikes CE+PE; ~90 calls ≈ 40 s in the background.
+    session_gap_candle_backfill_max_contracts_per_symbol: int = 40
+    session_gap_candle_backfill_pause_seconds: float = 0.25
+    session_gap_candle_backfill_timeout_seconds: float = 120.0
     # Mid-session restart: replay today's persisted trades through the close/entry brake
     # recorders (symbol/strike/opposite-side/explosion-stop cooldowns, per-strike daily cap,
     # last-traded side, daily profit peak/stage) at their real timestamps. Without it a

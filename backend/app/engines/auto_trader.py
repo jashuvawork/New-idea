@@ -5435,6 +5435,12 @@ async def _process_locked(
     skipped.extend(await _process_open_trades(state, snapshots, client))
     _schedule_index_extremes_candle_sync(client)
     try:
+        from app.engines.session_gap_backfill import schedule_session_gap_backfill
+
+        schedule_session_gap_backfill(client, snapshots)
+    except Exception as exc:
+        logger.debug("session gap backfill not scheduled: %s", exc)
+    try:
         from app.engines.lift_confirm_entry import observe_lift_confirm
 
         observe_lift_confirm(snapshots, settings=settings)
