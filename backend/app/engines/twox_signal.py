@@ -135,7 +135,7 @@ BEST_PAUSED_BOOK = "best_paused"
 #     CALL with the same patience made less than half as much, so CALL keeps the single 60 s check.
 #   Loss rules at the moment of the buy, 2X and follow-through alike (owner Dec 30; 40 days to
 #   Dec 30, Rs 10,625 a trade, half at +75 %, after charges and slippage, in-sample):
-#     * no buy from predict_last_buy_hm: too little time left to double (after 14:30: CALL 1 of 3
+#     * no buy from predict_last_buy_hm: too little time left to double (after 14:30: CALL 0 of 3
 #       won, PUT 1 of 3, both sides lost money);
 #     * no PUT after the index rose > predict_pe_max_index_rise60_pct % in the last hour. PUT only:
 #       the CALL mirror (index fell in the last hour) costs CALL ~Rs 24k, because good CALLs start
