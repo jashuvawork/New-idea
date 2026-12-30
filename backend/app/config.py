@@ -2653,6 +2653,10 @@ class Settings(BaseSettings):
     twox_signal_best_paused_book: bool = True
     # Paper exit plan h<N>: sell half at +N %, the rest at 2x with its stop moved to entry. 0 = off.
     twox_signal_split_target_pct: int = 75
+    # Paper exit plan p<N> (owner Dec 30): hold everything; stop at entry from +75 %; once doubled, sell
+    # all N % under the option's highest price, or at once on a crash (this % within 15 s). 0 = off.
+    twox_signal_peak_trail_pct: int = 12
+    twox_signal_peak_crash_pct: float = 7.0
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
     twox_signal_checkpoint_seconds: int = 60
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
