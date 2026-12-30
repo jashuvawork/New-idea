@@ -2623,9 +2623,13 @@ class Settings(BaseSettings):
     # CE follow-through only when the option led (index < this % up in the 15 min before launch) ...
     twox_signal_predict_ce_lead_max_index15_pct: float = 0.05
     # ... and the index joined during the 60 s check (>= this % up).
-    twox_signal_predict_ce_join_min_index_pct: float = 0.03
+    # 0.02 since Dec 30: 39 days +Rs 1,14,102 / 47 trades vs +Rs 93,190 / 41 at 0.03 (in-sample).
+    twox_signal_predict_ce_join_min_index_pct: float = 0.02
     # PE follow-through only near the money (< this % OTM) ...
-    twox_signal_predict_pe_max_otm_pct: float = 0.3
+    twox_signal_predict_pe_max_otm_pct: float = 0.5
+    # ... at the first price >= follow % up between the wait and this many seconds after the launch
+    # (puts climb slower than calls; 39 days -Rs 13.9k -> +Rs 14.9k, in-sample, paper only). 0 = one check only.
+    twox_signal_predict_pe_patience_s: float = 600.0
     # ... and while the index fell < this % in the 60 s check (put premium leads; fast slide = end).
     twox_signal_predict_pe_max_join_index_pct: float = 0.03
     # Paper: PE predict book buys PUT 2X launches at once (owner Dec 28: paper takes PUTs too).

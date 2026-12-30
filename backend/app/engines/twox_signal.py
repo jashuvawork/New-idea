@@ -121,10 +121,18 @@ BEST_PAUSED_BOOK = "best_paused"
 #     index (index moved < predict_ce_lead_max_index15_pct % up in the 15 min before the launch) AND
 #     the index joined during the check (>= predict_ce_join_min_index_pct % up).
 #   PUT ("predict_pe"): 2X launches bought at once (owner Dec 28: paper takes PUTs; 38 days, half
-#     at +75 %: -Rs 21,365 on 24 trades vs -Rs 30,421 on 12 without them). A launch at most predict_pe_max_otm_pct % out of the money is bought only if 60 s later the option is
-#     >= predict_follow_pct % up while the index moved < predict_pe_max_join_index_pct % down in that
-#     minute: the put premium leads. A put whose index is already sliding fast is the end of the
-#     slide (#59 study: PUT bought into a fast slide loses), so this mirror is deliberately different.
+#     at +75 %: -Rs 21,365 on 24 trades vs -Rs 30,421 on 12 without them). A launch at most
+#     predict_pe_max_otm_pct % out of the money is watched from predict_wait_s to predict_pe_patience_s
+#     after it, and judged at the first price >= predict_follow_pct % up: bought only if the index has
+#     moved < predict_pe_max_join_index_pct % down since the launch (the put premium leads). A put whose
+#     index is already sliding fast is the end of the slide (#59 study: PUT bought into a fast slide
+#     loses), so this mirror is deliberately different.
+#     Why PUT waits and CALL does not: puts climb slower. This tracker over 39 days to Dec 29
+#     (Rs 10,625 a trade, half at +75 %, before charges, in-sample): one check at 60 s and 0.3 % OTM
+#     -Rs 13,900 (24 trades, 6 won); 0.5 % OTM and up to 10 min +Rs 14,923 (44 trades, 17 won; Nov
+#     +14,372, Dec +551). Positive for every limit from 5 to 30 min, but only in this exit plan (sell
+#     at +50 % or 2x: still a loss), and without its two best days it loses, so paper only.
+#     CALL with the same patience made less than half as much, so CALL keeps the single 60 s check.
 PREDICT_BOOKS = {"CALL": "predict_ce", "PUT": "predict_pe"}
 # Launch-time "no" judgements (kept on the prediction scorecard as NO calls).
 PREDICT_RULE_SKIPS = ("index_already_ran", "far_from_money", "put_2x_not_bought")
@@ -189,11 +197,12 @@ class TwoXParams:
     # Per-side predict rules (37 days, one trade at a time per side; see PREDICT_BOOKS). 0 = rule off.
     predict_ce_buy_2x: bool = True
     predict_ce_lead_max_index15_pct: float = 0.05
-    predict_ce_join_min_index_pct: float = 0.03
+    predict_ce_join_min_index_pct: float = 0.02
     predict_pe_buy_2x: bool = True
     # Paper best-pick book for the side live trading has paused (see BEST_PAUSED_BOOK).
     best_paused_book: bool = True
-    predict_pe_max_otm_pct: float = 0.3
+    predict_pe_max_otm_pct: float = 0.5
+    predict_pe_patience_s: float = 600.0     # PUT follow-through may come this late; 0 = one check only
     predict_pe_max_join_index_pct: float = 0.03
     # Split exit plan "h<split_target_pct>": sell half at +split_target_pct %, then the rest at
     # +split_runner_pct % with its stop moved to the entry price (25 % stop before the first half).
@@ -282,6 +291,7 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
             getattr(s, "twox_signal_predict_ce_join_min_index_pct", d.predict_ce_join_min_index_pct)
         ),
         predict_pe_max_otm_pct=float(getattr(s, "twox_signal_predict_pe_max_otm_pct", d.predict_pe_max_otm_pct)),
+        predict_pe_patience_s=float(getattr(s, "twox_signal_predict_pe_patience_s", d.predict_pe_patience_s)),
         predict_pe_max_join_index_pct=float(
             getattr(s, "twox_signal_predict_pe_max_join_index_pct", d.predict_pe_max_join_index_pct)
         ),
@@ -674,6 +684,9 @@ class TwoXTracker:
 
         A waiting launch is checked on the first batch >= predict_wait_s after it: bought at that
         price (+ entry slip) if it is >= predict_follow_pct % above its launch fill, else dropped.
+        A PUT launch is not dropped yet: it is looked at on every batch until predict_pe_patience_s
+        after the launch, and judged at the first price that far up (see PREDICT_BOOKS); it is dropped
+        early only when it trades at its stop.
         Not judged on the first price after a frozen chain (data gap). One trade at a time across
         both indices, nearest the money first; the launch's stop is kept."""
         p = self.p
@@ -686,7 +699,7 @@ class TwoXTracker:
                 continue
             px = prices.get(row["key"])
             if px is None:
-                if ts - w["due"] < max(p.predict_wait_s / 2.0, 30.0):
+                if ts - max(w["due"], w.get("seen", 0.0)) < max(p.predict_wait_s / 2.0, 30.0):
                     keep.append(w)
                 else:
                     self.predict_counts["noPrice"] += 1
@@ -703,6 +716,9 @@ class TwoXTracker:
                 else:
                     self.predict_counts[why] += 1
                     self._track_prediction(row, "no", why, px, now)
+            elif ts < w.get("until", 0.0) and px > _num(row.get("stopPremium")):
+                w["seen"] = ts                                 # PUT: slower climb, keep watching
+                keep.append(w)
             else:
                 self.predict_counts["noFollowThrough"] += 1
                 self._track_prediction(row, "no", "no_follow_through", px, now)
@@ -713,7 +729,8 @@ class TwoXTracker:
                 cands.append((_otm_rank(r), r["key"], r, None))
                 self._track_prediction(r, "up", "2x_launch", _num(r.get("observedPremium")), now)
             elif kind == "wait":
-                self._predict_wait.append({"row": r, "due": ts + p.predict_wait_s})
+                patience = p.predict_pe_patience_s if r.get("side") == "PUT" else 0.0
+                self._predict_wait.append({"row": r, "due": ts + p.predict_wait_s, "until": ts + patience})
             elif r.get("predictSkip") in PREDICT_RULE_SKIPS:
                 self._track_prediction(r, "no", r["predictSkip"], _num(r.get("observedPremium")), now)
         entries: list[dict[str, Any]] = []
@@ -1949,8 +1966,9 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 f"before it (the option led), {p.predict_wait_s:g}s later the option is >= "
                 f"{p.predict_follow_pct:g}% up and the index rose >= {p.predict_ce_join_min_index_pct:g}% "
                 f"in that time. PE: 2X {'bought at once' if p.predict_pe_buy_2x else 'not bought'}; a "
-                f"launch < {p.predict_pe_max_otm_pct:g}% out of the money only if {p.predict_wait_s:g}s "
-                f"later the option is >= {p.predict_follow_pct:g}% up while the index fell < "
+                f"launch < {p.predict_pe_max_otm_pct:g}% out of the money only if, {p.predict_wait_s:g}s"
+                f"{f'-{p.predict_pe_patience_s:g}s' if p.predict_pe_patience_s > p.predict_wait_s else ''} "
+                f"later, the option is >= {p.predict_follow_pct:g}% up while the index fell < "
                 f"{p.predict_pe_max_join_index_pct:g}% (the put premium leads; a fast slide is its end)"
                 if p.predict_follow_pct > 0 else
                 "Predict books: 2X launches only (follow-through check off)"

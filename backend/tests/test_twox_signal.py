@@ -1565,19 +1565,93 @@ def test_predict_follow_through_trade_is_followed_and_booked(side):
 
 @pytest.mark.parametrize("side", SIDES)
 def test_predict_skips_a_launch_without_follow_through(side):
-    """60 s after the launch only Rs 58 (+3 %): dropped (a NO call), even though it runs later."""
-    tr = TwoXTracker(_predict_params())
+    """60 s after the launch only Rs 58 (+3 %): dropped (a NO call), even though it runs later.
+    PUT the same when its patience is off (predict_pe_patience_s = 0)."""
+    tr = TwoXTracker(_predict_params(predict_pe_patience_s=0.0))
     rows = _pfeed(tr, side, _watch_path(_t(10, 0), after=(58, 85, 100, 121)), _t(10, 0), sessionPeak=90.0)
     assert _entries(rows) == []
     assert tr.predict_counts["noFollowThrough"] == 1 and tr.predict_counts["confirmed"] == 0
     assert tr.status()["predictWaiting"] == 0
 
 
+# PUT patience: a put launch climbs slower than a call launch, so it is watched for
+# predict_pe_patience_s (10 min) instead of being judged once at 60 s. CALL keeps the single check:
+# on 39 days the same patience cut its result by more than half (see PREDICT_BOOKS).
+@pytest.mark.parametrize("side, bought", [("CALL", False), ("PUT", True)])
+def test_predict_slow_climb_is_bought_for_put_only(side, bought):
+    """Launch fill 56.28: Rs 58, 59, 60 at 1-3 min, Rs 61 (+8.4 %) at 4 min."""
+    tr = TwoXTracker(_predict_params())
+    rows = _pfeed(tr, side, _watch_path(_t(10, 0), after=(58, 59, 60, 61, 70)), _t(10, 0), sessionPeak=90.0)
+    ent = _entries(rows)
+    assert bool(ent) is bought
+    if bought:
+        (e,) = ent
+        assert e["observedPremium"] == 61.0 and e["signalAt"] == _t(10, 35).isoformat()
+        assert e["books"] == {BOOK[side]: PLANS} and e["stopPremium"] == _sig(rows)["stopPremium"]
+        assert tr.predict_counts["confirmed"] == 1 and tr.predict_counts["noFollowThrough"] == 0
+    else:
+        assert tr.predict_counts["noFollowThrough"] == 1
+    assert tr.status()["predictWaiting"] == 0
+
+
+@pytest.mark.parametrize("minutes, bought", [(9, True), (10, True), (11, False)])
+def test_predict_put_patience_ends_after_ten_minutes(minutes, bought):
+    """Flat at Rs 58, then Rs 62 (+10 %) that many minutes after the launch."""
+    tr = TwoXTracker(_predict_params())
+    after = (58.0,) * (minutes - 1) + (62.0, 63.0)
+    rows = _pfeed(tr, "PUT", _watch_path(_t(10, 0), after=after), _t(10, 0), sessionPeak=90.0)
+    assert bool(_entries(rows)) is bought
+    assert tr.predict_counts["noFollowThrough"] == (0 if bought else 1)
+    assert tr.status()["predictWaiting"] == 0
+
+
+def test_predict_put_patience_stops_at_the_launch_stop():
+    """The put trades at its stop while waiting (42.21): dropped, a later recovery is not bought."""
+    tr = TwoXTracker(_predict_params())
+    rows = _pfeed(tr, "PUT", _watch_path(_t(10, 0), after=(55, 42, 50, 62, 70)), _t(10, 0), sessionPeak=90.0)
+    assert [e for e in _entries(rows) if e["launchAt"] == _sig(rows)["signalAt"]] == []
+    assert tr.predict_counts["noFollowThrough"] == 1
+
+
+def test_predict_put_slow_climb_into_a_sliding_index_is_not_bought():
+    """The late follow-through is judged once, with the index move since the launch (0.05 % down)."""
+    tr = TwoXTracker(_predict_params())
+    rows = _pfeed(tr, "PUT", _watch_path(_t(10, 0), after=(58, 59, 62, 70)), _t(10, 0), join=0.05, sessionPeak=90.0)
+    assert _entries(rows) == [] and tr.predict_counts["indexAlreadySliding"] == 1
+    assert tr.status()["predictWaiting"] == 0
+
+
+@pytest.mark.parametrize("gap_s, bought", [(25, True), (59, False)])
+def test_predict_put_patience_survives_a_short_missing_price_only(gap_s, bought):
+    """Another strike keeps the feed going while the waiting put has no price for gap_s seconds."""
+    tr = TwoXTracker(_predict_params())
+    path = _watch_path(_t(10, 0), after=(58, 59))
+    t = path[-1][0]
+    late = [(t + timedelta(seconds=gap_s), 62.0)]
+    other = [(t + timedelta(seconds=k), 20.0) for k in range(5, gap_s, 5)]
+    idx = _index("PUT", _t(10, 0))
+    rows = _two_strikes(tr, _key("PUT"), path + late, idx, "NIFTY:PUT:24000", other, idx, {"sessionPeak": 90.0})
+    assert bool(_entries(rows)) is bought
+    assert tr.predict_counts["noPrice"] == (0 if bought else 1)
+
+
+def test_predict_waiting_launch_from_an_older_checkpoint_gets_one_check():
+    """A launch saved by the code before the patience window has no ``until``: judged once."""
+    tr = TwoXTracker(_predict_params())
+    start = _t(10, 0)
+    _pfeed(tr, "PUT", _watch_path(start, after=()), start, sessionPeak=90.0)
+    (w,) = tr._predict_wait
+    w.pop("until")
+    t = _t(10, 32)
+    rows = _pfeed(tr, "PUT", [(t, 58.0), (t + timedelta(minutes=1), 70.0)], start, sessionPeak=90.0)
+    assert _entries(rows) == [] and tr.predict_counts["noFollowThrough"] == 1
+
+
 @pytest.mark.parametrize("side", SIDES)
 @pytest.mark.parametrize("pct, bought", [(6.0, True), (8.0, True), (25.0, False)])
 def test_predict_follow_through_threshold(side, pct, bought):
-    """+24.4 % at 60 s: bought at a 6 % or 8 % threshold, not at 25 %."""
-    tr = TwoXTracker(_predict_params(predict_follow_pct=pct))
+    """+24.4 % at 60 s: bought at a 6 % or 8 % threshold, not at 25 % (single check, no PUT patience)."""
+    tr = TwoXTracker(_predict_params(predict_follow_pct=pct, predict_pe_patience_s=0.0))
     rows = _pfeed(tr, side, _watch_path(_t(10, 0)), _t(10, 0), sessionPeak=90.0)
     assert bool(_entries(rows)) is bought
 
@@ -1602,9 +1676,10 @@ def test_predict_lead_rule_is_ce_only_pe_mirror_is_near_the_money():
     assert _sig(rows)["predictSkip"] is None and len(_entries(rows)) == 1
 
 
-@pytest.mark.parametrize("strike, bought", [(25000, True), (24930, True), (24920, False), (24800, False)])
+@pytest.mark.parametrize("strike, bought", [(25000, True), (24920, True), (24880, True), (24870, False), (24800, False)])
 def test_predict_pe_needs_a_strike_near_the_money(strike, bought):
-    """Index 25000: PUT 24930 is 0.28 % OTM (judged), 24920 is 0.32 % (far_from_money)."""
+    """Index 25000: PUT 24920 (0.32 % OTM, the Dec 30 SENSEX 82500 PE case) and 24880 (0.48 %) are
+    judged; 24870 is 0.52 % (far_from_money)."""
     tr = TwoXTracker(_predict_params())
     key = f"NIFTY:PUT:{strike}"
     rows = _pfeed(tr, "PUT", _watch_path(_t(10, 0)), _t(10, 0), key=key, sessionPeak=90.0)
@@ -1619,13 +1694,13 @@ def test_predict_near_money_rule_is_pe_only():
 
 
 @pytest.mark.parametrize("side, join, bought, why", [
-    ("CALL", 0.0, False, "indexNotJoined"), ("CALL", 0.02, False, "indexNotJoined"),
-    ("CALL", 0.03, True, None), ("CALL", 0.1, True, None),
+    ("CALL", 0.0, False, "indexNotJoined"), ("CALL", 0.01, False, "indexNotJoined"),
+    ("CALL", 0.02, True, None), ("CALL", 0.03, True, None), ("CALL", 0.1, True, None),
     ("PUT", -0.05, True, None), ("PUT", 0.0, True, None), ("PUT", 0.02, True, None),
     ("PUT", 0.03, False, "indexAlreadySliding"), ("PUT", 0.1, False, "indexAlreadySliding"),
 ])
 def test_predict_index_check_at_60s(side, join, bought, why):
-    """Index move our way between the launch and the check. CE: must be >= 0.03 % (the index
+    """Index move our way between the launch and the check. CE: must be >= 0.02 % (the index
     joins). PE: must be < 0.03 % (the put premium leads, the index is not already sliding)."""
     tr = TwoXTracker(_predict_params())
     rows = _pfeed(tr, side, _watch_path(_t(10, 0)), _t(10, 0), join=join, sessionPeak=90.0)
@@ -1828,12 +1903,14 @@ def test_predict_settings_and_status_summary():
         twox_signal_predict_follow_pct=10.0, twox_signal_predict_wait_s=90.0, twox_signal_predict_end_hm="14:30",
         twox_signal_predict_ce_lead_max_index15_pct=0.07, twox_signal_predict_ce_join_min_index_pct=0.02,
         twox_signal_predict_pe_max_otm_pct=0.4, twox_signal_predict_pe_max_join_index_pct=0.05,
+        twox_signal_predict_pe_patience_s=300.0,
         twox_signal_split_target_pct=30,
     )
     p = tx.params_from_settings(s)
     assert (p.predict_follow_pct, p.predict_wait_s, p.predict_end_hm) == (10.0, 90.0, "14:30")
     assert (p.predict_ce_lead_max_index15_pct, p.predict_ce_join_min_index_pct) == (0.07, 0.02)
     assert (p.predict_pe_max_otm_pct, p.predict_pe_max_join_index_pct) == (0.4, 0.05)
+    assert p.predict_pe_patience_s == 300.0
     assert p.split_target_pct == 30 and p.exit_plans == ("trail", "50", "100", "h30")
     d = tx.params_from_settings(SimpleNamespace())
     assert (d.predict_follow_pct, d.predict_wait_s, d.predict_end_hm) == (8.0, 60.0, "14:45")
@@ -1842,6 +1919,9 @@ def test_predict_settings_and_status_summary():
     assert "10%" in rule["predict"] and "90s" in rule["predict"] and "14:30" in rule["predict"]
     assert "0.07% up in the 15 min" in rule["predict"] and "rose >= 0.02%" in rule["predict"]
     assert "< 0.4% out of the money" in rule["predict"] and "fell < 0.05%" in rule["predict"]
+    assert "only if, 90s-300s later" in rule["predict"]
+    once = SimpleNamespace(twox_signal_predict_pe_patience_s=0.0)
+    assert "only if, 60s later" in tx.status_summary(once)["rule"]["predict"]
     assert rule["splitExit"].startswith("plan h30: sell half at +30%")
     off = tx.status_summary(SimpleNamespace(twox_signal_predict_follow_pct=0.0, twox_signal_split_target_pct=0))
     assert "2X launches only" in off["rule"]["predict"] and off["rule"]["splitExit"] == "off"
@@ -1859,6 +1939,7 @@ def test_predict_config_defaults_match_params():
     assert st.twox_signal_predict_ce_join_min_index_pct == d.predict_ce_join_min_index_pct
     assert st.twox_signal_predict_pe_max_otm_pct == d.predict_pe_max_otm_pct
     assert st.twox_signal_predict_pe_max_join_index_pct == d.predict_pe_max_join_index_pct
+    assert st.twox_signal_predict_pe_patience_s == d.predict_pe_patience_s == 600.0
     assert st.twox_signal_split_target_pct == d.split_target_pct
 
 
@@ -1884,8 +1965,9 @@ def test_prediction_up_call_comes_true(side):
 
 @pytest.mark.parametrize("side", SIDES)
 def test_prediction_no_call_and_its_outcome(side):
-    """+3 % at 60 s -> NO at Rs 58; then 52 (-10 %) and 43 (-25 %): all three 'down' (NO was right)."""
-    tr = TwoXTracker(_predict_params())
+    """+3 % at 60 s -> NO at Rs 58; then 52 (-10 %) and 43 (-25 %): all three 'down' (NO was right).
+    Single check (no PUT patience)."""
+    tr = TwoXTracker(_predict_params(predict_pe_patience_s=0.0))
     rows = _pfeed(tr, side, _watch_path(_t(10, 0), after=(58, 52, 50, 48, 45, 43)), _t(10, 0), sessionPeak=90.0)
     (pr,) = _preds(rows)
     assert pr["call"] == "no" and pr["basis"] == "no_follow_through" and pr["checkPremium"] == 58.0
