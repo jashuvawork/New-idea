@@ -310,7 +310,10 @@ def _exclude_paused_side_candidates(
     selecting a paused one and being rejected at preorder.
     """
     from app.engines.entry_side_pause import entry_side_paused
+    from app.engines.shadow_context import side_pause_ignored
 
+    if side_pause_ignored():  # paper scan (first_pick_shadow) ranks both sides; never orders
+        return candidates
     kept: list[EntryCandidate] = []
     for candidate in candidates:
         paused, reason = entry_side_paused(candidate.side, settings)

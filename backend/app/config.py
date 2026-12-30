@@ -2566,6 +2566,15 @@ class Settings(BaseSettings):
     plus50_shadow_target_pct: float = 50.0
     plus50_shadow_stop_pct: float = 25.0
     plus50_shadow_max_open_per_index: int = 4
+    # PAPER ONLY (app/engines/first_pick_shadow.py), owner Dec 30: the first PUT the selector ranks
+    # top each day, one trade, stop -25 %, followed with half at +75 % then 2x and with all at +50 %.
+    # Puts are paused, so a quiet second selector run ranks them; it can never order. 39 days after
+    # charges: +Rs 5.9k / +Rs 9.9k on 31 trades, all of it made Nov 02-20. CALL works the same way.
+    first_pick_shadow_enabled: bool = True
+    first_pick_shadow_sides_csv: str = "PUT"
+    first_pick_shadow_start_hm: str = "10:00"
+    first_pick_shadow_end_hm: str = "15:05"
+    first_pick_shadow_scan_seconds: float = 10.0
     # 2x SIGNAL (app/engines/twox_signal.py) — detector + paper outcome tracker, NEVER orders.
     # Every strike: premium touches +15 % over its own 15-min low (a launch), labelled by the
     # shape before it (breakout / dip / v / flat_vertical / fast / day_low / other). Grade 2X =

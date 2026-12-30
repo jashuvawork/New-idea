@@ -128,6 +128,15 @@ def _index_session_extremes_status() -> dict:
         return {"error": str(exc)[:120]}
 
 
+def _first_pick_shadow_status(settings) -> dict:
+    try:
+        from app.engines.first_pick_shadow import status_summary
+
+        return status_summary(settings)
+    except Exception as exc:  # status page must never 500 on a summary
+        return {"enabled": None, "error": type(exc).__name__}
+
+
 def _plus50_shadow_status(settings) -> dict:
     try:
         from app.engines.plus50_pick_shadow import status_summary
@@ -388,6 +397,7 @@ async def deployment_status():
             "indexSessionExtremes": _index_session_extremes_status(),
             "indexTurnLiftShadow": _index_turn_lift_shadow_status(settings),
             "plus50Shadow": _plus50_shadow_status(settings),
+            "firstPickShadow": _first_pick_shadow_status(settings),
             "twoXSignal": _twox_signal_status(settings),
             "chaseShadow": _chase_shadow_status(),
             "withDayGateShadow": _with_day_gate_shadow_status(settings),
