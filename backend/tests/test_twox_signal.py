@@ -1765,7 +1765,7 @@ def test_predict_premium_band(side, k, ok):
 @pytest.mark.parametrize("start, ok", [((9, 20), False), ((10, 0), True), ((14, 10), True), ((14, 20), False)])
 def test_predict_window_10_00_to_14_45(side, start, ok):
     """Launch at 09:51 (early), 10:31, 14:41 and 14:51: only 10:00-14:45 launches count."""
-    tr = TwoXTracker(_predict_params())
+    tr = TwoXTracker(_predict_params(predict_last_buy_hm=""))
     rows = _pfeed(tr, side, _watch_path(_t(*start)), _t(*start), sessionPeak=90.0)
     assert bool(_entries(rows)) is ok
 
@@ -2193,3 +2193,66 @@ def test_restart_status_and_config_default(monkeypatch):
     assert "replays the tape" in out["restart"]["text"]
     out = tx.status_summary(Settings(twox_signal_checkpoint_seconds=0))
     assert out["restart"]["text"].startswith("off")
+
+
+# Loss rules at the moment of the buy (owner Dec 30: "proper rules to avoid losses", paper books).
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("launch, bought", [((13, 57), True), ((13, 59), False)])
+def test_predict_follow_through_is_not_bought_from_1430(side, launch, bought):
+    """The path launches 31 min in: judged at 14:29 (bought) or 14:31 (too late to double)."""
+    tr = TwoXTracker(_predict_params())
+    rows = _pfeed(tr, side, _watch_path(_t(*launch)), _t(*launch), sessionPeak=90.0)
+    assert bool(_entries(rows)) is bought
+    assert tr.predict_counts["tooLateToDouble"] == (0 if bought else 1)
+    if not bought:
+        assert [(t["call"], t["basis"]) for t in [*tr._pred_track, *tr.predictions]] == [("no", "tooLateToDouble")]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_predict_2x_launch_is_not_bought_from_1430(side):
+    for hm, bought in (("14:30", True), ("10:30", False), ("", True)):
+        tr = TwoXTracker(_predict_params(predict_last_buy_hm=hm))
+        s = _sig(_pfeed(tr, side, _breakout_path(_t(10, 0)), _t(10, 0)))
+        assert (BOOK[side] in s["books"]) is bought
+        assert s["predictSkip"] == (None if bought else "tooLateToDouble")
+
+
+def _hour_feed(tr, side, path, start, rise):
+    """The index is ``rise`` % lower an hour before the launch, then flat (or joining for CALL)."""
+    base = _index(side, start, 0.0, None)
+    launch = start + timedelta(minutes=31)
+
+    def at(when):
+        px = base(when)
+        return px / (1 + rise / 100) if when <= launch - timedelta(minutes=40) else px
+    early = [(start - timedelta(minutes=m), 60.0) for m in range(45, 0, -1)]
+    return _feed_spot(tr, _key(side), [*early, *path], at, sessionPeak=90.0)
+
+
+@pytest.mark.parametrize("side, rise, bought", [
+    ("PUT", 0.3, False), ("PUT", 0.11, False), ("PUT", 0.09, True), ("PUT", 0.0, True), ("PUT", -0.3, True),
+    ("CALL", 0.3, True), ("CALL", -0.3, True),
+])
+def test_predict_put_is_not_bought_after_the_index_rose_for_an_hour(side, rise, bought):
+    """PUT only (documented market reason: good CALLs start off a low, so the CALL mirror costs)."""
+    tr = TwoXTracker(_predict_params())
+    rows = _hour_feed(tr, side, _watch_path(_t(11, 0)), _t(11, 0), rise)
+    assert bool(_entries(rows)) is bought
+    assert tr.predict_counts["indexRoseLastHour"] == (0 if bought else 1)
+
+
+def test_predict_hour_rule_needs_an_hour_of_index_prices_and_can_be_off():
+    tr = TwoXTracker(_predict_params())
+    assert _entries(_pfeed(tr, "PUT", _watch_path(_t(10, 0)), _t(10, 0), sessionPeak=90.0))
+    tr = TwoXTracker(_predict_params(predict_pe_max_index_rise60_pct=0.0))
+    assert _entries(_hour_feed(tr, "PUT", _watch_path(_t(11, 0)), _t(11, 0), 0.3))
+
+
+def test_predict_loss_rules_come_from_settings_and_show_in_the_rule_text():
+    from tests.mock_defaults import settings_mock
+
+    s = settings_mock()
+    p = tx.params_from_settings(s)
+    assert (p.predict_last_buy_hm, p.predict_pe_max_index_rise60_pct) == ("14:30", 0.1)
+    text = tx.status_summary(s)["rule"]["predict"]
+    assert "No buy from 14:30" in text and "index rose > 0.1%" in text

@@ -133,6 +133,18 @@ BEST_PAUSED_BOOK = "best_paused"
 #     +14,372, Dec +551). Positive for every limit from 5 to 30 min, but only in this exit plan (sell
 #     at +50 % or 2x: still a loss), and without its two best days it loses, so paper only.
 #     CALL with the same patience made less than half as much, so CALL keeps the single 60 s check.
+#   Loss rules at the moment of the buy, 2X and follow-through alike (owner Dec 30; 40 days to
+#   Dec 30, Rs 10,625 a trade, half at +75 %, after charges and slippage, in-sample):
+#     * no buy from predict_last_buy_hm: too little time left to double (after 14:30: CALL 0 of 3
+#       won, PUT 1 of 3, both sides lost money);
+#     * no PUT after the index rose > predict_pe_max_index_rise60_pct % in the last hour. PUT only:
+#       the CALL mirror (index fell in the last hour) costs CALL ~Rs 24k, because good CALLs start
+#       off a low. 45-90 min and 0.1-0.15 % all beat no rule for PUT.
+#     Both rules, this tracker: CALL +Rs 1,04,904 -> +Rs 1,08,836 (47 -> 44 trades), PUT +Rs 19,706
+#     -> +Rs 32,361 (47 -> 39 trades; losing trades cost Rs 58,308, was Rs 78,318). Better in Nov and
+#     in Dec, and in the +50 % and 2x exit plans too.
+#     Tested and left out, each cost CALL more than it saved: a tighter stop, stop to entry after
+#     +20..50 %, out when flat after 5-30 min, a pause after a loss, 1-2 losses a day.
 PREDICT_BOOKS = {"CALL": "predict_ce", "PUT": "predict_pe"}
 # Launch-time "no" judgements (kept on the prediction scorecard as NO calls).
 PREDICT_RULE_SKIPS = ("index_already_ran", "far_from_money", "put_2x_not_bought")
@@ -143,6 +155,7 @@ BOOKS = (*ENTRY_TYPES, BEST_BOOK, BEST_PAUSED_BOOK, *PREDICT_BOOKS.values())
 PREDICT_LEVELS = (("20", 0.20, 0.10), ("50", 0.50, 0.25), ("100", 1.00, 0.25))
 OPEN_TYPES = ("gap_fade", "range_break")
 STRIKE_STEP = {"NIFTY": 50.0, "SENSEX": 100.0}
+HOUR_S = 3600.0
 OPEN_SOD = 9 * 3600 + 15 * 60                     # 09:15:00 IST, seconds of the day
 
 
@@ -204,6 +217,8 @@ class TwoXParams:
     predict_pe_max_otm_pct: float = 0.5
     predict_pe_patience_s: float = 600.0     # PUT follow-through may come this late; 0 = one check only
     predict_pe_max_join_index_pct: float = 0.03
+    predict_last_buy_hm: str = "14:30"            # no predict buy from here on (CALL and PUT); "" = off
+    predict_pe_max_index_rise60_pct: float = 0.1  # no PUT after a bigger index rise in the last hour; 0 = off
     # Split exit plan "h<split_target_pct>": sell half at +split_target_pct %, then the rest at
     # +split_runner_pct % with its stop moved to the entry price (25 % stop before the first half).
     # Owner choice Dec 28: half at +75 %. 37 days (CALL predict, one at a time): +Rs 1,36,365,
@@ -294,6 +309,10 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         predict_pe_patience_s=float(getattr(s, "twox_signal_predict_pe_patience_s", d.predict_pe_patience_s)),
         predict_pe_max_join_index_pct=float(
             getattr(s, "twox_signal_predict_pe_max_join_index_pct", d.predict_pe_max_join_index_pct)
+        ),
+        predict_last_buy_hm=str(getattr(s, "twox_signal_predict_last_buy_hm", d.predict_last_buy_hm) or ""),
+        predict_pe_max_index_rise60_pct=float(
+            getattr(s, "twox_signal_predict_pe_max_index_rise60_pct", d.predict_pe_max_index_rise60_pct)
         ),
         split_target_pct=int(getattr(s, "twox_signal_split_target_pct", d.split_target_pct)),
         predict_pe_buy_2x=bool(getattr(s, "twox_signal_predict_pe_buy_2x", d.predict_pe_buy_2x)),
@@ -485,7 +504,7 @@ class TwoXTracker:
         self.closed: list[dict[str, Any]] = []
         self.followups: list[dict[str, Any]] = []
         self._live_spot: dict[str, tuple[float, float]] = {}    # symbol -> (epoch s, index price)
-        self._spot_hist: dict[str, deque] = {}                  # symbol -> live (epoch s, price), ~10 min
+        self._spot_hist: dict[str, deque] = {}                  # symbol -> live (epoch s, price), ~1 h
         self._sess: dict[str, dict[str, Any]] = {}              # open setups: per-index 09:15 state
         self._pending: list[dict[str, Any]] = []                # open-setup buys waiting for a price
         self._predict_wait: list[dict[str, Any]] = []           # launches waiting for their follow-through check
@@ -494,6 +513,7 @@ class TwoXTracker:
         self.predict_counts: dict[str, int] = {
             "confirmed": 0, "noFollowThrough": 0, "dataGap": 0, "noPrice": 0, "notPicked": 0,
             "indexNotJoined": 0, "indexAlreadySliding": 0, "noIndex": 0,
+            "tooLateToDouble": 0, "indexRoseLastHour": 0,
         }
 
     def _roll(self, now: datetime) -> None:
@@ -539,7 +559,7 @@ class TwoXTracker:
                 hist[-1] = (ts, spot)
             else:
                 hist.append((ts, spot))
-            while hist and ts - hist[0][0] > max(2 * self.p.index_move_window_s, 900.0) + 120.0:
+            while hist and ts - hist[0][0] > max(2 * self.p.index_move_window_s, HOUR_S) + 120.0:
                 hist.popleft()
         # 1) follow open signals first (a strike can re-signal only after its last one closes)
         for key in list(self._open):
@@ -708,7 +728,7 @@ class TwoXTracker:
                 self.predict_counts["dataGap"] += 1
                 continue
             if px >= row["fillPremium"] * (1.0 + p.predict_follow_pct / 100.0):
-                why = self._predict_index_check(row, ts)
+                why = self._predict_index_check(row, ts) or self._predict_loss_rule(row, now, ts)
                 if why is None:
                     self.predict_counts["confirmed"] += 1
                     cands.append((_otm_rank(row), row["key"], row, px))
@@ -726,8 +746,14 @@ class TwoXTracker:
         for r in new_rows:
             kind = r.get("_predict")
             if kind == "now":
-                cands.append((_otm_rank(r), r["key"], r, None))
-                self._track_prediction(r, "up", "2x_launch", _num(r.get("observedPremium")), now)
+                why = self._predict_loss_rule(r, now, ts)
+                if why is None:
+                    cands.append((_otm_rank(r), r["key"], r, None))
+                    self._track_prediction(r, "up", "2x_launch", _num(r.get("observedPremium")), now)
+                else:
+                    r["predictSkip"] = why
+                    self.predict_counts[why] += 1
+                    self._track_prediction(r, "no", why, _num(r.get("observedPremium")), now)
             elif kind == "wait":
                 patience = p.predict_pe_patience_s if r.get("side") == "PUT" else 0.0
                 self._predict_wait.append({"row": r, "due": ts + p.predict_wait_s, "until": ts + patience})
@@ -780,6 +806,19 @@ class TwoXTracker:
             else:
                 self.predict_counts["notPicked"] += 1
         return entries
+
+    def _predict_loss_rule(self, row: Mapping[str, Any], now: datetime, ts: float) -> Optional[str]:
+        """Loss rules at the moment of the buy (see PREDICT_BOOKS). None = may buy. In the first
+        hour of the day there is no price an hour ago, so the PUT rule cannot block."""
+        p = self.p
+        if p.predict_last_buy_hm and _hm(now) >= p.predict_last_buy_hm:
+            return "tooLateToDouble"
+        if row.get("side") == "PUT" and p.predict_pe_max_index_rise60_pct > 0:
+            sym = str(row.get("symbol") or row["key"].split(":", 1)[0])
+            now_px, ago = self._index_spot(sym, ts), self._index_spot_ago(sym, ts, HOUR_S)
+            if now_px > 0 and ago > 0 and round((now_px / ago - 1.0) * 100.0, 6) > p.predict_pe_max_index_rise60_pct:
+                return "indexRoseLastHour"
+        return None
 
     def _predict_index_check(self, row: Mapping[str, Any], ts: float) -> Optional[str]:
         """Index move (our way) from the launch to the follow-through check. None = passes.
@@ -1970,6 +2009,9 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 f"{f'-{p.predict_pe_patience_s:g}s' if p.predict_pe_patience_s > p.predict_wait_s else ''} "
                 f"later, the option is >= {p.predict_follow_pct:g}% up while the index fell < "
                 f"{p.predict_pe_max_join_index_pct:g}% (the put premium leads; a fast slide is its end)"
+                + (f". No buy from {p.predict_last_buy_hm}" if p.predict_last_buy_hm else "")
+                + (f"; no PE after the index rose > {p.predict_pe_max_index_rise60_pct:g}% in the last hour"
+                   if p.predict_pe_max_index_rise60_pct > 0 else "")
                 if p.predict_follow_pct > 0 else
                 "Predict books: 2X launches only (follow-through check off)"
             ),

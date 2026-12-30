@@ -2641,6 +2641,12 @@ class Settings(BaseSettings):
     twox_signal_predict_pe_patience_s: float = 600.0
     # ... and while the index fell < this % in the 60 s check (put premium leads; fast slide = end).
     twox_signal_predict_pe_max_join_index_pct: float = 0.03
+    # Loss rules at the moment of the buy, 2X included (owner Dec 30; 40 days, paper only):
+    # no predict buy from this time, CALL and PUT (too little time left to double). "" = off.
+    twox_signal_predict_last_buy_hm: str = "14:30"
+    # No PUT after the index rose more than this % in the last hour. 0 = off. PUT only: good CALLs
+    # start off a low, so the CALL mirror costs Rs 24k over the same 40 days.
+    twox_signal_predict_pe_max_index_rise60_pct: float = 0.1
     # Paper: PE predict book buys PUT 2X launches at once (owner Dec 28: paper takes PUTs too).
     twox_signal_predict_pe_buy_2x: bool = True
     # Paper: best-pick book for the side live trading has paused (own slot and daily stop).
