@@ -1,7 +1,8 @@
 name: Arm Live EC2
 
-# Arms live on the production book (paper / Oct 1 gates, ₹2,00,000).
-# Does not apply a separate ₹10k profile.
+# Arms live on the production book (same gates as paper) with the capital you type.
+# Keeps the trade history: this job must never call /api/auto-trader/purge-logs,
+# which deletes every saved trade.
 
 on:
   workflow_dispatch:
@@ -9,7 +10,7 @@ on:
       capital_inr:
         description: Live sizing book (FALLBACK_CAPITAL_INR / MAX_SIZING)
         required: true
-        default: "30000"
+        default: "10000"
         type: string
 
 env:
@@ -38,6 +39,10 @@ jobs:
             --comment "Arm live on the production book" \
             --parameters "commands=[
               \"set -euo pipefail\",
+              \"export HOME=/root\",
+              \"export GIT_CONFIG_GLOBAL=/root/.gitconfig\",
+              \"git config --global --add safe.directory /opt/nexusquant/New-idea\",
+              \"git config --global --add safe.directory /opt/nexusquant\",
               \"REPO=/opt/nexusquant/New-idea\",
               \"cd \$REPO\",
               \"git fetch origin main\",
@@ -45,7 +50,6 @@ jobs:
               \"git pull --ff-only origin main || git reset --hard origin/main\",
               \"K=\$(grep -E ^ADMIN_API_KEY= /opt/nexusquant/env | tail -1 | cut -d= -f2- || true)\",
               \"curl -sf -X POST -H X-Admin-Key:\$K http://127.0.0.1:8000/api/execution/stop || true\",
-              \"curl -sf -X POST -H X-Admin-Key:\$K http://127.0.0.1:8000/api/auto-trader/purge-logs || true\",
               \"sudo LIVE_CAPITAL_INR=${{ inputs.capital_inr }} bash deploy/set-execution-mode.sh --live\",
               \"curl -sf http://127.0.0.1:8000/api/deployment/status | python3 -m json.tool | head -40\"
             ]" \
