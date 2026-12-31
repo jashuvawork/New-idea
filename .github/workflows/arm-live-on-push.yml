@@ -3,6 +3,7 @@ name: Arm live on push
 # Runs independently of Deploy to EC2 when a push to main includes [arm-live]
 # in the commit message. Avoids waiting on full deploy + pytest when only flipping
 # execution mode.
+# Keeps the trade history: this job must never call /api/auto-trader/purge-logs.
 
 on:
   push:
@@ -39,6 +40,10 @@ jobs:
             --comment "Arm live execution (push trigger)" \
             --parameters 'commands=[
               "set -euo pipefail",
+              "export HOME=/root",
+              "export GIT_CONFIG_GLOBAL=/root/.gitconfig",
+              "git config --global --add safe.directory /opt/nexusquant/New-idea",
+              "git config --global --add safe.directory /opt/nexusquant",
               "REPO=/opt/nexusquant/New-idea",
               "cd $REPO",
               "git fetch origin main",
@@ -46,9 +51,9 @@ jobs:
               "git pull --ff-only origin main || git reset --hard origin/main",
               "K=$(grep -E \"^ADMIN_API_KEY=\" /opt/nexusquant/env | tail -1 | cut -d= -f2- || true)",
               "curl -sf -X POST -H X-Admin-Key:$K http://127.0.0.1:8000/api/execution/stop || true",
-              "curl -sf -X POST -H X-Admin-Key:$K http://127.0.0.1:8000/api/auto-trader/purge-logs || true",
               "sudo bash deploy/set-execution-mode.sh --live",
-              "curl -sf http://127.0.0.1:8000/api/deployment/status | python3 -m json.tool | head -40",
+              "curl -sf http://127.0.0.1:8000/api/deployment/status -o /tmp/nq-deploy-status.json",
+              "grep -o -E \"enableLiveTrading[^,]*|paperTrading[^,]*\" /tmp/nq-deploy-status.json || true",
               "curl -sf -X POST -H X-Admin-Key:$K http://127.0.0.1:8000/api/execution/resume || true"
             ]' \
             --query Command.CommandId \
