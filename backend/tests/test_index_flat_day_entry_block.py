@@ -1,7 +1,7 @@
 """Flat-day stand-aside: no CE or PE entry on a going-nowhere day (owner, Dec 27).
 
-OFF by default since Dec 31 (owner: trade when the move is there). The tests below switch it
-on to check the rule itself; ``test_off_by_default`` checks it blocks neither side as shipped.
+Since Dec 31 (owner: "it should not block when the day flip starts") it steps aside once the
+index has moved ≥0.05 % in the trade's direction over the last 15 minutes: up for CE, down for PE.
 
 The index must be within ±0.15 % of today's open AND its 1-minute closes must have crossed
 that open at least 3 times. Once the index breaks out of the band (either way) the day is
@@ -59,7 +59,6 @@ def day(monkeypatch):
 
 
 def _blocked(side, now=AT_1117, **kw):
-    kw.setdefault("index_flat_day_entry_block_enabled", True)
     return index_flat_day_entry_blocked("SENSEX", side, SNAP, settings=Settings(**kw), now=now)
 
 
@@ -134,20 +133,87 @@ def test_switch_off(day, side):
     assert _blocked(side, index_flat_day_entry_block_enabled=False)[0] is False
 
 
-@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
-def test_off_by_default(day, side, monkeypatch):
-    """Dec 31, 12:52: NIFTY near its open after many crosses — a CE or PE pick goes through."""
+# --- the day starts to flip: the rule steps aside for that side only ------------------------
+
+@pytest.fixture
+def moved(monkeypatch):
+    """Real 1-second index buffer: 20 minutes of ticks, the last 15 drifting by ``pct``."""
+    ith.reset_index_tick_helpers_for_tests()
+    clock = {"now": 5000.0}
+    monkeypatch.setattr(ith.time, "monotonic", lambda: clock["now"])
+
+    def feed(pct, seconds=1200, symbol="SENSEX"):
+        ith._ltp_1s.clear()
+        t0 = clock["now"] - seconds
+        for i in range(seconds + 1):
+            left = seconds - i  # seconds before now
+            part = 1.0 if left <= 0 else max(0.0, 1.0 - left / 900.0)
+            ith.record_index_ltp_1s(symbol, OPEN * (1 + pct / 100.0 * part), now_mono=t0 + i)
+
+    yield feed
+    ith.reset_index_tick_helpers_for_tests()
+
+
+@pytest.mark.parametrize("side, pct", [(Side.CALL, 0.06), (Side.PUT, -0.06)])
+def test_flip_in_trade_direction_releases(day, moved, side, pct):
+    """Dec 31 12:42 NIFTY: still near the open after many crosses, but already turning."""
+    day(0.02, 7)
+    moved(pct)
+    blocked, why, meta = _blocked(side)
+    assert (blocked, why) == (False, "ok")
+    assert meta["flipReleased"] is True
+    assert meta["flipMovePct"] == pytest.approx(0.06, abs=2e-3)
+
+
+@pytest.mark.parametrize("side, pct, reason", [
+    (Side.CALL, -0.06, "index_flat_day_blocks_call"),
+    (Side.PUT, 0.06, "index_flat_day_blocks_put"),
+])
+def test_flip_against_the_trade_stays_blocked(day, moved, side, pct, reason):
+    day(0.02, 7)
+    moved(pct)
+    blocked, why, meta = _blocked(side)
+    assert (blocked, why) == (True, reason)
+    assert meta["flipReleased"] is False
+
+
+@pytest.mark.parametrize("side, pct", [(Side.CALL, 0.03), (Side.PUT, -0.03)])
+def test_small_drift_stays_blocked(day, moved, side, pct):
+    day(0.02, 7)
+    moved(pct)
+    assert _blocked(side)[0] is True
+
+
+@pytest.mark.parametrize("side, pct", [(Side.CALL, 0.2), (Side.PUT, -0.2)])
+def test_unknown_recent_move_does_not_release(day, moved, side, pct):
+    """Under 15 minutes of ticks (just restarted): the move is unknown, so no release."""
+    day(0.02, 7)
+    moved(pct, seconds=600)
+    blocked, _why, meta = _blocked(side)
+    assert blocked is True and meta["flipMovePct"] is None
+
+
+@pytest.mark.parametrize("side, pct", [(Side.CALL, 0.2), (Side.PUT, -0.2)])
+def test_flip_release_can_be_switched_off(day, moved, side, pct):
+    day(0.02, 7)
+    moved(pct)
+    assert _blocked(side, index_flat_day_flip_release_pct=0.0)[0] is True
+
+
+@pytest.mark.parametrize("side, pct", [(Side.CALL, 0.06), (Side.PUT, -0.06)])
+def test_flip_release_reaches_the_combined_guard(day, moved, side, pct, monkeypatch):
     from app.engines import index_lift_turn_guards as g
 
-    day(0.03, 7)
-    assert Settings().index_flat_day_entry_block_enabled is False
-    assert index_flat_day_entry_blocked(
-        "SENSEX", side, SNAP, settings=Settings(), now=AT_1117,
-    ) == (False, "ok", {})
-    # The combined guard (every index check together) no longer returns the flat-day block.
+    day(0.02, 7)
+    moved(pct)
     monkeypatch.setattr(g, "_with_day_now", lambda: AT_1117)
-    _blocked_any, why, _ = index_lift_turn_blocks_side("SENSEX", side, SNAP, settings=Settings())
+    _any, why, _ = index_lift_turn_blocks_side("SENSEX", side, SNAP, settings=Settings())
     assert not why.startswith("index_flat_day_blocks")
+
+
+def test_index_buffer_is_deep_enough_for_the_release():
+    s = Settings()
+    assert s.index_flat_day_flip_release_seconds + 60 <= ith._LTP_1S_KEEP_SECONDS
 
 
 @pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
@@ -177,16 +243,15 @@ def test_runs_before_every_waiver(day, side, reason, monkeypatch):
         g, "index_lift_turn_option_rip_waiver",
         lambda *a, **k: (True, "waived", {}),
     )
-    blocked, why, _ = index_lift_turn_blocks_side(
-        "SENSEX", side, SNAP, settings=Settings(index_flat_day_entry_block_enabled=True),
-    )
+    blocked, why, _ = index_lift_turn_blocks_side("SENSEX", side, SNAP, settings=Settings())
     assert blocked is True and why == reason
 
 
 def test_summary_lists_both_reasons():
-    assert index_flat_day_entry_block_summary(Settings())["enabled"] is False  # as shipped
-    s = index_flat_day_entry_block_summary(Settings(index_flat_day_entry_block_enabled=True))
+    s = index_flat_day_entry_block_summary(Settings())
     assert s["enabled"] is True
+    assert s["flipReleasePct"] == 0.05 and s["flipReleaseSeconds"] == 900.0
+    assert set(s["indexMoveNow"]) == {"NIFTY", "SENSEX"}
     assert s["bandPct"] == 0.15 and s["minOpenCrosses"] == 3
     assert s["reasons"] == ["index_flat_day_blocks_call", "index_flat_day_blocks_put"]
     assert s["window"].startswith("09:45")

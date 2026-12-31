@@ -2751,11 +2751,19 @@ class Settings(BaseSettings):
     # big-move days still catchable 4/6, PE 8/8. Runs before every waiver (pretrade + exec).
     # 09:45 start — the 09:15–09:45 open book is untouched. Fails open when the open or the
     # cross count is unknown (e.g. right after a restart, until the candle sync recounts).
-    # OFF since Dec 31 (owner: "turn off this flat day rule, I asked to trade when moment is
-    # there"). That day it refused CALL picks 634 times while the index sat near its open, among
-    # them NIFTY 25250 CE at 12:52 (₹109 → ₹181 later). Known cost: 40-day replay of the picks it
-    # blocks (₹8,500 a trade): CALL 39 trades, PF 0.57, −₹13.2k; PUT 38 trades, PF 0.78, −₹6.3k.
-    index_flat_day_entry_block_enabled: bool = False
+    # Dec 31 (owner: "Keep the flat day rule but check it should not block when the day flip
+    # starts"): ON, but it steps aside as soon as the index has moved ≥ flip_release_pct % in
+    # the trade's direction over the last flip_release_seconds (CALL: up, PUT: down). That day
+    # NIFTY sat near its open, turned at 12:32 and ran; the rule refused CALL picks until 12:59.
+    # With the release it opens at 12:42 (25150 CE ~₹124, day low ₹112, later ₹246). Unknown move
+    # (first 15 min after a restart, feed gap) = no release. 0 turns the release off.
+    # 40-day replay, ₹8,500 a trade: CALL −₹6.8k rule alone → −₹2.2k with the release (no rule
+    # −₹3.8k); CALL picks it still blocks PF 0.39. PUT about unchanged (−₹44.8k → −₹44.4k).
+    # With the real-low limit applied too: CALL −₹17.9k → −₹14.4k (no rule −₹14.6k). Small edge:
+    # 12- and 18-minute windows did not improve on the rule alone.
+    index_flat_day_entry_block_enabled: bool = True
+    index_flat_day_flip_release_pct: float = 0.05
+    index_flat_day_flip_release_seconds: float = 900.0  # needs < _LTP_1S_KEEP_SECONDS − 60
     index_flat_day_band_pct: float = 0.15
     index_flat_day_min_open_crosses: int = 3
     index_flat_day_start_hm: str = "09:45"
