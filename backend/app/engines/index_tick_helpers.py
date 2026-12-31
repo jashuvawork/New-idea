@@ -38,11 +38,12 @@ _spike_history: dict[str, deque[tuple[float, float]]] = defaultdict(deque)
 # Per-symbol rolling raw LTP history: (monotonic_ts, ltp) — every index tick, so a slow
 # sustained drift (below the sharp 3s spike bar) is still measurable over 30-60s.
 _ltp_history: dict[str, deque[tuple[float, float]]] = defaultdict(deque)
-# Per-symbol index LTP sampled once per second over the last ~7 minutes: the with-day chase
-# waiver's "index not moving against the trade over 5 minutes" read. Kept apart from
+# Per-symbol index LTP sampled once per second over the last ~18 minutes: the with-day chase
+# waiver's "index not moving against the trade over 5 minutes" read and the flat-day rule's
+# 15-minute flip release (15 min + the 60 s start-sample gap + slack). Kept apart from
 # _ltp_history (trimmed at index_drift_history_seconds = 120 s) so drift reads are untouched.
 _ltp_1s: dict[str, deque[tuple[float, float]]] = defaultdict(deque)
-_LTP_1S_KEEP_SECONDS = 420.0
+_LTP_1S_KEEP_SECONDS = 1080.0
 # Per-symbol intraday session extremes from the live index tape (no REST lag). Reset daily.
 # {symbol: {"date": date, "open": float, "hi": float, "lo": float, "last": float}}
 _session_extremes: dict[str, dict[str, Any]] = {}
@@ -562,7 +563,7 @@ def _snap_session_extremes(snap: Any) -> tuple[float, float]:
 
 
 def record_index_ltp_1s(symbol: str, ltp: float, *, now_mono: Optional[float] = None) -> None:
-    """Keep one index price per second (the latest tick in that second), ~7 minutes deep."""
+    """Keep one index price per second (the latest tick in that second), ~18 minutes deep."""
     try:
         price = float(ltp)
     except (TypeError, ValueError):
