@@ -11,9 +11,10 @@ This fills only the gap at the start of the session — 09:15 up to the first pr
 tape batch of today (or now, when there is no tape) — for the contracts on the current
 chain, CE and PE alike, with what a running bot would have recorded:
 
-* a minute counts only while the strike sat inside the entry scan (the same ATM band
-  and ATM/ITM + shallow-OTM rule as ``scan_chain_explosions``), so strikes that ran
-  while far OTM keep the late-join behaviour #1133 restored on purpose;
+* every minute counts, OTM ones included, while ``explosion_track_unscanned_day_extremes_enabled``
+  is on (default): a running bot remembers a skipped strike's day low/high too. With it
+  off a minute counts only while the strike sat inside the entry scan (the same ATM band
+  and ATM/ITM + shallow-OTM rule as ``scan_chain_explosions``);
 * open = first scanned minute's open (the bot never saw an earlier price);
 * low / peak / post-open low merge only (never raise a low, never lower a peak).
 
@@ -330,6 +331,7 @@ async def backfill_session_gap(
             if idx:
                 spots[sym] = _index_spot_by_minute(idx, start, end)
 
+    all_minutes = bool(getattr(settings, "explosion_track_unscanned_day_extremes_enabled", True))
     legs = [leg for leg in chain_contracts(snapshots, settings) if spots.get(leg["symbol"])]
     results = await asyncio.gather(*(_candles(leg["instrumentKey"]) for leg in legs))
     entries: dict[str, tuple[float, float, float, float]] = {}
@@ -348,7 +350,10 @@ async def backfill_session_gap(
                 premium=price, volume=vol, when=ts, settings=settings,
             )
 
-        ext = extremes_from_candles(candles, start=start, end=end, scanned_at=_scanned, settings=settings)
+        ext = extremes_from_candles(
+            candles, start=start, end=end,
+            scanned_at=None if all_minutes else _scanned, settings=settings,
+        )
         if ext is not None:
             entries[_open_key(sym, strike, Side(side))] = ext
     changed = apply_session_gap_backfill(entries, now=current)

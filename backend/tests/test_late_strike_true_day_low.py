@@ -32,9 +32,8 @@ def _row(strike: float, *, ce: float, pe: float) -> dict:
 def scan_env():
     ed.reset_detector_state_for_tests()
     s = settings_mock()
-    # Off by default since Dec 23 night (replay: blocks past trend winners); these tests
-    # pin the behaviour when it is switched on.
-    s.explosion_track_unscanned_day_extremes_enabled = True
+    # On by default since Dec 31 (owner); settings_mock copies Settings(), so no override.
+    assert s.explosion_track_unscanned_day_extremes_enabled is True
     with patch("app.config.get_settings", return_value=s), patch(
         "app.engines.explosion_entry_guards.get_settings", return_value=s,
     ), patch(
@@ -185,9 +184,39 @@ def test_top_alert_missing_or_bad_base(base_env):
     assert top_explosion_base_for_contract(snap, Side.CALL, 83000.0) == 0.0
 
 
-def test_defaults_day_low_tracking_off_same_contract_base_on():
+def test_defaults_day_low_tracking_on_same_contract_base_on():
+    """Owner, Dec 31: "Turn it on" / "Don't switch it off". Only the owner may switch it off."""
+    from pathlib import Path
+
     from app.config import Settings
 
     s = Settings()
-    assert s.explosion_track_unscanned_day_extremes_enabled is False
+    assert s.explosion_track_unscanned_day_extremes_enabled is True
     assert s.top_alert_base_same_contract_only is True
+    template = (Path(__file__).resolve().parents[2] / "deploy" / "env.production.template").read_text()
+    assert "EXPLOSION_TRACK_UNSCANNED_DAY_EXTREMES_ENABLED" not in template  # no env override
+
+
+# --- Dec 31 NIFTY 25350 CE: 48 -> 118 while out of the money, bought near the top ------
+
+# (index, premium) as the rally ran; the strike joins the scan at the last two steps.
+_DEC31 = [(25100.0, 47.9), (25120.0, 52.4), (25150.0, 63.0), (25170.0, 68.4), (25190.0, 82.0),
+          (25215.0, 102.8), (25232.0, 111.1), (25234.0, 117.5)]
+
+
+@pytest.mark.parametrize("side,strike", [(Side.CALL, 25350.0), (Side.PUT, 25150.0)])
+def test_dec31_run_while_otm_is_blocked_as_a_chase(scan_env, side, strike):
+    """CE as it happened; PE mirrored around 25,250 (index slides, the put doubles)."""
+    for spot, prem in _DEC31:
+        px = spot if side is Side.CALL else 50500.0 - spot
+        row = _row(strike, ce=prem if side is Side.CALL else 300.0, pe=prem if side is Side.PUT else 300.0)
+        _scan("NIFTY", [row], spot=px, atm=round(px / 50) * 50.0)
+    cached_low = ed._cached_day_extremes("NIFTY", strike, side)[0]
+    low = ed.get_session_low_premium_post_open("NIFTY", strike, side)
+    assert low == pytest.approx(47.9) and cached_low == pytest.approx(47.9)
+    ev = SimpleNamespace(symbol="NIFTY", side=side, strike=strike, premium=117.5)
+    blocked, reason = session_trough_late_chase_blocked(
+        ev, settings=scan_env, alert={"ictFirstLift": True, "strikeStepsFromAtm": 2, "causalGrade": "A"},
+        ranking={"grade": "A"},
+    )
+    assert blocked and reason == "explosion_session_trough_late_chase_145%"
