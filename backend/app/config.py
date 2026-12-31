@@ -4829,6 +4829,11 @@ class Settings(BaseSettings):
     lot_size_crudeoil: int = 100
     lot_size_naturalgas: int = 1250
     lot_size_goldm: int = 100
+    # Lot size changes announced by the exchange: "SYMBOL:OLD>NEW:first trading day", comma separated.
+    # The nearest contract has OLD units before that day and NEW from it, so the switch needs no deploy
+    # on the day itself. SENSEX: 20 up to the Dec 31 2026 expiry, 25 for January 2027 expiries on (BSE
+    # notice 20260930-58). A LOT_SIZE_* value that is neither OLD nor NEW is left alone. "" = none.
+    lot_size_changes_csv: str = "SENSEX:20>25:2027-01-01"
     use_upstox_lot_sizes: bool = False  # when false, env values above are authoritative
 
     simple_max_lots: int = 0  # unused when max_lots_per_trade=0; sizing is capital-derived

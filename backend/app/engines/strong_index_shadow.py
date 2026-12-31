@@ -32,6 +32,8 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
+from app.engines.capital_allocator import lot_size_on
+
 IST = ZoneInfo("Asia/Kolkata")
 STRIKE_STEP = {"NIFTY": 50.0, "SENSEX": 100.0, "BANKNIFTY": 100.0}
 LOT_SIZE = {"NIFTY": 65, "SENSEX": 20, "BANKNIFTY": 30}
@@ -229,7 +231,7 @@ class StrongIndexShadow:
         if mom5 is None or mom5 >= p.max_mom5_pct:
             return None
         entry = prem * (1 + p.slippage_frac)
-        lots = int(p.budget_inr // (entry * LOT_SIZE.get(sym, 65)))
+        lots = int(p.budget_inr // (entry * lot_size_on(sym, LOT_SIZE.get(sym, 65))))
         cap = p.live_cap_sensex if sym == "SENSEX" else p.live_cap_nifty
         st["n"] += 1
         st["keys"].add(key)
@@ -250,7 +252,7 @@ class StrongIndexShadow:
         p = self.p
         e = pos["entryPremium"]
         px = px_raw * (1 - p.slippage_frac)
-        qty = pos["lots"] * LOT_SIZE.get(pos["symbol"], 65)
+        qty = pos["lots"] * lot_size_on(pos["symbol"], LOT_SIZE.get(pos["symbol"], 65))
         pnl = (px - e) * qty - p.charges_inr if qty > 0 else 0.0
         pos["open"].discard(variant)
         return {

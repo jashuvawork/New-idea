@@ -47,6 +47,7 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
+from app.engines.capital_allocator import lot_size_on
 from app.engines.opening_drive_shadow import STRIKE_STEP
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -171,7 +172,7 @@ def pick_contract(
 
 def size_one_lot(sym: str, entry: float, p: DayContinuationParams) -> tuple[int, float, str]:
     """(lot units, stop points, reason); units == 0 means skip. Never widens a stop."""
-    lot = LOT_SIZE.get(sym, 65)
+    lot = lot_size_on(sym, LOT_SIZE.get(sym, 65))
     cost = entry * lot
     if cost > p.budget_inr:
         return 0, 0.0, f"unaffordable_one_lot:{cost:.0f}>{p.budget_inr:.0f}"

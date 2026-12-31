@@ -1,9 +1,11 @@
 """Capital allocation from Upstox funds + static daily profit target/trail."""
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from typing import Any, Optional, Sequence
 from zoneinfo import ZoneInfo
 
@@ -40,7 +42,45 @@ def _lot_from_settings(settings: Any, attr: str, sym: str) -> int:
     return lot if lot > 0 else default
 
 
+_LOT_CHANGE = re.compile(r"^\s*([A-Za-z]+)\s*:\s*(\d+)\s*>\s*(\d+)\s*:\s*(\d{4}-\d{2}-\d{2})\s*$")
+
+
+@lru_cache(maxsize=16)
+def _parse_lot_changes(csv: str) -> tuple[tuple[str, int, int, str], ...]:
+    """(symbol, old lot, new lot, first day) from "SENSEX:20>25:2027-01-01,...". Bad entries are ignored."""
+    out = []
+    for part in csv.split(","):
+        m = _LOT_CHANGE.match(part)
+        if m and int(m[2]) > 0 and int(m[3]) > 0:
+            out.append((m[1].upper(), int(m[2]), int(m[3]), m[4]))
+        elif part.strip():
+            logger.error("Lot size change ignored, cannot read %r", part)
+    return tuple(sorted(out, key=lambda c: c[3]))
+
+
+def _today_ist() -> str:
+    return datetime.now(IST).strftime("%Y-%m-%d")
+
+
+def lot_size_on(symbol: str, lot: int, day: Optional[str] = None) -> int:
+    """``lot`` after the exchange's dated lot size changes (lot_size_changes_csv), as of ``day``
+    (YYYY-MM-DD, default today IST): the new lot from the change's first day, the old one before it."""
+    csv = getattr(get_settings(), "lot_size_changes_csv", "")
+    if not isinstance(csv, str) or not csv:
+        return lot
+    sym = str(symbol or "").upper()
+    for name, old, new, start in _parse_lot_changes(csv):
+        if name == sym and lot in (old, new):
+            lot = new if (day or _today_ist()) >= start else old
+    return lot
+
+
 def _configured_lot_sizes() -> dict[str, int]:
+    """LOT_SIZE_* settings with the dated exchange changes applied."""
+    return {sym: lot_size_on(sym, lot) for sym, lot in _settings_lot_sizes().items()}
+
+
+def _settings_lot_sizes() -> dict[str, int]:
     settings = get_settings()
     base = {
         "NIFTY": _lot_from_settings(settings, "lot_size_nifty", "NIFTY"),
@@ -225,11 +265,29 @@ def get_lot_sizes() -> dict[str, int]:
 
 
 def get_lot_sizes_meta() -> dict[str, Any]:
+    from app.services.upstox import contract_lot_sizes
+
+    lots = get_lot_sizes()
+    contracts = contract_lot_sizes()
     return {
-        "lotSizes": get_lot_sizes(),
+        "lotSizes": lots,
         "lotSizesSource": _lot_sizes_source,
         "lotSizesFetchedAt": _lot_sizes_fetched_at,
+        # What the broker's own contract list says, per expiry, and where the bot disagrees with it for
+        # the expiry it trades now (an order with a wrong lot is rejected by the exchange).
+        "contractLotSizes": contracts,
+        "lotSizeMismatch": lot_size_mismatches(lots, contracts),
     }
+
+
+def lot_size_mismatches(lots: dict[str, int], contracts: dict[str, dict[str, int]]) -> list[str]:
+    today = _today_ist()
+    out = []
+    for sym, by_expiry in contracts.items():
+        nearest = min((e for e in by_expiry if e >= today), default=None)
+        if nearest and sym in lots and by_expiry[nearest] != lots[sym]:
+            out.append(f"{sym} {nearest}: contract lot {by_expiry[nearest]}, bot uses {lots[sym]}")
+    return out
 
 
 def set_lot_size(symbol: str, lot_size: int) -> None:

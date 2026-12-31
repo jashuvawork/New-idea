@@ -13,7 +13,7 @@ You analyse; you do not trade. Production is **read-only** from here: never plac
 |---|---|---|
 | Session | 09:15–15:30 IST | Pre-open 09:00–09:15 has no option trading. Bot book runs to 15:45 incl. exits. |
 | Open book | 09:15–09:45 | Frozen and **off** (`open_setup_book_enabled=False`, policy `2026-11-open-off`). Post-open normal book 09:45–15:45. |
-| Lot size | NIFTY 65 · SENSEX 20 · BANKNIFTY 30 | `config.py` `lot_size_*`. Check `config.py` again if NSE/BSE revises lots. |
+| Lot size | NIFTY 65 · SENSEX 20 (25 from 2027-01-01) · BANKNIFTY 30 | `config.py` `lot_size_*`. Check `config.py` again if NSE/BSE revises lots. |
 | Strike step | NIFTY 50 · SENSEX 100 | ATM = nearest step to spot. |
 | Expiry | Weekly, from instrument expiry dates | Don't hard-code weekdays; read the chain / `expiry_day_*` logic. Expiry-day premiums decay fast after ~13:30. |
 | Charges per order | ₹20 brokerage, STT 0.1 % on sell premium, exchange 0.03503 % (NSE) / 0.0325 % (BSE), GST 18 % on brokerage+exchange+SEBI, stamp 0.003 % buy, SEBI ₹10/crore | Implemented in `open_setup_v2.round_trip_charges`. |

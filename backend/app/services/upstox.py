@@ -346,6 +346,21 @@ def normalize_option_leg(leg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Units per lot from the broker's contract list: symbol -> {expiry: lot}, nearest expiries first.
+_contract_lots: dict[str, dict[str, int]] = {}
+
+
+def _remember_contract_lots(symbol: str, lots: dict[str, int]) -> None:
+    found = {e: lots[e] for e in sorted(lots)[:4] if lots[e] > 0}
+    if found:
+        _contract_lots[str(symbol or "").upper()] = found
+
+
+def contract_lot_sizes() -> dict[str, dict[str, int]]:
+    """Lot size per expiry as the broker lists it (information only; sizing uses LOT_SIZE_*)."""
+    return {sym: dict(v) for sym, v in list(_contract_lots.items())}
+
+
 def parse_contract_expiry_date(raw: Any) -> Optional[str]:
     """Normalize Upstox contract expiry to YYYY-MM-DD (IST calendar date)."""
     if raw is None:
@@ -677,6 +692,7 @@ class UpstoxClient:
             data = []
         today = datetime.now(IST).date().isoformat()
         expiries: set[str] = set()
+        lots: dict[str, int] = {}
         for contract in data:
             if not isinstance(contract, dict):
                 continue
@@ -685,6 +701,11 @@ class UpstoxClient:
             )
             if parsed and parsed >= today:
                 expiries.add(parsed)
+                try:
+                    lots.setdefault(parsed, int(contract.get("lot_size") or contract.get("minimum_lot") or 0))
+                except (TypeError, ValueError):
+                    pass
+        _remember_contract_lots(symbol, lots)
         if not expiries and is_commodity(symbol):
             spec = get_spec(symbol)
             if spec and spec.futures_asset_symbol:
