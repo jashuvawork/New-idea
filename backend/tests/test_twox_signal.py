@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -20,9 +21,11 @@ from app.engines.twox_signal import (
 )
 
 IST = ZoneInfo("Asia/Kolkata")
-# every paper book's exit plans: trail, +50 %, 2x, and the split plan (half at +75 %, rest 2x)
+# every paper book's exit plans: trail, +50 %, 2x, the split plan (half at +75 %, rest 2x) and the
+# peak plan (hold to 2x, then 12 % under the highest price)
 SPLIT = "h75"
-PLANS = ["trail", "50", "100", SPLIT]
+PEAK = "p12"
+PLANS = ["trail", "50", "100", SPLIT, PEAK]
 SIDES = ("CALL", "PUT")
 
 
@@ -544,7 +547,7 @@ def test_live_view_rows_carry_targets_and_module_passes_index_open(monkeypatch):
     view = tx.live_view()
     r = view["twoXRows"][0]
     assert r["entryTypes"] == ["breakout", "with_day"]
-    assert set(r["targets"]) == {"50", "100", SPLIT} and r["peakAfterSignal"] == pytest.approx(1.0)
+    assert set(r["targets"]) == {"50", "100", SPLIT, PEAK} and r["peakAfterSignal"] == pytest.approx(1.0)
     assert view["bookRows"] == view["breakoutRows"] == view["withDayRows"] == [r]
     assert r["books"] == {"breakout": PLANS, "with_day": PLANS}
     st = tx.status_summary()
@@ -1005,7 +1008,7 @@ def test_expensive_breakout_skips_the_trail_and_2x_books_only(side):
     assert s["premiumPctOfIndex"] == pytest.approx(56.28 / 15200.0 * 100, abs=1e-3)
     assert s["skipReasons"] == []
     assert s["typeSkips"] == {"breakout:trail": ["expensive"], "breakout:100": ["expensive"]}
-    assert s["books"] == {"breakout": ["50", SPLIT]} and s["solo"] is False
+    assert s["books"] == {"breakout": ["50", SPLIT, PEAK]} and s["solo"] is False
     assert tr._books[("breakout", "50")]["busy"] and not tr._books[("breakout", "100")]["busy"]
     sk = tr.status()["summary"]["skippedByRules"]
     assert sk["breakout"]["signals"] == 1 and sk["breakout"]["byReason"] == {"expensive": 1}
@@ -1020,7 +1023,7 @@ def test_expensive_threshold_is_0_30_pct_of_the_index(side, pct, skipped):
     tr, rows, s = _cheap_or_dear(side, 56.28 / (pct / 100))
     assert s["premiumPctOfIndex"] == pytest.approx(pct, abs=1e-3)
     if skipped:
-        assert s["books"] == {"breakout": ["50", SPLIT]} and set(s["typeSkips"]) == {"breakout:trail", "breakout:100"}
+        assert s["books"] == {"breakout": ["50", SPLIT, PEAK]} and set(s["typeSkips"]) == {"breakout:trail", "breakout:100"}
     else:
         assert s["books"] == {"breakout": PLANS} and s["typeSkips"] == {}
 
@@ -1042,7 +1045,7 @@ def test_expensive_rule_leaves_the_with_day_books_alone(side):
                       spot=15000.0 * (1 + 0.012 * _sgn(side)), index_open=15000.0)
     s = [r for r in rows if r["status"] == "signal"][0]
     assert s["entryTypes"] == ["breakout", "with_day"] and s["premiumPctOfIndex"] >= 0.3
-    assert s["books"] == {"breakout": ["50", SPLIT], "with_day": PLANS}
+    assert s["books"] == {"breakout": ["50", SPLIT, PEAK], "with_day": PLANS}
     sk = tr.status()["summary"]["skippedByRules"]
     assert sk["breakout"]["signals"] == 1 and sk["with_day"]["signals"] == 0
 
@@ -1126,7 +1129,7 @@ def test_early_expensive_breakout_skips_early_trail_and_2x_only(side):
     s = _sig(_feed_spot(tr, key, _breakout_path(_t(9, 15))[:63], lambda when: 15200.0))
     assert s["entryTypes"] == ["early"] and s["premiumPctOfIndex"] >= 0.3
     assert s["typeSkips"] == {"early:trail": ["expensive"], "early:100": ["expensive"]}
-    assert s["books"] == {"early": ["50", SPLIT]}
+    assert s["books"] == {"early": ["50", SPLIT, PEAK]}
     assert tr.status()["summary"]["skippedByRules"]["early"]["signals"] == 1     # reasons once followed
 
 
@@ -1765,7 +1768,7 @@ def test_predict_premium_band(side, k, ok):
 @pytest.mark.parametrize("start, ok", [((9, 20), False), ((10, 0), True), ((14, 10), True), ((14, 20), False)])
 def test_predict_window_10_00_to_14_45(side, start, ok):
     """Launch at 09:51 (early), 10:31, 14:41 and 14:51: only 10:00-14:45 launches count."""
-    tr = TwoXTracker(_predict_params())
+    tr = TwoXTracker(_predict_params(predict_last_buy_hm=""))
     rows = _pfeed(tr, side, _watch_path(_t(*start)), _t(*start), sessionPeak=90.0)
     assert bool(_entries(rows)) is ok
 
@@ -1876,7 +1879,7 @@ def test_split_plan_closes_at_15_15(side):
 @pytest.mark.parametrize("side", SIDES)
 def test_default_split_is_half_at_75_then_2x(side):
     """Owner, Dec 28: half at +75 % (56.28 -> 98.49), the rest at 2x (112.56)."""
-    assert TwoXParams().split_target_pct == 75 and TwoXParams().target_keys[-1] == SPLIT
+    assert TwoXParams().split_target_pct == 75 and SPLIT in TwoXParams().target_keys
     tr, b = _split_book(side, (70, 85, 100, 105, 108), 110.0, split=75)      # 100 >= 98.49, never 2x
     t = tr.followups[0]["targets"][SPLIT]
     assert t["half"] is True and t["reason"] == "flat_15_15"
@@ -1893,7 +1896,110 @@ def test_default_split_is_half_at_75_then_2x(side):
 def test_split_plan_off():
     tr = TwoXTracker(_predict_params(split_target_pct=0))
     s = _sig(_feed(tr, _key("CALL"), _breakout_path(_t(10, 0))))
-    assert s["books"]["breakout"] == ["trail", "50", "100"]
+    assert s["books"]["breakout"] == ["trail", "50", "100", PEAK]
+
+
+# ----------------------- peak exit plan p12 (CE + PE): fill 56.28, stop 42.21, +75 % 98.49, 2x 112.56
+def _peak_run(side, after, *, step_s=60, end_px=None, **over):
+    """``after``: prices every ``step_s`` seconds from the buy (or (seconds, price) pairs)."""
+    tr = TwoXTracker(_predict_params(**over))
+    path = _breakout_path(_t(10, 0))[:63]
+    t0 = t = path[-1][0]
+    for x in after:
+        t = t0 + timedelta(seconds=x[0]) if isinstance(x, tuple) else t + timedelta(seconds=step_s)
+        path.append((t, float(x[1] if isinstance(x, tuple) else x)))
+    _feed(tr, _key(side), path)
+    if end_px is not None:
+        _feed(tr, _key(side), [(_t(15, 16), end_px)])
+    row = tr.signals[0]
+    assert row["fillPremium"] == pytest.approx(56.28, abs=0.01)
+    return tr, row["_tgt"].get(PEAK)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_peak_plan_sells_12pct_under_the_highest_price_after_2x(side):
+    tr, t = _peak_run(side, (80, 110, 97, 115, 150, 133, 131))          # 150 -> 132 is 12 % under
+    assert t["reason"] == "peak_trail" and t["peak"] == 150.0 and t["doubled"] is True
+    assert t["resultPct"] == pytest.approx((131 / 56.28 - 1) * 100, abs=0.01)
+    row = tr.signals[0]
+    assert t["pnlSizedInr"] == pytest.approx((131 - 56.28) * 65 * row["lots"], abs=0.5)
+    assert tr._books[("breakout", PEAK)]["busy"] < float("inf")            # the slot is free again
+    # the room grows with the price: 25 rupees under 230 is still inside 12 %
+    _, t = _peak_run(side, (80, 115, 230, 205))
+    assert t["done"] is False
+    _, t = _peak_run(side, (80, 115, 230, 205, 202))
+    assert t["reason"] == "peak_trail"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_peak_plan_holds_a_fall_before_2x(side):
+    """+95 % then -12 %: the trail starts only once the option has doubled."""
+    _, t = _peak_run(side, (80, 110, 96, 70))
+    assert t["done"] is False and "doubled" not in t
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_peak_plan_stop_moves_to_entry_from_75pct(side):
+    _, t = _peak_run(side, (80, 99, 70, 56))
+    assert t["reason"] == "breakeven_stop" and t["resultPct"] == pytest.approx((56 / 56.28 - 1) * 100, abs=0.01)
+    _, t = _peak_run(side, (80, 97, 70, 56, 50))                            # +72 %: the stop stays at 25 %
+    assert t["done"] is False
+    _, t = _peak_run(side, (80, 97, 70, 56, 42))
+    assert t["reason"] == "stop"
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_peak_plan_crash_sells_at_once_only_when_fast(side):
+    """150 -> 139 is 7.3 %: sold when it takes 10 s, held when it takes a minute (12 % would be 132)."""
+    _, t = _peak_run(side, ((60, 115), (120, 150), (130, 139)))
+    assert t["reason"] == "crash" and t["resultPct"] == pytest.approx((139 / 56.28 - 1) * 100, abs=0.01)
+    _, t = _peak_run(side, ((60, 115), (120, 150), (180, 139)))
+    assert t["done"] is False
+    _, t = _peak_run(side, ((60, 115), (120, 150), (130, 141)))             # 6 %: too small
+    assert t["done"] is False
+    _, t = _peak_run(side, ((60, 90), (120, 105), (130, 95)))               # fast, but not doubled yet
+    assert t["done"] is False
+    _, t = _peak_run(side, ((60, 115), (120, 150), (130, 139)), peak_crash_pct=0.0)
+    assert t["done"] is False                                              # rule off
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_peak_plan_closes_at_15_15_and_shows_no_private_fields(side):
+    tr, _ = _peak_run(side, (80, 115, 120), end_px=118.0)
+    t = tr.followups[0]["targets"][PEAK]
+    assert t["reason"] == "flat_15_15" and t["resultPct"] == pytest.approx((118 / 56.28 - 1) * 100, abs=0.01)
+    assert not [k for v in tr.followups[0]["targets"].values() for k in v if k.startswith("_")]
+    b = tr.status()["summary"]["books"]["breakout"][PEAK]
+    assert b["closed"] == 1 and b["wins"] == 1 and b["hitTarget"] == 1
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_live_view_hides_the_peak_plans_working_prices(side, monkeypatch):
+    tr, t = _peak_run(side, (80, 115, 120))
+    assert t["_recent"]
+    monkeypatch.setattr(tx, "_tracker", tr)
+    got = tx.live_view()["twoXRows"][0]["targets"][PEAK]
+    assert got["peak"] == 120.0 and "_recent" not in got
+
+
+def test_peak_plan_off_and_the_other_plans_unchanged():
+    tr, t = _peak_run("CALL", (80, 115, 150, 131), peak_trail_pct=0)
+    on, _ = _peak_run("CALL", (80, 115, 150, 131))
+    assert t is None and PEAK not in tr.p.exit_plans
+    for k in ("50", "100", SPLIT):
+        assert tr.signals[0]["_tgt"][k] == on.signals[0]["_tgt"][k]
+
+
+def test_checkpoint_signature_covers_books_and_counters(monkeypatch):
+    """A checkpoint written before an exit plan existed has no slot for it: it must not be loaded."""
+    monkeypatch.setattr(tx, "_sig_cache", None)
+    a = tx._state_signature()
+    assert f"predict_ce:{PEAK}" in a and "tooLateToDouble" in a
+    real = tx.params_from_settings
+    monkeypatch.setattr(tx, "params_from_settings", lambda s=None: dataclasses.replace(real(), peak_trail_pct=0))
+    monkeypatch.setattr(tx, "_sig_cache", None)
+    assert tx._state_signature() != a
+    monkeypatch.setattr(tx, "_sig_cache", None)
 
 
 def test_predict_settings_and_status_summary():
@@ -1904,17 +2010,17 @@ def test_predict_settings_and_status_summary():
         twox_signal_predict_ce_lead_max_index15_pct=0.07, twox_signal_predict_ce_join_min_index_pct=0.02,
         twox_signal_predict_pe_max_otm_pct=0.4, twox_signal_predict_pe_max_join_index_pct=0.05,
         twox_signal_predict_pe_patience_s=300.0,
-        twox_signal_split_target_pct=30,
+        twox_signal_split_target_pct=30, twox_signal_peak_trail_pct=15, twox_signal_peak_crash_pct=0.0,
     )
     p = tx.params_from_settings(s)
     assert (p.predict_follow_pct, p.predict_wait_s, p.predict_end_hm) == (10.0, 90.0, "14:30")
     assert (p.predict_ce_lead_max_index15_pct, p.predict_ce_join_min_index_pct) == (0.07, 0.02)
     assert (p.predict_pe_max_otm_pct, p.predict_pe_max_join_index_pct) == (0.4, 0.05)
     assert p.predict_pe_patience_s == 300.0
-    assert p.split_target_pct == 30 and p.exit_plans == ("trail", "50", "100", "h30")
+    assert p.split_target_pct == 30 and p.exit_plans == ("trail", "50", "100", "h30", "p15")
     d = tx.params_from_settings(SimpleNamespace())
     assert (d.predict_follow_pct, d.predict_wait_s, d.predict_end_hm) == (8.0, 60.0, "14:45")
-    assert d.exit_plans == ("trail", "50", "100", SPLIT)
+    assert d.exit_plans == ("trail", "50", "100", SPLIT, PEAK)
     rule = tx.status_summary(s)["rule"]
     assert "10%" in rule["predict"] and "90s" in rule["predict"] and "14:30" in rule["predict"]
     assert "0.07% up in the 15 min" in rule["predict"] and "rose >= 0.02%" in rule["predict"]
@@ -1923,7 +2029,13 @@ def test_predict_settings_and_status_summary():
     once = SimpleNamespace(twox_signal_predict_pe_patience_s=0.0)
     assert "only if, 60s later" in tx.status_summary(once)["rule"]["predict"]
     assert rule["splitExit"].startswith("plan h30: sell half at +30%")
-    off = tx.status_summary(SimpleNamespace(twox_signal_predict_follow_pct=0.0, twox_signal_split_target_pct=0))
+    assert rule["peakExit"].startswith("plan p15: hold everything") and "at once" not in rule["peakExit"]
+    text = tx.status_summary(SimpleNamespace())["rule"]["peakExit"]
+    assert "sell all 12% under the highest price, or at once on a 7% fall within 15s" in text
+    off = tx.status_summary(SimpleNamespace(
+        twox_signal_predict_follow_pct=0.0, twox_signal_split_target_pct=0, twox_signal_peak_trail_pct=0,
+    ))
+    assert off["rule"]["peakExit"] == "off"
     assert "2X launches only" in off["rule"]["predict"] and off["rule"]["splitExit"] == "off"
 
 
@@ -1941,6 +2053,8 @@ def test_predict_config_defaults_match_params():
     assert st.twox_signal_predict_pe_max_join_index_pct == d.predict_pe_max_join_index_pct
     assert st.twox_signal_predict_pe_patience_s == d.predict_pe_patience_s == 600.0
     assert st.twox_signal_split_target_pct == d.split_target_pct
+    assert st.twox_signal_peak_trail_pct == d.peak_trail_pct == 12
+    assert st.twox_signal_peak_crash_pct == d.peak_crash_pct == 7.0
 
 
 # ------------------------- prediction scorecard: did the UP / NO call come true? (CE + PE)
@@ -2193,3 +2307,66 @@ def test_restart_status_and_config_default(monkeypatch):
     assert "replays the tape" in out["restart"]["text"]
     out = tx.status_summary(Settings(twox_signal_checkpoint_seconds=0))
     assert out["restart"]["text"].startswith("off")
+
+
+# Loss rules at the moment of the buy (owner Dec 30: "proper rules to avoid losses", paper books).
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("launch, bought", [((13, 57), True), ((13, 59), False)])
+def test_predict_follow_through_is_not_bought_from_1430(side, launch, bought):
+    """The path launches 31 min in: judged at 14:29 (bought) or 14:31 (too late to double)."""
+    tr = TwoXTracker(_predict_params())
+    rows = _pfeed(tr, side, _watch_path(_t(*launch)), _t(*launch), sessionPeak=90.0)
+    assert bool(_entries(rows)) is bought
+    assert tr.predict_counts["tooLateToDouble"] == (0 if bought else 1)
+    if not bought:
+        assert [(t["call"], t["basis"]) for t in [*tr._pred_track, *tr.predictions]] == [("no", "tooLateToDouble")]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_predict_2x_launch_is_not_bought_from_1430(side):
+    for hm, bought in (("14:30", True), ("10:30", False), ("", True)):
+        tr = TwoXTracker(_predict_params(predict_last_buy_hm=hm))
+        s = _sig(_pfeed(tr, side, _breakout_path(_t(10, 0)), _t(10, 0)))
+        assert (BOOK[side] in s["books"]) is bought
+        assert s["predictSkip"] == (None if bought else "tooLateToDouble")
+
+
+def _hour_feed(tr, side, path, start, rise):
+    """The index is ``rise`` % lower an hour before the launch, then flat (or joining for CALL)."""
+    base = _index(side, start, 0.0, None)
+    launch = start + timedelta(minutes=31)
+
+    def at(when):
+        px = base(when)
+        return px / (1 + rise / 100) if when <= launch - timedelta(minutes=40) else px
+    early = [(start - timedelta(minutes=m), 60.0) for m in range(45, 0, -1)]
+    return _feed_spot(tr, _key(side), [*early, *path], at, sessionPeak=90.0)
+
+
+@pytest.mark.parametrize("side, rise, bought", [
+    ("PUT", 0.3, False), ("PUT", 0.11, False), ("PUT", 0.09, True), ("PUT", 0.0, True), ("PUT", -0.3, True),
+    ("CALL", 0.3, True), ("CALL", -0.3, True),
+])
+def test_predict_put_is_not_bought_after_the_index_rose_for_an_hour(side, rise, bought):
+    """PUT only (documented market reason: good CALLs start off a low, so the CALL mirror costs)."""
+    tr = TwoXTracker(_predict_params())
+    rows = _hour_feed(tr, side, _watch_path(_t(11, 0)), _t(11, 0), rise)
+    assert bool(_entries(rows)) is bought
+    assert tr.predict_counts["indexRoseLastHour"] == (0 if bought else 1)
+
+
+def test_predict_hour_rule_needs_an_hour_of_index_prices_and_can_be_off():
+    tr = TwoXTracker(_predict_params())
+    assert _entries(_pfeed(tr, "PUT", _watch_path(_t(10, 0)), _t(10, 0), sessionPeak=90.0))
+    tr = TwoXTracker(_predict_params(predict_pe_max_index_rise60_pct=0.0))
+    assert _entries(_hour_feed(tr, "PUT", _watch_path(_t(11, 0)), _t(11, 0), 0.3))
+
+
+def test_predict_loss_rules_come_from_settings_and_show_in_the_rule_text():
+    from tests.mock_defaults import settings_mock
+
+    s = settings_mock()
+    p = tx.params_from_settings(s)
+    assert (p.predict_last_buy_hm, p.predict_pe_max_index_rise60_pct) == ("14:30", 0.1)
+    text = tx.status_summary(s)["rule"]["predict"]
+    assert "No buy from 14:30" in text and "index rose > 0.1%" in text

@@ -211,6 +211,12 @@ def shadow_plus50_path(date: str) -> Path:
     return _telemetry_dir() / f"{date}.shadow_plus50.jsonl"
 
 
+def shadow_first_pick_path(date: str) -> Path:
+    if not _DATE_RE.fullmatch(date):
+        raise ValueError("date must use YYYY-MM-DD")
+    return _telemetry_dir() / f"{date}.shadow_first_pick.jsonl"
+
+
 def twox_signal_path(date: str) -> Path:
     if not _DATE_RE.fullmatch(date):
         raise ValueError("date must use YYYY-MM-DD")
@@ -260,6 +266,7 @@ def session_telemetry_paths(date: str) -> list[Path]:
         shadow_base_lifecycle_path(date),
         shadow_vwap_wave_path(date),
         shadow_plus50_path(date),
+        shadow_first_pick_path(date),
         twox_signal_path(date),
         depth_tape_path(date),
         footprint_path(date),
@@ -929,6 +936,15 @@ def record_plus50_shadow(
     _append_shadow_rows(shadow_plus50_path(date), events, current)
 
 
+def record_first_pick_shadow(
+    date: str,
+    events: list[dict[str, Any]],
+    current: datetime | None = None,
+) -> None:
+    """Append FIRST_PICK_SHADOW rows (the day's first top pick per followed side, paper only)."""
+    _append_shadow_rows(shadow_first_pick_path(date), events, current)
+
+
 def record_chase_shadow(
     date: str,
     events: list[dict[str, Any]],
@@ -1016,6 +1032,20 @@ def _observe_plus50_shadow(
         record_plus50_shadow(date, observe_tape_batch(current, contracts), current)
     except Exception as exc:  # shadow research must never disturb the live loop
         logger.debug("plus50 shadow skipped: %s", exc)
+
+
+def _observe_first_pick_shadow(
+    current: datetime,
+    date: str,
+    contracts: list[dict[str, Any]],
+) -> None:
+    """Fill / follow the day's first top pick on each tape batch. Never orders."""
+    try:
+        from app.engines.first_pick_shadow import observe_tape_batch
+
+        record_first_pick_shadow(date, observe_tape_batch(current, contracts), current)
+    except Exception as exc:  # paper research must never disturb the live loop
+        logger.debug("first-pick shadow skipped: %s", exc)
 
 
 def record_twox_signal(
@@ -1225,6 +1255,7 @@ def record_market_observations(
     _observe_base_lifecycle_shadow(current, date, contracts, snapshots)
     _observe_vwap_wave_shadow(current, date, contracts)
     _observe_plus50_shadow(current, date, contracts)
+    _observe_first_pick_shadow(current, date, contracts)
     _observe_twox_signal(current, date, contracts, snapshots)
     if bool(getattr(settings, "depth_recorder_enabled", False)):
         try:
@@ -1391,6 +1422,11 @@ def read_base_lifecycle_shadow(date: str) -> list[dict[str, Any]]:
 def read_plus50_shadow(date: str) -> list[dict[str, Any]]:
     """+50 % pick shadow rows for one session: live telemetry, else the daily ZIP."""
     return _read_shadow_jsonl(shadow_plus50_path(date), date, "shadow_plus50.jsonl")
+
+
+def read_first_pick_shadow(date: str) -> list[dict[str, Any]]:
+    """First-pick-of-the-day paper rows for one session: live telemetry, else the daily ZIP."""
+    return _read_shadow_jsonl(shadow_first_pick_path(date), date, "shadow_first_pick.jsonl")
 
 
 def read_twox_signal(date: str) -> list[dict[str, Any]]:
@@ -2642,6 +2678,9 @@ def _finalize_daily_review_unlocked(date: str) -> dict[str, Any]:
     plus50_file = shadow_plus50_path(date)
     if plus50_file.exists():
         artifacts["shadow_plus50.jsonl"] = _read_bytes_locked(plus50_file)
+    first_pick_file = shadow_first_pick_path(date)
+    if first_pick_file.exists():
+        artifacts["shadow_first_pick.jsonl"] = _read_bytes_locked(first_pick_file)
     twox_file = twox_signal_path(date)
     if twox_file.exists():
         artifacts["twox_signal.jsonl"] = _read_bytes_locked(twox_file)

@@ -2566,6 +2566,15 @@ class Settings(BaseSettings):
     plus50_shadow_target_pct: float = 50.0
     plus50_shadow_stop_pct: float = 25.0
     plus50_shadow_max_open_per_index: int = 4
+    # PAPER ONLY (app/engines/first_pick_shadow.py), owner Dec 30: the first PUT the selector ranks
+    # top each day, one trade, stop -25 %, followed with half at +75 % then 2x and with all at +50 %.
+    # Puts are paused, so a quiet second selector run ranks them; it can never order. 39 days after
+    # charges: +Rs 5.9k / +Rs 9.9k on 31 trades, all of it made Nov 02-20. CALL works the same way.
+    first_pick_shadow_enabled: bool = True
+    first_pick_shadow_sides_csv: str = "PUT"
+    first_pick_shadow_start_hm: str = "10:00"
+    first_pick_shadow_end_hm: str = "15:05"
+    first_pick_shadow_scan_seconds: float = 10.0
     # 2x SIGNAL (app/engines/twox_signal.py) — detector + paper outcome tracker, NEVER orders.
     # Every strike: premium touches +15 % over its own 15-min low (a launch), labelled by the
     # shape before it (breakout / dip / v / flat_vertical / fast / day_low / other). Grade 2X =
@@ -2632,12 +2641,22 @@ class Settings(BaseSettings):
     twox_signal_predict_pe_patience_s: float = 600.0
     # ... and while the index fell < this % in the 60 s check (put premium leads; fast slide = end).
     twox_signal_predict_pe_max_join_index_pct: float = 0.03
+    # Loss rules at the moment of the buy, 2X included (owner Dec 30; 40 days, paper only):
+    # no predict buy from this time, CALL and PUT (too little time left to double). "" = off.
+    twox_signal_predict_last_buy_hm: str = "14:30"
+    # No PUT after the index rose more than this % in the last hour. 0 = off. PUT only: good CALLs
+    # start off a low, so the CALL mirror costs Rs 24k over the same 40 days.
+    twox_signal_predict_pe_max_index_rise60_pct: float = 0.1
     # Paper: PE predict book buys PUT 2X launches at once (owner Dec 28: paper takes PUTs too).
     twox_signal_predict_pe_buy_2x: bool = True
     # Paper: best-pick book for the side live trading has paused (own slot and daily stop).
     twox_signal_best_paused_book: bool = True
     # Paper exit plan h<N>: sell half at +N %, the rest at 2x with its stop moved to entry. 0 = off.
     twox_signal_split_target_pct: int = 75
+    # Paper exit plan p<N> (owner Dec 30): hold everything; stop at entry from +75 %; once doubled, sell
+    # all N % under the option's highest price, or at once on a crash (this % within 15 s). 0 = off.
+    twox_signal_peak_trail_pct: int = 12
+    twox_signal_peak_crash_pct: float = 7.0
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
     twox_signal_checkpoint_seconds: int = 60
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,

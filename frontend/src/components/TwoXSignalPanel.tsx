@@ -227,11 +227,14 @@ const BASE_PLANS: [string, string][] = [
   ['100', 'Sell at 2×'],
 ];
 
-/** Fixed plans plus the split plan the server reports (h<N> = half at +N %, rest at 2×). */
+/** Fixed plans plus the ones the server reports: h<N> = half at +N %, rest at 2×; p<N> = hold, then
+ *  sell all N % under the highest price once doubled. */
 function plansFor(books: Record<string, Record<string, BookStats | TargetBook>>): [string, string][] {
-  const split = new Set<string>();
-  Object.values(books).forEach((b) => Object.keys(b ?? {}).forEach((k) => /^h\d+$/.test(k) && split.add(k)));
-  return [...BASE_PLANS, ...[...split].sort().map((k): [string, string] => [k, `Half at +${k.slice(1)}%, rest 2×`])];
+  const extra = new Set<string>();
+  Object.values(books).forEach((b) => Object.keys(b ?? {}).forEach((k) => /^[hp]\d+$/.test(k) && extra.add(k)));
+  const label = (k: string) =>
+    k[0] === 'h' ? `Half at +${k.slice(1)}%, rest 2×` : `Hold to 2×, then ${k.slice(1)}% below high`;
+  return [...BASE_PLANS, ...[...extra].sort().map((k): [string, string] => [k, label(k)])];
 }
 
 function BookGrid({ books }: { books?: Record<string, Record<string, BookStats | TargetBook>> }) {

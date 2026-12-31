@@ -593,6 +593,19 @@ async def plus50_shadow(date: str):
     return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
 
 
+@router.get("/first-pick-shadow/{date}")
+async def first_pick_shadow(date: str):
+    """Paper only: the first top-ranked put of the day and how each exit plan did."""
+    from app.engines.first_pick_shadow import summarize
+    from app.services.radar_learning import read_first_pick_shadow
+
+    try:
+        events = await asyncio.to_thread(read_first_pick_shadow, date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"date": date, "shadowOnly": True, "summary": summarize(events), "events": events}
+
+
 @router.get("/twox-signal")
 async def twox_signal_live():
     """2x signal (never orders): today's 2X breakouts and latest launches of every shape, live."""

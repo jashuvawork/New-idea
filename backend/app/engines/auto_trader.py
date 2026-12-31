@@ -4852,6 +4852,18 @@ async def _chase_shadow_scan(
         logger.debug("chase shadow scan skipped: %s", exc)
 
 
+async def _first_pick_shadow_scan(
+    snapshots: dict[str, SymbolSnapshot], state: AutoTraderState, trading_limits: Any,
+) -> None:
+    """Paper only: first top-ranked pick of the day on the followed sides. Never orders."""
+    try:
+        from app.engines.first_pick_shadow import scan_live
+
+        await scan_live(snapshots, state, trading_limits)
+    except Exception as exc:  # paper research must never disturb the live loop
+        logger.debug("first-pick shadow scan skipped: %s", exc)
+
+
 async def _record_funnel_event_safe(event: dict[str, Any]) -> None:
     """Keep observability failures from affecting order selection/execution."""
     try:
@@ -6247,6 +6259,8 @@ async def _process_locked(
             # Shadow only (never orders): re-run the selector with the chase gates skipped
             # when a live chase gate just blocked a top pick. Quiet — no funnel rows.
             await _chase_shadow_scan(client, snapshots, state, trading_limits, excluded_keys)
+            # Paper only (never orders): the day's first top-ranked put, while puts are paused.
+            await _first_pick_shadow_scan(snapshots, state, trading_limits)
 
             state.capitalAllocation = {
                 **cap_snap.to_dict(),
