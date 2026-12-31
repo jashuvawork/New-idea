@@ -38,6 +38,10 @@ jobs:
             --comment "Disarm live trading (push trigger)" \
             --parameters 'commands=[
               "set -euo pipefail",
+              "export HOME=/root",
+              "export GIT_CONFIG_GLOBAL=/root/.gitconfig",
+              "git config --global --add safe.directory /opt/nexusquant/New-idea",
+              "git config --global --add safe.directory /opt/nexusquant",
               "REPO=/opt/nexusquant/New-idea",
               "cd $REPO",
               "git fetch origin main",
