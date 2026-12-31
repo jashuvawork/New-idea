@@ -2349,6 +2349,205 @@ def test_predict_config_defaults_match_params():
     assert st.twox_signal_predict_ce_max_rise60_pct == d.predict_ce_max_rise60_pct == 100.0
 
 
+# ------------------------- few-trades account: 1-2 precise buys a day, one at a time (CE + PE)
+OTHER = {"CALL": "PUT", "PUT": "CALL"}
+
+
+def _few_params(**kw) -> TwoXParams:
+    """As production: at most 2 buys a day, and the index in the last 20 % of its range since 09:20."""
+    return dataclasses.replace(_best_params(), **{"max_trades_day": 2, "day_range_min_place_pct": 80.0, **kw})
+
+
+def _strikes_for(side):
+    return {f"NIFTY:{x}:{int(25000 + _sgn(x) * 50)}": 50.0 for x in (side, OTHER[side])}
+
+
+def _both_feed(tr, side, moves, end, start=_t(9, 15), prices=None):
+    """Both sides' options near the money, one batch a minute. ``moves``: (time, index move in % our
+    way); ``prices``: (time, key side, premium) changes."""
+    px, rows, t, cur = _strikes_for(side), [], start, 0.0
+    todo, chg = list(moves), list(prices or [])
+    while t <= end:
+        while todo and todo[0][0] <= t:
+            cur = todo.pop(0)[1]
+        while chg and chg[0][0] <= t:
+            _w, x, v = chg.pop(0)
+            px[f"NIFTY:{x}:{int(25000 + _sgn(x) * 50)}"] = v
+        spot = 25000.0 * (1 + _sgn(side) * cur / 100)
+        rows += tr.observe(t, [{"key": k, "premium": v, "spot": spot} for k, v in px.items()])
+        t += timedelta(minutes=1)
+    return rows
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("now_at, bought", [(0.21, False), (0.23, False), (0.25, True), (0.31, True)])
+def test_index_turn_needs_the_index_near_its_day_end(side, now_at, bought):
+    """Range since 09:20 is 0.3 %. The turn at 10:20 is bought only in its last 20 % our way (Dec 31:
+    a CE bought at 28-48 % and a PE at 47-60 % of the range both ended at the stop)."""
+    tr = TwoXTracker(_few_params())
+    moves = [(_t(9, 25), 0.3), (_t(9, 40), 0.0), (_t(10, 20), now_at)]
+    got = _turns(_turn_feed(tr, side, moves, start=_t(9, 15)))
+    assert bool(got) is bought
+    assert tr.predict_counts["notAtDayEnd"] == (0 if bought else 1)
+    if bought:
+        assert got[0]["books"] == {TURN[side]: PLANS}
+        assert got[0]["dayPlacePct"] == pytest.approx(min(now_at / 0.3, 1.0) * 100, abs=0.1)
+    # without the check the same turn is always bought
+    free = TwoXTracker(_few_params(day_range_min_place_pct=0.0))
+    assert len(_turns(_turn_feed(free, side, moves, start=_t(9, 15)))) == 1
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_day_range_starts_at_0920(side):
+    """A spike in the first five minutes is not part of the range; one at 09:20 is."""
+    late = [(_t(10, 25), 0.21)]                # over an hour after the spike: the PUT hour rule is quiet
+    tr = TwoXTracker(_few_params())
+    (r,) = _turns(_turn_feed(tr, side, [(_t(9, 16), 0.6), (_t(9, 20), 0.0), *late], start=_t(9, 15)))
+    assert r["dayPlacePct"] == 100.0
+    tr = TwoXTracker(_few_params())
+    assert _turns(_turn_feed(tr, side, [(_t(9, 20), 0.6), (_t(9, 21), 0.0), *late], start=_t(9, 15))) == []
+    assert tr.predict_counts["notAtDayEnd"] == 1
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_day_range_unknown_means_no_buy(side):
+    """The tracker first saw the index at 09:40 (restart without memory): it cannot know the range."""
+    tr = TwoXTracker(_few_params())
+    assert _turns(_turn_feed(tr, side, [(_t(10, 20), 0.21)], start=_t(9, 40))) == []
+    assert tr.predict_counts["dayRangeUnknown"] == 1 and tr._day_buys == 0
+    ok = TwoXTracker(_few_params())
+    assert len(_turns(_turn_feed(ok, side, [(_t(10, 20), 0.21)], start=_t(9, 25)))) == 1
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_one_trade_at_a_time_over_calls_and_puts(side):
+    """While the first trade is open, the other side's turn is not bought; once it stopped out, it is."""
+    moves = [(_t(10, 20), 0.21), (_t(10, 40), -0.05), (_t(10, 50), 0.05), (_t(11, 0), -0.2)]
+    tr = TwoXTracker(_few_params())
+    got = _turns(_both_feed(tr, side, moves, _t(11, 5)))
+    assert [r["side"] for r in got] == [side] and tr._day_buys == 1
+    tr = TwoXTracker(_few_params())
+    got = _turns(_both_feed(tr, side, moves, _t(11, 5), prices=[(_t(10, 30), side, 37.0)]))
+    assert [r["side"] for r in got] == [side, OTHER[side]] and tr._day_buys == 2
+    # every book on its own (off): both sides are held at the same time
+    off = TwoXTracker(_few_params(max_trades_day=0))
+    assert [r["side"] for r in _turns(_both_feed(off, side, moves, _t(11, 5)))] == [side, OTHER[side]]
+
+
+@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("limit, n", [(1, 1), (2, 2), (3, 3)])
+def test_no_more_than_the_days_trades(side, limit, n):
+    """Three good turns, each stopped before the next: only the first ``limit`` are bought."""
+    moves = [(_t(10, 20), 0.21), (_t(10, 40), -0.05), (_t(11, 0), 0.25)]
+    prices = [(_t(10, 30), side, 30.0), (_t(10, 35), side, 50.0),
+              (_t(10, 50), OTHER[side], 30.0)]
+    tr = TwoXTracker(_few_params(max_trades_day=limit, daily_stop_inr=0.0))
+    got = _turns(_both_feed(tr, side, moves, _t(11, 10), prices=prices))
+    assert [r["side"] for r in got] == [side, OTHER[side], side][:n]
+    assert tr._day_buys == n and tr.predict_counts["maxTradesDay"] == 3 - n
+    acc = tr.status()["account"]
+    assert (acc["maxTradesDay"], acc["buysToday"]) == (limit, n)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_the_account_has_one_daily_stop(side):
+    """A loss in one side's book counts for the other side's: over the stop, no more buys today."""
+    tr = TwoXTracker(_few_params(daily_stop_inr=3000.0))
+    tr._day = "2026-12-28"
+    for pl in PLANS:
+        tr._books[(TURN[OTHER[side]], pl)]["dayPnl"] = -3000.0
+    assert _turns(_turn_feed(tr, side, [(_t(10, 20), 0.21)], start=_t(9, 15))) == [] and tr._day_buys == 0
+    alone = TwoXTracker(_few_params(max_trades_day=0, daily_stop_inr=3000.0))
+    alone._day = "2026-12-28"
+    for pl in PLANS:
+        alone._books[(TURN[OTHER[side]], pl)]["dayPnl"] = -3000.0
+    assert len(_turns(_turn_feed(alone, side, [(_t(10, 20), 0.21)], start=_t(9, 15)))) == 1
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_other_books_only_record_with_few_trades(side):
+    """A 2X breakout: only the predict book may buy it. Breakout / best books record it without a
+    trade, and it is still followed to 15:15."""
+    tr = TwoXTracker(_few_params(turn_index_pct=0.0, day_range_min_place_pct=0.0))
+    rows = _pfeed(tr, side, _breakout_path(_t(10, 0)), _t(10, 0))
+    s = _sig(rows)
+    assert s["grade"] == "2X" and s["books"] == {BOOK[side]: PLANS} and s["bestSkip"] == "few_trades"
+    assert tr._day_buys == 1
+    assert _sig(_pfeed(TwoXTracker(_predict_params()), side, _breakout_path(_t(10, 0)), _t(10, 0)))["books"].keys() \
+        >= {"breakout", BOOK[side]}
+    rows = _feed(tr, _key(side), [(_t(15, 16), 60.0)])
+    assert [r["status"] for r in rows if r["status"] == "followup"] == ["followup"]
+    acc = tr.status()["summary"]["account"]
+    assert acc[STEP]["closed"] == 1 and acc[STEP] == tr.status()["summary"]["books"][BOOK[side]][STEP]
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_morning_setups_only_record_with_few_trades(side):
+    """09:15-09:20 range break: recorded and followed, but no paper trade in the few-trades account."""
+    def run(p):
+        tr = TwoXTracker(p)
+        rows = _turn_feed(tr, side, [(_t(9, 21), 0.1)], start=_t(9, 15),
+                          strikes={25000.0 + _sgn(side) * d: 50.0 for d in (0, 50, 100, 150)})
+        rows += _turn_feed(tr, side, [(_t(9, 24), 0.1)], start=_t(9, 22),
+                           strikes={25000.0 + _sgn(side) * d: 50.0 for d in (0, 50, 100, 150)})
+        return [r for r in rows if r.get("status") == "signal" and r.get("shape") == "open"], tr
+    (r,), tr = run(_few_params())
+    assert r["entryTypes"] == ["range_break"] and r["books"] == {} and tr._day_buys == 0 and tr._follow_rows
+    (r,), _tr = run(_few_params(max_trades_day=0))
+    assert r["books"] == {"range_break": PLANS}
+
+
+@pytest.mark.parametrize("side, bought", [("CALL", True), ("PUT", False)])
+def test_day_end_check_on_the_predict_books_is_for_puts_only(side, bought):
+    """Documented difference: CE predict buys made money from every part of the day's range, PE ones
+    only near the day's low. A 2X launch with the index in the middle of its range since 09:20."""
+    tr = TwoXTracker(_few_params(turn_index_pct=0.0))
+    sg = _sgn(side)
+    for t, mv in ((_t(9, 20), 0.3), (_t(9, 25), -0.3)):
+        tr.observe(t, [{"key": f"NIFTY:{side}:26000", "premium": 1.0, "spot": 25000.0 * (1 + sg * mv / 100)}])
+    s = _sig(_pfeed(tr, side, _breakout_path(_t(10, 0)), _t(10, 0)))
+    assert s["grade"] == "2X" and (BOOK[side] in s["books"]) is bought
+    assert s["predictSkip"] == (None if bought else "notAtDayEnd")
+    if bought:
+        assert s["dayPlacePct"] == pytest.approx(50.0, abs=0.5)
+
+
+@pytest.mark.parametrize("side, bought", [("CALL", True), ("PUT", False)])
+def test_day_end_check_on_a_follow_through_buy(side, bought):
+    tr = TwoXTracker(_few_params(turn_index_pct=0.0))
+    sg = _sgn(side)
+    for t, mv in ((_t(9, 20), 0.3), (_t(9, 25), -0.3)):
+        tr.observe(t, [{"key": f"NIFTY:{side}:26000", "premium": 1.0, "spot": 25000.0 * (1 + sg * mv / 100)}])
+    rows = _pfeed(tr, side, _watch_path(_t(10, 0)), _t(10, 0), sessionPeak=90.0)
+    assert bool(_entries(rows)) is bought and tr.predict_counts["confirmed"] == 1
+    assert tr.predict_counts["notAtDayEnd"] == (0 if bought else 1)
+
+
+def test_few_trades_settings_defaults_and_text():
+    from types import SimpleNamespace
+
+    from app.config import Settings
+
+    st = Settings()
+    assert (st.twox_signal_max_trades_day, st.twox_signal_day_range_from_hm) == (2, "09:20")
+    assert st.twox_signal_day_range_min_place_pct == 80.0
+    p = tx.params_from_settings(st)
+    assert (p.max_trades_day, p.day_range_from_hm, p.day_range_min_place_pct) == (2, "09:20", 80.0)
+    rule = tx.status_summary(st)["rule"]
+    assert "at most 2 buys a day and one at a time" in rule["account"]
+    assert "last 20% of its own range since 09:20" in rule["dayEnd"]
+    off = tx.status_summary(SimpleNamespace(twox_signal_max_trades_day=0, twox_signal_day_range_min_place_pct=0.0))
+    assert off["rule"]["account"].startswith("off") and off["rule"]["dayEnd"] == "off"
+
+
+def test_few_trades_memory_survives_a_restart(monkeypatch):
+    """The day's range and the number of buys are part of the saved memory."""
+    monkeypatch.setattr(tx, "_sig_cache", None)
+    a = tx._state_signature()
+    assert "_day_range" in a and "_day_buys" in a and "notAtDayEnd" in a and "maxTradesDay" in a
+    monkeypatch.setattr(tx, "_sig_cache", None)
+
+
 # ------------------------- prediction scorecard: did the UP / NO call come true? (CE + PE)
 def _preds(rows):
     return [r for r in rows if r.get("status") == "prediction"]

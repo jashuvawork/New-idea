@@ -72,6 +72,11 @@ def _clean(monkeypatch):
     ed.reset_detector_state_for_tests()
 
 
+def _tracking_off(monkeypatch) -> None:
+    off = Settings().model_copy(update={"explosion_track_unscanned_day_extremes_enabled": False})
+    monkeypatch.setattr(gb, "get_settings", lambda: off)
+
+
 def _seed_late(key: str, premium: float) -> None:
     """What the detector holds after its first poll at 12:17."""
     ed._roll_session(_today(12, 17))
@@ -137,8 +142,9 @@ def test_bounce_after_collapse_is_no_longer_a_mid_rip_coil(side):
 
 
 @pytest.mark.parametrize("side", ["CALL", "PUT"])
-def test_minutes_far_otm_do_not_count_late_join_kept(side):
-    """#1133: a strike several strikes OTM is not scanned — its low there is not the bot's."""
+def test_minutes_far_otm_do_not_count_when_day_low_tracking_is_off(side, monkeypatch):
+    """Setting off: a strike several strikes OTM is not scanned, so its low there is ignored."""
+    _tracking_off(monkeypatch)
     leg = f"NIFTY|{'CE' if side == 'CALL' else 'PE'}|25500"
     far = 25200.0 if side == "CALL" else 25800.0     # 6 strikes OTM
     near = 25490.0 if side == "CALL" else 25510.0    # ATM
@@ -155,7 +161,28 @@ def test_minutes_far_otm_do_not_count_late_join_kept(side):
 
 
 @pytest.mark.parametrize("side", ["CALL", "PUT"])
-def test_never_scanned_leaves_state_untouched(side):
+def test_minutes_far_otm_count_by_default(side):
+    """Day-low tracking on (Dec 31, owner): a late start keeps the true low of an OTM strike."""
+    leg = f"NIFTY|{'CE' if side == 'CALL' else 'PE'}|25500"
+    far = 25200.0 if side == "CALL" else 25800.0     # 6 strikes OTM
+    near = 25490.0 if side == "CALL" else 25510.0    # ATM
+    spot = _candles({(9, 15): (far,) * 4, (11, 0): (near,) * 4}, fill=None)
+    prem = _candles({(9, 15): (8.0, 9.0, 6.0, 8.0), (10, 0): (7.0, 7.5, 6.5, 7.0),
+                     (11, 0): (60.0, 64.0, 58.0, 62.0)}, fill=None)
+    client = FakeClient({INDEX_KEYS["NIFTY"]: spot, leg: prem})
+    key = ed._open_key("NIFTY", 25500.0, Side(side))
+    _seed_late(key, 70.0)
+    asyncio.run(gb.backfill_session_gap(client, {"NIFTY": _snap("NIFTY", 25480.0, [25500.0])},
+                                        now=_today(12, 20), tape_start=_today(12, 17)))
+    assert ed._session_open[key] == 8.0
+    assert ed._session_low[key] == 6.0
+    assert ed._session_low_post_open[key] == 6.5   # after the opening-auction window
+    assert ed._session_peak[key] == 70.0
+
+
+@pytest.mark.parametrize("side", ["CALL", "PUT"])
+def test_never_scanned_leaves_state_untouched_when_tracking_is_off(side, monkeypatch):
+    _tracking_off(monkeypatch)
     leg = f"NIFTY|{'CE' if side == 'CALL' else 'PE'}|25500"
     far = 25200.0 if side == "CALL" else 25800.0
     spot = _candles({(9, 15): (far,) * 4}, fill=None)
@@ -258,8 +285,9 @@ def test_rate_limit_stops_the_pass_so_orders_are_not_starved():
 
 
 @pytest.mark.parametrize("side", ["CALL", "PUT"])
-def test_shallow_otm_counts_only_inside_the_premium_band(side):
+def test_shallow_otm_counts_only_inside_the_premium_band_when_tracking_is_off(side, monkeypatch):
     """One strike past ATM is scanned only like live: a sub-band print is not the bot's low."""
+    _tracking_off(monkeypatch)
     strike = 25300.0 if side == "CALL" else 25100.0     # spot 25,200: 100 pts OTM
     leg = f"NIFTY|{'CE' if side == 'CALL' else 'PE'}|{int(strike)}"
     spot = _candles({(9, 15): (25200.0,) * 4}, fill=None)

@@ -162,6 +162,28 @@ PREDICT_RULE_SKIPS = ("index_already_ran", "far_from_money", "put_2x_not_bought"
 #   +Rs 31,773 / +Rs 8,808 with s50), so 0.2 % may be luck. Own books: they change no other book.
 TURN_BOOKS = {"CALL": "turn_ce", "PUT": "turn_pe"}
 BOOKS = (*ENTRY_TYPES, BEST_BOOK, BEST_PAUSED_BOOK, *PREDICT_BOOKS.values(), *TURN_BOOKS.values())
+# Few-trades account (paper, owner Dec 31: "one trade at a time ... maximum 1 to 2 trades a day ... it
+# should check the highest lowest from 9:20"). With max_trades_day > 0 only these four books buy, as one
+# account: one trade at a time and at most max_trades_day buys a day over CALL and PUT, NIFTY and SENSEX
+# together (the slot is held by the last exit plan, the step plan), with one shared daily stop per plan.
+# Every other book only records its signals; they are still followed to 15:15, so nothing is unmeasured.
+# Day-end check: the index must be in the last part of its own range since day_range_from_hm (09:20) our
+# way: a CALL within the top, a PUT within the bottom (day_range_min_place_pct = 80: the last 20 %).
+# It applies to both index-turn books and to the PUT predict book. The CALL predict book is exempt for
+# a measured reason: its buys made money from every part of the range, and the same check on it cuts
+# the account's profit by about 30 % (less in Nov and in Dec).
+#   40 days to Dec 30, this tracker, Rs 10,625 a trade, step exit, after charges and slippage, in-sample:
+#   these four books each on their own: 168 buys, 102 lost, +Rs 2,96,958, money lost Rs 2,13,422;
+#   as this account: 51 buys, 25 lost, +Rs 1,59,020, money lost Rs 49,735 (CALL 29 / 11 lost +Rs 1,12,176,
+#   PUT 22 / 14 lost +Rs 46,844: PUT lost Rs 6k in Nov and rests on two days, so it is not proven).
+#   1 buy a day: 34 / 17 lost, +Rs 1,16,003. Without the day-end check: 63 / 38 lost, +Rs 1,23,001.
+#   Tested and left out: ~70 signs (Algo V2 Alpha engulfing + RSI, classic and smart Ichimoku, candle
+#   patterns, volume, open interest, order-book depth, footprint) as one score, as votes and as every
+#   pair / triple picked in one month and checked in the other: none beat this rule. A stop measured
+#   from the price paid instead of the launch price: 29 lost, +Rs 1,35,359.
+ACCOUNT_BOOKS = (*PREDICT_BOOKS.values(), *TURN_BOOKS.values())
+DAY_END_EXEMPT = (PREDICT_BOOKS["CALL"],)
+DAY_RANGE_SLACK_S = 300.0                         # first index price later than this: range unknown
 # Paper entries that are not launches: they count in the books only, not in the launch statistics.
 PAPER_ENTRY_KINDS = ("follow_through", "index_turn")
 # Prediction scorecard: every predict-book judgement (UP = 2X at launch or follow-through, NO = no
@@ -239,6 +261,10 @@ class TwoXParams:
     # the option nearest the money inside its band, < turn_max_otm_pct % out of the money. 0 = off.
     turn_index_pct: float = 0.2
     turn_max_otm_pct: float = 0.5
+    # Few-trades account (see ACCOUNT_BOOKS). 0 trades = off: every book buys on its own.
+    max_trades_day: int = 0
+    day_range_from_hm: str = "09:20"
+    day_range_min_place_pct: float = 0.0     # 0 = no day-end check
     # Split exit plan "h<split_target_pct>": sell half at +split_target_pct %, then the rest at
     # +split_runner_pct % with its stop moved to the entry price (25 % stop before the first half).
     # Owner choice Dec 28: half at +75 %. 37 days (CALL predict, one at a time): +Rs 1,36,365,
@@ -368,6 +394,11 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         ),
         turn_index_pct=float(getattr(s, "twox_signal_turn_index_pct", d.turn_index_pct)),
         turn_max_otm_pct=float(getattr(s, "twox_signal_turn_max_otm_pct", d.turn_max_otm_pct)),
+        max_trades_day=int(getattr(s, "twox_signal_max_trades_day", d.max_trades_day)),
+        day_range_from_hm=str(getattr(s, "twox_signal_day_range_from_hm", d.day_range_from_hm)),
+        day_range_min_place_pct=float(
+            getattr(s, "twox_signal_day_range_min_place_pct", d.day_range_min_place_pct)
+        ),
         split_target_pct=int(getattr(s, "twox_signal_split_target_pct", d.split_target_pct)),
         peak_trail_pct=int(getattr(s, "twox_signal_peak_trail_pct", d.peak_trail_pct)),
         peak_crash_pct=float(getattr(s, "twox_signal_peak_crash_pct", d.peak_crash_pct)),
@@ -572,8 +603,11 @@ class TwoXTracker:
             "confirmed": 0, "noFollowThrough": 0, "dataGap": 0, "noPrice": 0, "notPicked": 0,
             "indexNotJoined": 0, "indexAlreadySliding": 0, "noIndex": 0,
             "tooLateToDouble": 0, "indexRoseLastHour": 0, "alreadyDoubled": 0,
+            "notAtDayEnd": 0, "dayRangeUnknown": 0, "maxTradesDay": 0,
         }
         self._turn_armed: dict[str, bool] = {}                   # "symbol:side" -> may signal a turn
+        self._day_range: dict[str, list[float]] = {}             # symbol -> [first second, low, high]
+        self._day_buys = 0                                       # few-trades account: buys today
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -610,9 +644,13 @@ class TwoXTracker:
                 spot = _num(c.get("spot"))
                 if spot > 0:
                     self._live_spot[key.split(":")[0]] = (ts, spot)
+        range_from = _hm_sod(self.p.day_range_from_hm)
         for sym, (seen_ts, spot) in self._live_spot.items():
             if seen_ts != ts:
                 continue
+            if _sod(now) >= range_from:
+                rng = self._day_range.setdefault(sym, [_sod(now), spot, spot])
+                rng[1], rng[2] = min(rng[1], spot), max(rng[2], spot)
             hist = self._spot_hist.setdefault(sym, deque())
             if hist and hist[-1][0] == ts:
                 hist[-1] = (ts, spot)
@@ -731,6 +769,10 @@ class TwoXTracker:
         cands = [r for r in rows if r.get(flag)]
         if not cands:
             return
+        if self.p.max_trades_day > 0:              # the few-trades account does all the buying
+            for r in cands:
+                r[skip_key] = "few_trades"
+            return
         cands.sort(key=lambda r: (abs(_num(r.get("otmPct"))) if r.get("otmPct") is not None else 99.0, r["key"]))
         p = self.p
         plans: list[str] = []
@@ -833,39 +875,81 @@ class TwoXTracker:
         now: datetime,
         ts: float,
     ) -> list[dict[str, Any]]:
-        """One side's predict book: the first candidate (nearest the money) takes the free plans."""
+        """One side's predict / turn book: the first candidate (nearest the money) takes the free
+        plans. As one account (max_trades_day > 0) the four books share the slot, the daily stop and
+        the number of buys a day, and only the trades that pass the day-end check are looked at."""
         p = self.p
+        cands = [c for c in cands if self._day_end_ok(book, c[2], ts, launch=c[3] is None)]
+        if not cands:
+            return []
+        account = p.max_trades_day > 0
         plans: list[str] = []
         stopped = False
         for plan in p.exit_plans:
-            b = self._books[(book, plan)]
-            if p.daily_stop_inr > 0 and b["dayPnl"] <= -p.daily_stop_inr:
+            slots = [self._books[(b, plan)] for b in (ACCOUNT_BOOKS if account else (book,))]
+            if p.daily_stop_inr > 0 and sum(b["dayPnl"] for b in slots) <= -p.daily_stop_inr:
                 stopped = True
                 continue
-            if ts >= b["busy"]:
+            if all(ts >= b["busy"] for b in slots):
                 plans.append(plan)
+        full = account and self._day_buys >= p.max_trades_day
+        if full or (account and p.exit_plans[-1] not in plans):
+            plans = []                                         # day's trades done, or one still open
         entries: list[dict[str, Any]] = []
         picked = False
         for _rank, _key, row, px in cands:
             if plans and not picked:
+                got: Optional[dict[str, Any]] = row
                 if px is None:
                     row["books"][book] = list(plans)
-                    picked = True
                 else:
-                    entry = self._predict_entry(row, px, now, list(plans), book)
-                    if entry is not None:
-                        entries.append(entry)
-                        picked = True
-                if picked:
+                    got = self._predict_entry(row, px, now, list(plans), book)
+                    if got is not None:
+                        entries.append(got)
+                if got is not None:
+                    picked = True
+                    self._day_buys += 1
+                    place = self._day_place(str(got["symbol"]), str(got["side"]), ts)
+                    got["dayPlacePct"] = round(place, 1) if place is not None else None
                     for plan in plans:
                         self._books[(book, plan)]["busy"] = float("inf")
                     continue
-            reason = "not_best_pick" if picked else ("daily_stop" if stopped else "book_busy")
+            if full:
+                reason = "max_trades_day"
+                self.predict_counts["maxTradesDay"] += 1
+            else:
+                reason = "not_best_pick" if picked else ("daily_stop" if stopped else "book_busy")
             if px is None:
                 row["predictSkip"] = reason
             else:
                 self.predict_counts["notPicked"] += 1
         return entries
+
+    def _day_place(self, sym: str, side: str, ts: float) -> Optional[float]:
+        """Where the index is in its own range since day_range_from_hm, our way, in %: 100 = at the
+        highest price (CALL) / the lowest (PUT). None = unknown: no fresh index price, no range yet,
+        or the tracker first saw the index too late to know the range (restart without memory)."""
+        rng, spot = self._day_range.get(sym), self._index_spot(sym, ts)
+        if rng is None or spot <= 0 or rng[2] <= rng[1]:
+            return None
+        if rng[0] > _hm_sod(self.p.day_range_from_hm) + DAY_RANGE_SLACK_S:
+            return None
+        done = spot - rng[1] if side == "CALL" else rng[2] - spot
+        return round(done / (rng[2] - rng[1]) * 100.0, 6)
+
+    def _day_end_ok(self, book: str, row: dict[str, Any], ts: float, *, launch: bool) -> bool:
+        """Day-end check at the moment of the buy (CALL / PUT mirrored; see ACCOUNT_BOOKS)."""
+        need = self.p.day_range_min_place_pct
+        if need <= 0 or book in DAY_END_EXEMPT:
+            return True
+        place = self._day_place(str(row["symbol"]), str(row["side"]), ts)
+        if place is not None and place >= need:
+            return True
+        why = "dayRangeUnknown" if place is None else "notAtDayEnd"
+        self.predict_counts[why] += 1
+        if launch:
+            row["predictSkip"] = why
+        return False
 
     def _predict_loss_rule(
         self, row: Mapping[str, Any], now: datetime, ts: float, px: float = 0.0
@@ -1243,7 +1327,7 @@ class TwoXTracker:
         # Paper books: on-time 2X signals only. Each (entry type, exit plan) book holds one trade
         # at a time and takes no new trade once its realised loss today reaches the daily stop.
         books: dict[str, list[str]] = {}
-        if grade == "2X" and not late and not skip:
+        if grade == "2X" and not late and not skip and p.max_trades_day <= 0:
             for et in entry_types:
                 for plan in p.exit_plans:
                     if type_skip.get(f"{et}:{plan}"):
@@ -1442,7 +1526,7 @@ class TwoXTracker:
         lots = lots_for(p, fill, stop, lot, budget)
         grade = "2X" if lots >= 1 else "WATCH"
         books: dict[str, list[str]] = {}
-        if grade == "2X":
+        if grade == "2X" and p.max_trades_day <= 0:       # else the few-trades account does the buying
             for plan in p.exit_plans:
                 b = self._books[(et, plan)]
                 under_stop = p.daily_stop_inr <= 0 or b["dayPnl"] > -p.daily_stop_inr
@@ -1774,6 +1858,11 @@ class TwoXTracker:
             "predictWaiting": len(self._predict_wait),
             "predict": dict(self.predict_counts),
             "predictionsOpen": len(self._pred_track),
+            "account": {
+                "maxTradesDay": self.p.max_trades_day,
+                "buysToday": self._day_buys,
+                "dayRange": {sym: {"low": v[1], "high": v[2]} for sym, v in self._day_range.items()},
+            },
             "bestBands": {sym: [lo, hi] for sym, lo, hi in self.p.best_bands},
             "bestSides": list(self.p.best_sides),
             "openSetups": {
@@ -1866,6 +1955,14 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         }
         for et in BOOKS
     }
+    # The four predict / turn books as one account (what the few-trades account made today).
+    def in_account(r: Mapping[str, Any], plan: str) -> bool:
+        return any(took(r, et, plan) for et in ACCOUNT_BOOKS)
+
+    account = {
+        "trail": _book([r for r in twox_all if in_account(r, "trail")]),
+        **{k: _target_book([r for r in fol_all if in_account(r, k)], k) for k in keys},
+    }
     by_entry = {}
     for et in ENTRY_TYPES:
         f = [r for r in fol if et in (r.get("entryTypes") or [])]
@@ -1915,6 +2012,7 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "reached2xAfterSignal": sum(1 for r in fol if r.get("reached2x")),
         },
         "books": books,
+        "account": account,
         # every 2X signal followed on its own under each target exit (overlapping, not a total)
         "targetsEverySignal": {k: _target_book(fol, k) for k in keys},
         "byEntryType": by_entry,
@@ -2334,6 +2432,18 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 "out of the money; no wait for the option to jump; one signal per turn"
                 + (f"; no buy from {p.predict_last_buy_hm}" if p.predict_last_buy_hm else "")
                 if p.turn_index_pct > 0 else "off"
+            ),
+            "account": (
+                f"Few trades: at most {p.max_trades_day} buys a day and one at a time, over CALL and PUT, "
+                "NIFTY and SENSEX together; only the predict and index-turn books buy, every other book "
+                "only records its signals"
+                if p.max_trades_day > 0 else "off: every book buys on its own"
+            ),
+            "dayEnd": (
+                f"index turns (CE and PE) and PE predict buys need the index in the last "
+                f"{100.0 - p.day_range_min_place_pct:g}% of its own range since {p.day_range_from_hm}: near "
+                "the day's high for a CE, near the day's low for a PE; CE predict buys are not checked"
+                if p.day_range_min_place_pct > 0 else "off"
             ),
             "dataGap": (
                 f"no launch on the first price after {p.data_gap_s:g}s without fresh data (strike missing "

@@ -468,7 +468,11 @@ def index_flat_day_entry_blocked(
     today's open AND its 1-minute closes have crossed that open at least
     ``index_flat_day_min_open_crosses`` times. Once the index breaks out of the band (either
     way) the day is no longer flat and both sides are free again; the other gates decide.
-    Fails open (no block) when today's open, spot or the cross count is unknown.
+    It also steps aside when the day starts to flip: the index has moved at least
+    ``index_flat_day_flip_release_pct`` % in the trade's direction over the last
+    ``index_flat_day_flip_release_seconds`` (CALL: up, PUT: down).
+    Fails open (no block) when today's open, spot or the cross count is unknown; an unknown
+    recent move (restart, feed gap) does not release.
     """
     settings = settings or get_settings()
     if not bool(getattr(settings, "index_flat_day_entry_block_enabled", True)):
@@ -518,8 +522,31 @@ def index_flat_day_entry_blocked(
         "minOpenCrosses": min_crosses,
     }
     if abs(move_pct) < band and crosses >= min_crosses:
+        flipped, flip_meta = _flat_day_flip_release(sym, side_v, settings)
+        meta.update(flip_meta)
+        if flipped:
+            return False, "ok", meta
         return True, reason, meta
     return False, "ok", meta
+
+
+def _flat_day_flip_release(sym: str, side_v: str, settings: Any) -> tuple[bool, dict[str, Any]]:
+    """Has the index started to move the trade's way (CALL: up, PUT: down)? See the flat-day rule."""
+    need = float(getattr(settings, "index_flat_day_flip_release_pct", 0.05) or 0.0)
+    if need <= 0:
+        return False, {}
+    from app.engines.index_tick_helpers import index_net_move_pct
+
+    seconds = float(getattr(settings, "index_flat_day_flip_release_seconds", 900.0) or 900.0)
+    read = index_net_move_pct(sym, seconds)
+    net = None if not read else float(read.get("netPct") or 0.0)
+    signed = None if net is None else (net if side_v == "CALL" else -net)
+    released = signed is not None and signed >= need
+    return released, {
+        "flipReleased": released,
+        "flipMovePct": None if signed is None else round(signed, 3),
+        "flipNeedPct": need,
+    }
 
 
 def index_flat_day_entry_block_summary(settings: Any = None) -> dict[str, Any]:
@@ -533,10 +560,16 @@ def index_flat_day_entry_block_summary(settings: Any = None) -> dict[str, Any]:
             f"{getattr(settings, 'index_flat_day_end_hm', '15:30')} IST"
         ),
         "reasons": ["index_flat_day_blocks_call", "index_flat_day_blocks_put"],
+        "flipReleasePct": float(getattr(settings, "index_flat_day_flip_release_pct", 0.05) or 0.0),
+        "flipReleaseSeconds": float(
+            getattr(settings, "index_flat_day_flip_release_seconds", 900.0) or 900.0
+        ),
         "openCrosses": {},
     }
     try:
-        from app.engines.index_tick_helpers import index_session_extremes
+        from app.engines.index_tick_helpers import index_net_move_status, index_session_extremes
+
+        out["indexMoveNow"] = index_net_move_status(out["flipReleaseSeconds"])
 
         for sym in ("NIFTY", "SENSEX"):
             ext = index_session_extremes(sym)

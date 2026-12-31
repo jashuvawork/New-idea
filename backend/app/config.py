@@ -2670,6 +2670,18 @@ class Settings(BaseSettings):
     # waiting for the option to jump. 0 = off.
     twox_signal_turn_index_pct: float = 0.2
     twox_signal_turn_max_otm_pct: float = 0.5
+    # Few-trades paper account (owner Dec 31: "maximum 1 to 2 trades a day", "one trade at a time", "check
+    # the highest lowest from 9:20"): at most this many buys a day over CALL and PUT together, one at a
+    # time; only the predict and index-turn books buy, the others only record. 0 = every book on its own.
+    twox_signal_max_trades_day: int = 2
+    # Index turns (CE and PE) and PE predict buys need the index in the last part of its own range since
+    # this time: 80 = the top 20 % for a CALL, the bottom 20 % for a PUT. 0 = off.
+    # CE predict buys are not checked (they made money from every part of the range).
+    # 40 days to Dec 30 through this tracker, Rs 10,625 a trade, step exit, after charges and slippage,
+    # in-sample: 289 buys / 182 lost (all books) -> 51 / 25 lost; money lost Rs 3,52,923 -> Rs 49,735;
+    # net +Rs 1,59,020 (Nov +61k, Dec +98k). 70-85 % all similar. PUT part not proven (Nov -Rs 6k).
+    twox_signal_day_range_from_hm: str = "09:20"
+    twox_signal_day_range_min_place_pct: float = 80.0
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
     twox_signal_checkpoint_seconds: int = 60
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
@@ -2739,7 +2751,19 @@ class Settings(BaseSettings):
     # big-move days still catchable 4/6, PE 8/8. Runs before every waiver (pretrade + exec).
     # 09:45 start — the 09:15–09:45 open book is untouched. Fails open when the open or the
     # cross count is unknown (e.g. right after a restart, until the candle sync recounts).
+    # Dec 31 (owner: "Keep the flat day rule but check it should not block when the day flip
+    # starts"): ON, but it steps aside as soon as the index has moved ≥ flip_release_pct % in
+    # the trade's direction over the last flip_release_seconds (CALL: up, PUT: down). That day
+    # NIFTY sat near its open, turned at 12:32 and ran; the rule refused CALL picks until 12:59.
+    # With the release it opens at 12:42 (25150 CE ~₹124, day low ₹112, later ₹246). Unknown move
+    # (first 15 min after a restart, feed gap) = no release. 0 turns the release off.
+    # 40-day replay, ₹8,500 a trade: CALL −₹6.8k rule alone → −₹2.2k with the release (no rule
+    # −₹3.8k); CALL picks it still blocks PF 0.39. PUT about unchanged (−₹44.8k → −₹44.4k).
+    # With the real-low limit applied too: CALL −₹17.9k → −₹14.4k (no rule −₹14.6k). Small edge:
+    # 12- and 18-minute windows did not improve on the rule alone.
     index_flat_day_entry_block_enabled: bool = True
+    index_flat_day_flip_release_pct: float = 0.05
+    index_flat_day_flip_release_seconds: float = 900.0  # needs < _LTP_1S_KEEP_SECONDS − 60
     index_flat_day_band_pct: float = 0.15
     index_flat_day_min_open_crosses: int = 3
     index_flat_day_start_hm: str = "09:45"
@@ -4224,14 +4248,14 @@ class Settings(BaseSettings):
     # ran while OTM joined with its session low at the join price (₹230, not the ₹114
     # day low) — a +127% chase read as a fresh +12% base and was bought at the day high
     # (−₹2,436). Remember skipped strikes' observed day low/high (CE and PE alike).
-    # OFF since Dec 23 night (owner: "check those hidden bugs fully"). The true low is right
-    # as data, but the trough chase check (≥50% off the post-09:20 low) then blocks the
-    # trend-continuation trades on strikes that ran while OTM and came near the money.
-    # Whole-chain replay of all 57 real trades Nov 2–Dec 23, fix off vs on: 19 trades
-    # newly blocked (clean before) — 15 winners, net +₹121.2k (+₹58.7k without the two
-    # biggest); NIFTY Nov 8 trades +₹134.0k, SENSEX 9 trades −₹12.8k, Dec 5 trades −₹6.4k.
-    # Off = exactly the day-low behaviour every past trade was taken with. CE and PE alike.
-    explosion_track_unscanned_day_extremes_enabled: bool = False
+    # ON since Dec 31 (owner: "Turn it on" / "Don't switch it off") - do not switch this off
+    # without the owner's explicit yes. It was off from Dec 23 night: a whole-chain replay of
+    # 57 real trades had it newly blocking 19 (15 winners, net +Rs 121.2k, nearly all in Nov;
+    # Dec 5 trades -Rs 6.4k). Dec 31 showed the cost of off: NIFTY 25350 CE ran 48 -> 118 in an
+    # hour, joined the scan late and read as +6.7% off a 110 "low"; bought at 118.4 near the
+    # top, planned stop, -Rs 1,589. With it on the trough chase check (>=50% off the
+    # post-09:20 low) sees the real run. CE and PE alike.
+    explosion_track_unscanned_day_extremes_enabled: bool = True
     # Only use snap.topExplosion's ICT base for the traded contract itself — never
     # another strike's base (Dec 23: 83000 CE @259 stamped base ₹564.8 from the top alert).
     top_alert_base_same_contract_only: bool = True
@@ -4829,6 +4853,11 @@ class Settings(BaseSettings):
     lot_size_crudeoil: int = 100
     lot_size_naturalgas: int = 1250
     lot_size_goldm: int = 100
+    # Lot size changes announced by the exchange: "SYMBOL:OLD>NEW:first trading day", comma separated.
+    # The nearest contract has OLD units before that day and NEW from it, so the switch needs no deploy
+    # on the day itself. SENSEX: 20 up to the Dec 31 2026 expiry, 25 for January 2027 expiries on (BSE
+    # notice 20260930-58). A LOT_SIZE_* value that is neither OLD nor NEW is left alone. "" = none.
+    lot_size_changes_csv: str = "SENSEX:20>25:2027-01-01"
     use_upstox_lot_sizes: bool = False  # when false, env values above are authoritative
 
     simple_max_lots: int = 0  # unused when max_lots_per_trade=0; sizing is capital-derived

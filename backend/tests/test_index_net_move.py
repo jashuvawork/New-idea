@@ -59,8 +59,8 @@ def test_one_sample_per_second_keeps_latest_price():
     assert list(ith._ltp_1s["NIFTY"]) == [(10.0, 25002.0), (11.0, 25003.0)]
 
 
-def test_buffer_trimmed_to_seven_minutes():
-    _feed("NIFTY", 25000.0, 0.0, 1000)
+def test_buffer_trimmed_to_its_window():
+    _feed("NIFTY", 25000.0, 0.0, 2000)
     buf = ith._ltp_1s["NIFTY"]
     assert buf[-1][0] - buf[0][0] <= ith._LTP_1S_KEEP_SECONDS
     assert len(buf) <= int(ith._LTP_1S_KEEP_SECONDS) + 1
