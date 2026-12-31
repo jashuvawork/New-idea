@@ -1,5 +1,8 @@
 """Flat-day stand-aside: no CE or PE entry on a going-nowhere day (owner, Dec 27).
 
+OFF by default since Dec 31 (owner: trade when the move is there). The tests below switch it
+on to check the rule itself; ``test_off_by_default`` checks it blocks neither side as shipped.
+
 The index must be within ±0.15 % of today's open AND its 1-minute closes must have crossed
 that open at least 3 times. Once the index breaks out of the band (either way) the day is
 no longer flat and both sides are free again. CE and PE are blocked and released together.
@@ -56,6 +59,7 @@ def day(monkeypatch):
 
 
 def _blocked(side, now=AT_1117, **kw):
+    kw.setdefault("index_flat_day_entry_block_enabled", True)
     return index_flat_day_entry_blocked("SENSEX", side, SNAP, settings=Settings(**kw), now=now)
 
 
@@ -131,6 +135,22 @@ def test_switch_off(day, side):
 
 
 @pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
+def test_off_by_default(day, side, monkeypatch):
+    """Dec 31, 12:52: NIFTY near its open after many crosses — a CE or PE pick goes through."""
+    from app.engines import index_lift_turn_guards as g
+
+    day(0.03, 7)
+    assert Settings().index_flat_day_entry_block_enabled is False
+    assert index_flat_day_entry_blocked(
+        "SENSEX", side, SNAP, settings=Settings(), now=AT_1117,
+    ) == (False, "ok", {})
+    # The combined guard (every index check together) no longer returns the flat-day block.
+    monkeypatch.setattr(g, "_with_day_now", lambda: AT_1117)
+    _blocked_any, why, _ = index_lift_turn_blocks_side("SENSEX", side, SNAP, settings=Settings())
+    assert not why.startswith("index_flat_day_blocks")
+
+
+@pytest.mark.parametrize("side", [Side.CALL, Side.PUT])
 def test_unknown_cross_count_fails_open(day, side, monkeypatch):
     day(0.02, 6)
     monkeypatch.setattr(ith, "index_session_extremes", lambda symbol: {"openCrosses": None})
@@ -157,12 +177,15 @@ def test_runs_before_every_waiver(day, side, reason, monkeypatch):
         g, "index_lift_turn_option_rip_waiver",
         lambda *a, **k: (True, "waived", {}),
     )
-    blocked, why, _ = index_lift_turn_blocks_side("SENSEX", side, SNAP, settings=Settings())
+    blocked, why, _ = index_lift_turn_blocks_side(
+        "SENSEX", side, SNAP, settings=Settings(index_flat_day_entry_block_enabled=True),
+    )
     assert blocked is True and why == reason
 
 
 def test_summary_lists_both_reasons():
-    s = index_flat_day_entry_block_summary(Settings())
+    assert index_flat_day_entry_block_summary(Settings())["enabled"] is False  # as shipped
+    s = index_flat_day_entry_block_summary(Settings(index_flat_day_entry_block_enabled=True))
     assert s["enabled"] is True
     assert s["bandPct"] == 0.15 and s["minOpenCrosses"] == 3
     assert s["reasons"] == ["index_flat_day_blocks_call", "index_flat_day_blocks_put"]
