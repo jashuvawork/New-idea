@@ -471,7 +471,7 @@ def index_flat_day_entry_blocked(
     Fails open (no block) when today's open, spot or the cross count is unknown.
     """
     settings = settings or get_settings()
-    if not bool(getattr(settings, "index_flat_day_entry_block_enabled", True)):
+    if not bool(getattr(settings, "index_flat_day_entry_block_enabled", False)):
         return False, "ok", {}
     side_v = _side_val(side)
     if side_v not in ("CALL", "PUT"):
@@ -525,7 +525,7 @@ def index_flat_day_entry_blocked(
 def index_flat_day_entry_block_summary(settings: Any = None) -> dict[str, Any]:
     settings = settings or get_settings()
     out: dict[str, Any] = {
-        "enabled": bool(getattr(settings, "index_flat_day_entry_block_enabled", True)),
+        "enabled": bool(getattr(settings, "index_flat_day_entry_block_enabled", False)),
         "bandPct": float(getattr(settings, "index_flat_day_band_pct", 0.15) or 0.0),
         "minOpenCrosses": int(getattr(settings, "index_flat_day_min_open_crosses", 3) or 0),
         "window": (

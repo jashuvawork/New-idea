@@ -2751,7 +2751,11 @@ class Settings(BaseSettings):
     # big-move days still catchable 4/6, PE 8/8. Runs before every waiver (pretrade + exec).
     # 09:45 start — the 09:15–09:45 open book is untouched. Fails open when the open or the
     # cross count is unknown (e.g. right after a restart, until the candle sync recounts).
-    index_flat_day_entry_block_enabled: bool = True
+    # OFF since Dec 31 (owner: "turn off this flat day rule, I asked to trade when moment is
+    # there"). That day it refused CALL picks 634 times while the index sat near its open, among
+    # them NIFTY 25250 CE at 12:52 (₹109 → ₹181 later). Known cost: 40-day replay of the picks it
+    # blocks (₹8,500 a trade): CALL 39 trades, PF 0.57, −₹13.2k; PUT 38 trades, PF 0.78, −₹6.3k.
+    index_flat_day_entry_block_enabled: bool = False
     index_flat_day_band_pct: float = 0.15
     index_flat_day_min_open_crosses: int = 3
     index_flat_day_start_hm: str = "09:45"
