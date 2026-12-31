@@ -170,6 +170,7 @@ const SHAPE_LABEL: Record<string, string> = {
   day_low: 'Day-low turn',
   other: 'Other',
   open: 'Open setup',
+  turn: 'Index turn',
 };
 
 function hhmm(iso?: string): string {
@@ -211,6 +212,8 @@ const ENTRY_LABEL: Record<string, string> = {
   best_paused: 'Best pick, side paused on live (paper)',
   predict_ce: 'Predict CE: 2X now; else option led the index, +8% in 60s and index joined',
   predict_pe: 'Predict PE: 2X now; else near the money, put +8% within 10 min while the index is not yet sliding',
+  turn_ce: 'Index turn CE: index up 0.2% from its last-hour low, buy at once',
+  turn_pe: 'Index turn PE: index down 0.2% from its last-hour high, buy at once',
 };
 
 function targetCell(t?: TargetState): { text: string; cls: string } {
@@ -228,12 +231,16 @@ const BASE_PLANS: [string, string][] = [
 ];
 
 /** Fixed plans plus the ones the server reports: h<N> = half at +N %, rest at 2×; p<N> = hold, then
- *  sell all N % under the highest price once doubled. */
+ *  sell all N % under the highest price once doubled; s<N> = stop climbs from 2× in steps of N %. */
 function plansFor(books: Record<string, Record<string, BookStats | TargetBook>>): [string, string][] {
   const extra = new Set<string>();
-  Object.values(books).forEach((b) => Object.keys(b ?? {}).forEach((k) => /^[hp]\d+$/.test(k) && extra.add(k)));
+  Object.values(books).forEach((b) => Object.keys(b ?? {}).forEach((k) => /^[hps]\d+$/.test(k) && extra.add(k)));
   const label = (k: string) =>
-    k[0] === 'h' ? `Half at +${k.slice(1)}%, rest 2×` : `Hold to 2×, then ${k.slice(1)}% below high`;
+    k[0] === 'h'
+      ? `Half at +${k.slice(1)}%, rest 2×`
+      : k[0] === 's'
+        ? `Steps: 2×, then every +${k.slice(1)}%`
+        : `Hold to 2×, then ${k.slice(1)}% below high`;
   return [...BASE_PLANS, ...[...extra].sort().map((k): [string, string] => [k, label(k)])];
 }
 
