@@ -146,6 +146,12 @@ def _freeze_market_clock(monkeypatch):
     monkeypatch.setattr(
         "app.engines.index_lift_turn_guards._with_day_now", lambda: _FROZEN_NOW, raising=False,
     )
+    # Dated lot-size changes (SENSEX 20 -> 25 from Jan 1 2027) read the real date: tests that expect
+    # SENSEX 20 failed from Jan 1 and would have stopped every deploy. tests/test_lot_size_changes.py
+    # sets its own day and covers both sides of the switch.
+    monkeypatch.setattr(
+        "app.engines.capital_allocator._today_ist", lambda: _FROZEN_NOW.strftime("%Y-%m-%d"),
+    )
     # Wide trail holds profit exits on explosion trades opened from 09:45; whether a test
     # trade qualifies would depend on the wall clock at openedAt. Pass-through for the suite;
     # tests/test_wide_trail_exit.py restores the real hook.
