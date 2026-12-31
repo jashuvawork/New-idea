@@ -301,3 +301,24 @@ def test_live_structural_hold_bypasses_entry_per_trade_risk_cap():
 
     assert ok is True
     assert reason == "passed"
+
+
+def _workflow_commands(path):
+    return "\n".join(
+        line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")
+    )
+
+
+def test_no_workflow_deletes_the_trade_history():
+    """purge-logs deletes every saved trade; going live must never do that."""
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        assert "purge-logs" not in _workflow_commands(path), path.name
+
+
+def test_go_live_workflows_reach_the_resume_step():
+    """The server script runs with pipefail: ``status | json.tool | head`` could end it before the
+    trader is resumed, which left execution stopped."""
+    for name in ("arm-live-on-push.yml", "deploy-ec2.yml"):
+        text = _workflow_commands(ROOT / ".github/workflows" / name)
+        assert "json.tool | head" not in text, name
+        assert text.index("set-execution-mode.sh --live") < text.index("/api/execution/resume"), name
