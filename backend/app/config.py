@@ -2670,6 +2670,18 @@ class Settings(BaseSettings):
     # waiting for the option to jump. 0 = off.
     twox_signal_turn_index_pct: float = 0.2
     twox_signal_turn_max_otm_pct: float = 0.5
+    # Few-trades paper account (owner Dec 31: "maximum 1 to 2 trades a day", "one trade at a time", "check
+    # the highest lowest from 9:20"): at most this many buys a day over CALL and PUT together, one at a
+    # time; only the predict and index-turn books buy, the others only record. 0 = every book on its own.
+    twox_signal_max_trades_day: int = 2
+    # Index turns (CE and PE) and PE predict buys need the index in the last part of its own range since
+    # this time: 80 = the top 20 % for a CALL, the bottom 20 % for a PUT. 0 = off.
+    # CE predict buys are not checked (they made money from every part of the range).
+    # 40 days to Dec 30 through this tracker, Rs 10,625 a trade, step exit, after charges and slippage,
+    # in-sample: 289 buys / 182 lost (all books) -> 51 / 25 lost; money lost Rs 3,52,923 -> Rs 49,735;
+    # net +Rs 1,59,020 (Nov +61k, Dec +98k). 70-85 % all similar. PUT part not proven (Nov -Rs 6k).
+    twox_signal_day_range_from_hm: str = "09:20"
+    twox_signal_day_range_min_place_pct: float = 80.0
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
     twox_signal_checkpoint_seconds: int = 60
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,

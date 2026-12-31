@@ -143,6 +143,7 @@ interface TwoXView {
     byShape: Record<string, number>;
     byEntryType?: Record<string, number>;
     open: unknown[];
+    account?: { maxTradesDay: number; buysToday: number };
     summary: {
       signals: number;
       twoXSignals: number;
@@ -156,6 +157,7 @@ interface TwoXView {
         reached2xAfterSignal?: number;
       };
       books?: Record<string, Record<string, BookStats | TargetBook>>;
+      account?: Record<string, BookStats | TargetBook>;
       predictScore?: Record<string, { up: ScoreCell; no: ScoreCell }>;
     };
   } | null;
@@ -203,6 +205,7 @@ function outcome(r: TwoXRow): { text: string; cls: string } {
 }
 
 const ENTRY_LABEL: Record<string, string> = {
+  account: 'ALL PAPER TRADES TODAY (CE + PE predict and index-turn books together)',
   breakout: 'Breakout',
   with_day: 'With day',
   gap_fade: 'Gap fade 09:15',
@@ -427,7 +430,11 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
           09:15–09:20 high/low: 1 strike OTM that way). <b className="text-white">Best pick</b>: one trade at a time
           across NIFTY and SENSEX — a 10:00+ on-time 2× signal with no skip, on a side the bot may trade, priced
           inside its band (NIFTY ₹30–80, SENSEX ₹100–300); when several fire together, the one nearest the money. A
-          strike whose price was frozen or missing for a minute cannot launch on its first new price.
+          strike whose price was frozen or missing for a minute cannot launch on its first new price.{' '}
+          <b className="text-white">Few trades</b> (since Jan 1): at most 2 paper buys a day, one at a time, calls and
+          puts together. Only the predict and index-turn books buy; the others only record. Index turns and puts are
+          bought only when the index is in the last 20% of its range since 09:20 — near the day&apos;s high for a call,
+          near the day&apos;s low for a put.
         </p>
         {err ? <div className="text-nexus-red">Could not load: {err}</div> : null}
         {!st ? (
@@ -455,7 +462,12 @@ export function TwoXSignalPanel({ pollMs = 15000 }: { pollMs?: number }) {
               </div>
             </div>
             <div className="space-y-1">
-              <BookGrid books={sum?.books} />
+              {st.account?.maxTradesDay ? (
+                <div className="text-[11px] font-mono text-white">
+                  Paper buys today: {st.account.buysToday} of {st.account.maxTradesDay} · one at a time
+                </div>
+              ) : null}
+              <BookGrid books={sum?.books ? { ...(sum.account ? { account: sum.account } : {}), ...sum.books } : undefined} />
               <PredictScore score={sum?.predictScore} />
               <BookLine label="Breakout · trail exit · CALL" b={sum?.twoX.oneAtATimeCall} />
               <BookLine label="Breakout · trail exit · PUT" b={sum?.twoX.oneAtATimePut} />
