@@ -2647,6 +2647,9 @@ class Settings(BaseSettings):
     # No PUT after the index rose more than this % in the last hour. 0 = off. PUT only: good CALLs
     # start off a low, so the CALL mirror costs Rs 24k over the same 40 days.
     twox_signal_predict_pe_max_index_rise60_pct: float = 0.1
+    # No CALL that is already this % above its lowest price of the last hour (100 = it already doubled).
+    # 0 = off. CALL only: PUTs that already doubled kept running (40 days), so the PUT mirror costs.
+    twox_signal_predict_ce_max_rise60_pct: float = 100.0
     # Paper: PE predict book buys PUT 2X launches at once (owner Dec 28: paper takes PUTs too).
     twox_signal_predict_pe_buy_2x: bool = True
     # Paper: best-pick book for the side live trading has paused (own slot and daily stop).
@@ -2657,6 +2660,16 @@ class Settings(BaseSettings):
     # all N % under the option's highest price, or at once on a crash (this % within 15 s). 0 = off.
     twox_signal_peak_trail_pct: int = 12
     twox_signal_peak_crash_pct: float = 7.0
+    # Paper exit plan s<N> (owner Dec 31: 20 -> 40 -> 60 -> 80, sell when it falls back to the last step):
+    # hold everything; from 2x the stop climbs every N % of the buy price, no top. A step counts once the
+    # price has been margin % above it. 0 = plan off.
+    twox_signal_step_size_pct: int = 50
+    twox_signal_step_margin_pct: float = 10.0
+    # Paper books turn_ce / turn_pe (owner Dec 31: "the moment is already gone by the time you see it"):
+    # buy as soon as the index has turned this % from its last-hour high (PUT) / low (CALL), without
+    # waiting for the option to jump. 0 = off.
+    twox_signal_turn_index_pct: float = 0.2
+    twox_signal_turn_max_otm_pct: float = 0.5
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
     twox_signal_checkpoint_seconds: int = 60
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,

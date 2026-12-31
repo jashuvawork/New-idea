@@ -49,7 +49,7 @@ displacing the 10:00+ books: on the 37 days, mixing them in cut the breakout +50
 Paper books (on-time 2X signals only): one per entry type (``breakout``; ``with_day`` = the
 index already >= ``with_day_min_index_pct`` % our way since the 09:15 open) and exit plan
 (trail / sell at +50 % / sell at 2x / half at +75 % / hold to 2x, then 12 % under the highest
-price), one trade at a time, each with its own daily loss stop (25 % of the capital book). Skip rules (``skip_rules``, mirrored for CALL / PUT), found on the
+price / hold to 2x, then a stop that climbs in steps), one trade at a time, each with its own daily loss stop (25 % of the capital book). Skip rules (``skip_rules``, mirrored for CALL / PUT), found on the
 losing book trades of the same 37 days, so in-sample and paper only: no book trade while the
 index moved against the signal over the last ``index_move_window_s`` (``index_against_5m``),
 nor on a strike more than ``max_otm_pct`` % out of the money (``far_otm``). The breakout books
@@ -140,7 +140,12 @@ BEST_PAUSED_BOOK = "best_paused"
 #     * no PUT after the index rose > predict_pe_max_index_rise60_pct % in the last hour. PUT only:
 #       the CALL mirror (index fell in the last hour) costs CALL ~Rs 24k, because good CALLs start
 #       off a low. 45-90 min and 0.1-0.15 % all beat no rule for PUT.
-#     Both rules, this tracker: CALL +Rs 1,04,904 -> +Rs 1,08,836 (47 -> 44 trades), PUT +Rs 19,706
+#     * no CALL already >= predict_ce_max_rise60_pct % above its lowest price of the last hour: it has
+#       doubled before we buy (owner Dec 31). Half at +75 %: +Rs 1,09,648 -> +Rs 1,24,837 (44 -> 38
+#       trades, still 26 won), better in Nov and in Dec and in every exit plan; limits of 80-120 % were
+#       all at least as good as no rule. CALL only: big PUT days keep running, the same limit takes
+#       about two thirds of the PUT book's profit away.
+#     First two rules, this tracker: CALL +Rs 1,04,904 -> +Rs 1,08,836 (47 -> 44 trades), PUT +Rs 19,706
 #     -> +Rs 32,361 (47 -> 39 trades; losing trades cost Rs 58,308, was Rs 78,318). Better in Nov and
 #     in Dec, and in the +50 % and 2x exit plans too.
 #     Tested and left out, each cost CALL more than it saved: a tighter stop, stop to entry after
@@ -148,7 +153,17 @@ BEST_PAUSED_BOOK = "best_paused"
 PREDICT_BOOKS = {"CALL": "predict_ce", "PUT": "predict_pe"}
 # Launch-time "no" judgements (kept on the prediction scorecard as NO calls).
 PREDICT_RULE_SKIPS = ("index_already_ran", "far_from_money", "put_2x_not_bought")
-BOOKS = (*ENTRY_TYPES, BEST_BOOK, BEST_PAUSED_BOOK, *PREDICT_BOOKS.values())
+# Index-turn books (paper), one per side, CALL and PUT mirrored (owner Dec 31: "the moment is already
+# gone by the time you see it"): buy on the index turning, before the option has jumped (_turn_step).
+#   Bought a median 42 % above the option's last-hour low (PUT predict book: 63 %). This tracker, 40 days
+#   to Dec 30, Rs 10,625 a trade, after charges and slippage, step exit s50 / half at +75 %, in-sample:
+#   PUT +Rs 66,560 / +Rs 51,969 (40 trades), CALL +Rs 37,312 / +Rs 13,911 (55 trades).
+#   NOT proven: most of it is gone at a turn of 0.17 % or 0.23 % (PUT +Rs 20,210 / +Rs 7,621, CALL
+#   +Rs 31,773 / +Rs 8,808 with s50), so 0.2 % may be luck. Own books: they change no other book.
+TURN_BOOKS = {"CALL": "turn_ce", "PUT": "turn_pe"}
+BOOKS = (*ENTRY_TYPES, BEST_BOOK, BEST_PAUSED_BOOK, *PREDICT_BOOKS.values(), *TURN_BOOKS.values())
+# Paper entries that are not launches: they count in the books only, not in the launch statistics.
+PAPER_ENTRY_KINDS = ("follow_through", "index_turn")
 # Prediction scorecard: every predict-book judgement (UP = 2X at launch or follow-through, NO = no
 # follow-through) is followed from its check price: did the option reach +20 % before -10 %,
 # +50 % before -25 %, 2x before -25 % (by 15:15)? Measures whether the prediction comes true.
@@ -219,6 +234,11 @@ class TwoXParams:
     predict_pe_max_join_index_pct: float = 0.03
     predict_last_buy_hm: str = "14:30"            # no predict buy from here on (CALL and PUT); "" = off
     predict_pe_max_index_rise60_pct: float = 0.1  # no PUT after a bigger index rise in the last hour; 0 = off
+    predict_ce_max_rise60_pct: float = 100.0      # no CALL already this far above its last-hour low; 0 = off
+    # Index-turn books: buy once the index has turned this % from its last-hour high (PUT) / low (CALL),
+    # the option nearest the money inside its band, < turn_max_otm_pct % out of the money. 0 = off.
+    turn_index_pct: float = 0.2
+    turn_max_otm_pct: float = 0.5
     # Split exit plan "h<split_target_pct>": sell half at +split_target_pct %, then the rest at
     # +split_runner_pct % with its stop moved to the entry price (25 % stop before the first half).
     # Owner choice Dec 28: half at +75 %. 37 days (CALL predict, one at a time): +Rs 1,36,365,
@@ -240,12 +260,25 @@ class TwoXParams:
     peak_be_pct: float = 75.0
     peak_crash_pct: float = 7.0              # 0 = no crash rule
     peak_crash_window_s: float = 15.0
+    # Exit plan "s<step_size_pct>" (owner Dec 31: "started at 20 it will reach 40 ... 60 ... 80; if it
+    # falls back after 70, sell it at 60"): nothing is sold on the way up and there is no top. From
+    # +step_first_pct % (2x) the stop climbs in steps of step_size_pct % of the buy price; a step counts
+    # once the price has been step_margin_pct % above it, so a touch does not sell at once. Bought at 20:
+    # 42 locks 40, 52 locks 50, 62 locks 60. Before that the stop is the entry price from +peak_be_pct %.
+    # CALL and PUT alike. Same 40 days, in-sample, after charges and slippage:
+    #   CALL predict book +Rs 1,53,705 (35 trades, 22 won) vs +Rs 1,41,835 p12, +Rs 1,24,837 h75.
+    #   PUT predict book +Rs 24,530 (37, 11 won) vs +Rs 35,514 p12, +Rs 33,111 h75: worse there.
+    # So it runs next to the other plans to be measured and replaces none of them. 0 = plan off.
+    step_size_pct: int = 50
+    step_first_pct: float = 100.0
+    step_margin_pct: float = 10.0
 
     @property
     def target_keys(self) -> tuple[str, ...]:
         split = (f"h{self.split_target_pct}",) if self.split_target_pct > 0 else ()
         peak = (f"p{self.peak_trail_pct}",) if self.peak_trail_pct > 0 else ()
-        return (*(str(t) for t in self.targets_pct), *split, *peak)
+        step = (f"s{self.step_size_pct}",) if self.step_size_pct > 0 else ()
+        return (*(str(t) for t in self.targets_pct), *split, *peak, *step)
 
     @property
     def exit_plans(self) -> tuple[str, ...]:
@@ -330,9 +363,16 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         predict_pe_max_index_rise60_pct=float(
             getattr(s, "twox_signal_predict_pe_max_index_rise60_pct", d.predict_pe_max_index_rise60_pct)
         ),
+        predict_ce_max_rise60_pct=float(
+            getattr(s, "twox_signal_predict_ce_max_rise60_pct", d.predict_ce_max_rise60_pct)
+        ),
+        turn_index_pct=float(getattr(s, "twox_signal_turn_index_pct", d.turn_index_pct)),
+        turn_max_otm_pct=float(getattr(s, "twox_signal_turn_max_otm_pct", d.turn_max_otm_pct)),
         split_target_pct=int(getattr(s, "twox_signal_split_target_pct", d.split_target_pct)),
         peak_trail_pct=int(getattr(s, "twox_signal_peak_trail_pct", d.peak_trail_pct)),
         peak_crash_pct=float(getattr(s, "twox_signal_peak_crash_pct", d.peak_crash_pct)),
+        step_size_pct=int(getattr(s, "twox_signal_step_size_pct", d.step_size_pct)),
+        step_margin_pct=float(getattr(s, "twox_signal_step_margin_pct", d.step_margin_pct)),
         predict_pe_buy_2x=bool(getattr(s, "twox_signal_predict_pe_buy_2x", d.predict_pe_buy_2x)),
         best_paused_book=bool(getattr(s, "twox_signal_best_paused_book", d.best_paused_book)),
     )
@@ -531,8 +571,9 @@ class TwoXTracker:
         self.predict_counts: dict[str, int] = {
             "confirmed": 0, "noFollowThrough": 0, "dataGap": 0, "noPrice": 0, "notPicked": 0,
             "indexNotJoined": 0, "indexAlreadySliding": 0, "noIndex": 0,
-            "tooLateToDouble": 0, "indexRoseLastHour": 0,
+            "tooLateToDouble": 0, "indexRoseLastHour": 0, "alreadyDoubled": 0,
         }
+        self._turn_armed: dict[str, bool] = {}                   # "symbol:side" -> may signal a turn
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -650,6 +691,7 @@ class TwoXTracker:
                 new_rows.append(row)
         self._pick_best(new_rows, ts)
         entries = self._predict_step(new_rows, prices, frozen, now, ts)
+        entries += self._turn_step(prices, meta, frozen, now, ts)
         out += [self._public(r, "signal") for r in new_rows]
         out += [self._public(r, "signal") for r in entries]
         return out
@@ -746,7 +788,7 @@ class TwoXTracker:
                 self.predict_counts["dataGap"] += 1
                 continue
             if px >= row["fillPremium"] * (1.0 + p.predict_follow_pct / 100.0):
-                why = self._predict_index_check(row, ts) or self._predict_loss_rule(row, now, ts)
+                why = self._predict_index_check(row, ts) or self._predict_loss_rule(row, now, ts, px)
                 if why is None:
                     self.predict_counts["confirmed"] += 1
                     cands.append((_otm_rank(row), row["key"], row, px))
@@ -764,7 +806,7 @@ class TwoXTracker:
         for r in new_rows:
             kind = r.get("_predict")
             if kind == "now":
-                why = self._predict_loss_rule(r, now, ts)
+                why = self._predict_loss_rule(r, now, ts, _num(r.get("observedPremium")))
                 if why is None:
                     cands.append((_otm_rank(r), r["key"], r, None))
                     self._track_prediction(r, "up", "2x_launch", _num(r.get("observedPremium")), now)
@@ -825,9 +867,12 @@ class TwoXTracker:
                 self.predict_counts["notPicked"] += 1
         return entries
 
-    def _predict_loss_rule(self, row: Mapping[str, Any], now: datetime, ts: float) -> Optional[str]:
+    def _predict_loss_rule(
+        self, row: Mapping[str, Any], now: datetime, ts: float, px: float = 0.0
+    ) -> Optional[str]:
         """Loss rules at the moment of the buy (see PREDICT_BOOKS). None = may buy. In the first
-        hour of the day there is no price an hour ago, so the PUT rule cannot block."""
+        hour of the day there is no price an hour ago, so the PUT rule cannot block. ``px`` = the
+        option's price now, for the CALL "already doubled" rule (0 = not judged)."""
         p = self.p
         if p.predict_last_buy_hm and _hm(now) >= p.predict_last_buy_hm:
             return "tooLateToDouble"
@@ -836,7 +881,119 @@ class TwoXTracker:
             now_px, ago = self._index_spot(sym, ts), self._index_spot_ago(sym, ts, HOUR_S)
             if now_px > 0 and ago > 0 and round((now_px / ago - 1.0) * 100.0, 6) > p.predict_pe_max_index_rise60_pct:
                 return "indexRoseLastHour"
+        if row.get("side") == "CALL" and p.predict_ce_max_rise60_pct > 0 and px > 0:
+            st = self._strikes.get(row["key"])
+            low = min((v for t, v in st.hist if ts - t <= HOUR_S), default=0.0) if st else 0.0
+            if low > 0 and round((px / low - 1.0) * 100.0, 6) >= p.predict_ce_max_rise60_pct:
+                return "alreadyDoubled"
         return None
+
+    def _turn_step(
+        self, prices: Mapping[str, float], meta: Mapping[str, Mapping[str, Any]], frozen: set[str],
+        now: datetime, ts: float,
+    ) -> list[dict[str, Any]]:
+        """Index-turn books (paper, CALL / PUT mirrored): buy early, on the index and not on a jump of
+        the option. The first time the index is turn_index_pct % under its highest price of the last
+        hour (PUT) / over its lowest (CALL), buy the option nearest the money that is inside its index
+        band and < turn_max_otm_pct % out of the money. The index must come back to a third of that
+        move before it can signal again. Same hours, last-buy time and PUT "index rose for an hour"
+        rule as the predict books; one trade at a time per side with its own daily stop."""
+        p = self.p
+        if p.turn_index_pct <= 0:
+            return []
+        hm = _hm(now)
+        open_ts = ts - (now.hour * 3600 + now.minute * 60 + now.second + now.microsecond / 1e6 - OPEN_SOD)
+        cands: dict[str, list[tuple[float, str, dict[str, Any], Optional[float]]]] = {}
+        for sym, (seen_ts, spot) in self._live_spot.items():
+            if seen_ts != ts or ts < open_ts or sym in frozen:
+                continue
+            hour = [v for t, v in self._spot_hist.get(sym, ()) if ts - t <= HOUR_S and t >= open_ts]
+            for side in TURN_BOOKS:
+                sgn = 1.0 if side == "CALL" else -1.0
+                turned = round((spot / (min(hour) if side == "CALL" else max(hour)) - 1.0) * 100.0 * sgn, 6)
+                k = f"{sym}:{side}"
+                if turned <= p.turn_index_pct / 3.0:
+                    self._turn_armed[k] = True
+                    continue
+                if turned < p.turn_index_pct or not self._turn_armed.get(k, True):
+                    continue
+                self._turn_armed[k] = False          # one signal per turn, bought or not
+                if not p.early_until_hm <= hm <= p.predict_end_hm:
+                    continue
+                row = self._turn_row(sym, side, spot, turned, prices, meta, now)
+                if row is not None and self._predict_loss_rule(row, now, ts) is None:
+                    cands.setdefault(side, []).append((_otm_rank(row), row["key"], row, None))
+        out: list[dict[str, Any]] = []
+        for side, mine in cands.items():
+            self._predict_pick(TURN_BOOKS[side], sorted(mine, key=lambda c: (c[0], c[1])), now, ts)
+            for _rank, _key, row, _px in mine:
+                if not row["books"]:
+                    continue                          # the book was busy or stopped for the day
+                self.signals.append(row)
+                self._open[f"{TURN_BOOKS[side]}:{row['key']}:{row['signalAt']}"] = row
+                self._follow_rows[id(row)] = row
+                out.append(row)
+        return out
+
+    def _turn_row(
+        self, sym: str, side: str, spot: float, turned: float, prices: Mapping[str, float],
+        meta: Mapping[str, Mapping[str, Any]], now: datetime,
+    ) -> Optional[dict[str, Any]]:
+        """The option an index turn buys (nearest the money, from this batch's live prices), or None."""
+        p = self.p
+        sgn = 1.0 if side == "CALL" else -1.0
+        lot, budget = _lot_and_budget(sym, p)
+        best: Optional[tuple[float, str, float, float, float, int, float]] = None
+        for key, px in prices.items():
+            if not key.startswith(f"{sym}:{side}:") or meta[key].get("archivedTickFallback"):
+                continue
+            strike = _num(key.split(":")[2])
+            fill = px * (1.0 + p.entry_slip_pct / 100.0)
+            if strike <= 0 or not in_best_band(p, sym, fill):
+                continue
+            otm = (strike - spot) / spot * 100.0 * sgn
+            if otm >= p.turn_max_otm_pct:
+                continue
+            stop = stop_premium(p, sym, fill)
+            lots = lots_for(p, fill, stop, lot, budget)
+            if lots >= 1 and (best is None or (abs(otm), key) < best[:2]):
+                best = (abs(otm), key, px, fill, stop, lots, otm)
+        if best is None:
+            return None
+        _rank, key, px, fill, stop, lots, otm = best
+        return {
+            "event": EVENT,
+            "entryKind": "index_turn",
+            "key": key,
+            "symbol": sym,
+            "side": side,
+            "strike": _num(key.split(":")[2]),
+            "shape": "turn",
+            "grade": "2X",
+            "signalAt": now.isoformat(),
+            "observedPremium": round(px, 2),
+            "fillPremium": round(fill, 2),
+            "fillGapPct": 0.0,
+            "late": False,
+            "solo": False,
+            "books": {},
+            "skipReasons": [],
+            "predictSkip": None,
+            "stopPremium": round(stop, 2),
+            "entryTypes": [],
+            "indexTurnPct": round(turned, 3),
+            "indexSpot": round(spot, 2),
+            "otmPct": round(otm, 2),
+            "lotUnits": int(lot),
+            "lots": lots,
+            "budgetInr": round(budget, 2),
+            "riskInr": round(max(fill - stop, 0.0) * lot * lots, 2),
+            "peak": fill,
+            "last": px,
+            "_tgt": {k: {"done": False} for k in p.target_keys},
+            "_peakAll": fill,
+            "_lastAll": px,
+        }
 
     def _predict_index_check(self, row: Mapping[str, Any], ts: float) -> Optional[str]:
         """Index move (our way) from the launch to the follow-through check. None = passes.
@@ -1392,6 +1549,9 @@ class TwoXTracker:
             if k.startswith("p"):
                 self._follow_peak(row, k, t, px, now, flat)
                 continue
+            if k.startswith("s"):
+                self._follow_steps(row, k, t, px, now, flat)
+                continue
             target = fill * (1.0 + int(k) / 100.0)
             if px <= row["stopPremium"]:
                 reason, res = "stop", px / fill - 1.0
@@ -1502,6 +1662,48 @@ class TwoXTracker:
         })
         self._release(row, k, now, pnl)
 
+    def _follow_steps(
+        self, row: dict[str, Any], k: str, t: dict[str, Any], px: float, now: datetime, flat: bool
+    ) -> None:
+        """Plan s<N>: hold everything and let the stop climb in steps. The first step is
+        +step_first_pct % (2x), then every N % of the buy price more, with no top. A step counts once
+        the price has been step_margin_pct % above it; from then on everything is sold when the price
+        falls back to that step. Before the first step: the launch's stop, moved to the entry price
+        from +peak_be_pct %."""
+        p = self.p
+        fill = row["fillPremium"]
+        size = int(k[1:])
+
+        def lock_at(peak: float) -> Optional[float]:
+            gain = (peak / fill - 1.0) * 100.0 + 1e-6
+            if gain >= p.step_first_pct + p.step_margin_pct:
+                return p.step_first_pct + math.floor((gain - p.step_margin_pct - p.step_first_pct) / size) * size
+            return 0.0 if gain >= p.peak_be_pct else None
+
+        before = _num(t.get("peak")) or fill                     # highest price before this one
+        lock = lock_at(before)
+        t["peak"] = peak = max(before, px)
+        if peak >= 2.0 * fill:
+            t["doubled"] = True
+        reason = None
+        if px <= row["stopPremium"]:
+            reason = "stop"
+        elif lock is not None and px <= fill * (1.0 + lock / 100.0):
+            reason = "step_stop" if lock > 0 else "breakeven_stop"
+        elif flat:
+            reason = "flat_15_15"
+        t["lockedPct"] = lock if reason else lock_at(peak)
+        if reason is None:
+            return
+        res = px / fill - 1.0
+        pnl = round(res * fill * int(row.get("lotUnits") or 0) * int(row.get("lots") or 0), 2)
+        t.update({
+            "done": True, "reason": reason, "at": now.isoformat(),
+            "resultPct": round(res * 100.0, 2),
+            "pnlSizedInr": pnl,
+        })
+        self._release(row, k, now, pnl)
+
     def _follow(self, row: dict[str, Any], px: Optional[float], now: datetime, hm: str) -> Optional[dict[str, Any]]:
         flat = hm >= self.p.flat_hm
         if px is None:
@@ -1590,8 +1792,8 @@ def _public_targets(row: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _plan_order(k: str) -> tuple[int, int]:
-    """50, 100, then the split plan h<N>, then the peak plan p<N>."""
-    return ({"h": 1, "p": 2}.get(k[:1], 0), int(k.lstrip("hp")))
+    """50, 100, then the split plan h<N>, the peak plan p<N>, the step plan s<N>."""
+    return ({"h": 1, "p": 2, "s": 3}.get(k[:1], 0), int(k.lstrip("hps")))
 
 
 def _otm_rank(row: Mapping[str, Any]) -> float:
@@ -1636,8 +1838,8 @@ def _target_book(rows: list[Mapping[str, Any]], k: str) -> dict[str, Any]:
 def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """Signals by shape, and the paper outcome of each shape / side / the one-at-a-time 2X book."""
     every = [e for e in events if e.get("event") == EVENT]
-    # Follow-through buys (predict book) are paper entries, not launches: books only.
-    rows = [r for r in every if r.get("entryKind") != "follow_through"]
+    # Follow-through and index-turn buys are paper entries, not launches: books only.
+    rows = [r for r in every if r.get("entryKind") not in PAPER_ENTRY_KINDS]
     sig = [r for r in rows if r.get("status") == "signal"]
     closed = [r for r in rows if r.get("status") == "closed"]
     by_shape = {}
@@ -1726,6 +1928,9 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         # Predict book: follow-through buys today, and why on-time 2X launches stayed out of it.
         "predictEntries": sum(
             1 for r in every if r.get("entryKind") == "follow_through" and r.get("status") == "signal"
+        ),
+        "turnEntries": sum(
+            1 for r in every if r.get("entryKind") == "index_turn" and r.get("status") == "signal"
         ),
         "predictSkipped": _count([r for r in sig if r.get("predictSkip")], "predictSkip"),
         "predictScore": predict_score(every),
@@ -2003,10 +2208,14 @@ def _live_view(limit: int) -> dict[str, Any]:
             "date": None, "twoXRows": [], "bookRows": [], "breakoutRows": [], "withDayRows": [],
             "openRows": [], "recentRows": [], "status": None,
         }
-    closed_by_sig = {(r["key"], r["signalAt"]): r for r in t.closed}
+    # entryKind too: an index turn may buy the strike that launches in the same second
+    def sig_id(r: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (r["key"], r["signalAt"], r.get("entryKind"))
+
+    closed_by_sig = {sig_id(r): r for r in t.closed}
 
     def view(r: Mapping[str, Any]) -> dict[str, Any]:
-        done = closed_by_sig.get((r["key"], r["signalAt"]))
+        done = closed_by_sig.get(sig_id(r))
         if done is not None:
             live = dict(done)
         else:
@@ -2093,6 +2302,8 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 + (f". No buy from {p.predict_last_buy_hm}" if p.predict_last_buy_hm else "")
                 + (f"; no PE after the index rose > {p.predict_pe_max_index_rise60_pct:g}% in the last hour"
                    if p.predict_pe_max_index_rise60_pct > 0 else "")
+                + (f"; no CE already >= {p.predict_ce_max_rise60_pct:g}% above its lowest price of the last hour"
+                   if p.predict_ce_max_rise60_pct > 0 else "")
                 if p.predict_follow_pct > 0 else
                 "Predict books: 2X launches only (follow-through check off)"
             ),
@@ -2108,6 +2319,21 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
                 + (f", or at once on a {p.peak_crash_pct:g}% fall within {p.peak_crash_window_s:g}s"
                    if p.peak_crash_pct > 0 else "")
                 if p.peak_trail_pct > 0 else "off"
+            ),
+            "stepExit": (
+                f"plan s{p.step_size_pct}: hold everything; the stop climbs in steps: +{p.step_first_pct:g}% "
+                f"(2x), then every +{p.step_size_pct}% more, no top; a step counts once the price has been "
+                f"{p.step_margin_pct:g}% above it, then sell all when the price falls back to it; stop at "
+                f"the entry price from +{p.peak_be_pct:g}%"
+                if p.step_size_pct > 0 else "off"
+            ),
+            "indexTurn": (
+                f"Index-turn books, one per side: from {p.early_until_hm}, when the index is "
+                f"{p.turn_index_pct:g}% under its highest price of the last hour buy a PUT, {p.turn_index_pct:g}% "
+                f"over its lowest buy a CALL: nearest the money, inside the best bands, < {p.turn_max_otm_pct:g}% "
+                "out of the money; no wait for the option to jump; one signal per turn"
+                + (f"; no buy from {p.predict_last_buy_hm}" if p.predict_last_buy_hm else "")
+                if p.turn_index_pct > 0 else "off"
             ),
             "dataGap": (
                 f"no launch on the first price after {p.data_gap_s:g}s without fresh data (strike missing "
