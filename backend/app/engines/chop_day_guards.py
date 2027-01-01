@@ -698,6 +698,89 @@ def sideways_afternoon_standdown_active(
     return True, "sideways_index_afternoon_standdown", meta
 
 
+def sideways_standdown_released(
+    symbol: str, side: Any, settings: Any = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Has ``symbol``'s index started to move the trade's way (CALL: up, PUT: down)?
+
+    The afternoon pause judges the whole day since 09:15; this lets one index's side through
+    when the last ``sideways_afternoon_release_seconds`` say the sideways day is ending.
+    An unknown recent move (restart, feed gap) does not release.
+    """
+    settings = settings or get_settings()
+    side_v = str(getattr(side, "value", side) or "").strip().upper()
+    if side_v not in ("CALL", "PUT"):
+        return False, {}
+    try:
+        need = float(
+            getattr(settings, f"sideways_afternoon_release_{side_v.lower()}_move_pct", 0.0) or 0.0
+        )
+        seconds = float(
+            getattr(settings, "sideways_afternoon_release_seconds", 900.0) or 900.0
+        )
+    except (TypeError, ValueError):
+        return False, {}
+    if need <= 0:
+        return False, {"releaseNeedPct": 0.0}
+    from app.engines.index_tick_helpers import index_net_move_pct
+
+    read = index_net_move_pct(str(symbol or "").upper(), seconds)
+    net = None if not read else float(read.get("netPct") or 0.0)
+    signed = None if net is None else (net if side_v == "CALL" else -net)
+    return signed is not None and signed >= need, {
+        "releaseNeedPct": need,
+        "releaseMovePct": None if signed is None else round(signed, 3),
+    }
+
+
+def sideways_standdown_released_legs(
+    snapshots: dict[str, SymbolSnapshot], settings: Any = None,
+) -> list[str]:
+    """Released "NIFTY:CALL"-style legs among the sides that may open a trade."""
+    from app.engines.entry_side_pause import allowed_entry_sides
+
+    settings = settings or get_settings()
+    return [
+        f"{str(snap.symbol or '').upper()}:{side}"
+        for snap in snapshots.values()
+        if getattr(snap, "dataAvailable", False)
+        for side in allowed_entry_sides(settings)
+        if sideways_standdown_released(snap.symbol, side, settings)[0]
+    ]
+
+
+def sideways_standdown_blocks_leg(
+    symbol: str,
+    side: Any,
+    snapshots: Optional[dict[str, SymbolSnapshot]],
+    settings: Any = None,
+) -> tuple[bool, str]:
+    """(True, reason) when the afternoon sideways pause is on and this leg is not released."""
+    settings = settings or get_settings()
+    active, reason, _ = sideways_afternoon_standdown_active(snapshots or {}, settings=settings)
+    if not active or sideways_standdown_released(symbol, side, settings)[0]:
+        return False, ""
+    return True, reason
+
+
+def sideways_standdown_summary(settings: Any = None) -> dict[str, Any]:
+    """Deployment status: the pause's settings and what releases each side."""
+    settings = settings or get_settings()
+    return {
+        "enabled": bool(getattr(settings, "sideways_afternoon_standdown_enabled", True)),
+        "afterMinute": int(getattr(settings, "sideways_afternoon_standdown_after_minute", 780) or 780),
+        "releaseMovePct": {
+            "CALL": float(getattr(settings, "sideways_afternoon_release_call_move_pct", 0.0) or 0.0),
+            "PUT": float(getattr(settings, "sideways_afternoon_release_put_move_pct", 0.0) or 0.0),
+        },
+        "releaseSeconds": float(
+            getattr(settings, "sideways_afternoon_release_seconds", 900.0) or 900.0
+        ),
+        "rule": "from the cutoff no new trade while every index is stuck sideways; an index's "
+        "side is free again once that index moves the trade's way (0 = never)",
+    }
+
+
 def daily_trade_cap(state: AutoTraderState, snapshots: dict[str, SymbolSnapshot]) -> tuple[int, str]:
     """Max closed trades allowed today under chop / expiry rules."""
     from app.engines.expiry_day_guards import expiry_trade_cap, is_expiry_session
