@@ -589,6 +589,17 @@ class Settings(BaseSettings):
     sideways_afternoon_standdown_after_minute: int = 13 * 60
     sideways_afternoon_max_efficiency: float = 0.15
     sideways_afternoon_max_move_pct: float = 0.5
+    # Step-aside (like the flat-day rule): the pause judges the day since 09:15, so it kept
+    # blocking after the index had turned. An index's side is free again once that index moved
+    # this % the trade's way (CALL up, PUT down) over the last release_seconds; 0 = never.
+    # 42 sessions (Nov 2 2026 - Jan 1 2027), affordable ELITE / EXPLODING picks under 50% off
+    # the 09:20 low inside the pause, after charges:
+    #   CALL index not moving: 377 picks, avg -Rs 46; index up >= 0.05%: 107 picks, avg +Rs 199.
+    #   PUT  index not moving: 662 picks, avg -Rs 193; index down >= 0.05%: 152 picks, avg
+    #   -Rs 290 (7 of 20 days up) - letting PUTs go loses more, so the PUT side stays off.
+    sideways_afternoon_release_call_move_pct: float = 0.05
+    sideways_afternoon_release_put_move_pct: float = 0.0
+    sideways_afternoon_release_seconds: float = 900.0  # needs < _LTP_1S_KEEP_SECONDS - 60
     chop_rally_day_modes_csv: str = "CHOP + RALLY,MOMENTUM RALLY"
     # Midday chop window + post-win + different strike: block explosion ladder; waive fresh sudden lift / #866 / adjacent peak-keep.
     chop_midday_post_win_different_strike_block_enabled: bool = True

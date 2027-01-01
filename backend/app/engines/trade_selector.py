@@ -324,6 +324,55 @@ def _exclude_paused_side_candidates(
     return kept
 
 
+def _grade_reject_reason(ranking: dict[str, Any]) -> str:
+    """Funnel reason for a grade REJECT: the penalty that cost the most points.
+
+    ``reasons[0]`` is a plus point ("elite_signal"), so 450 rows on Jan 1 2027 named the
+    pick's tier as the block. Logging only.
+    """
+    penalties = [
+        p for p in ranking.get("penalties") or [] if isinstance(p, dict) and p.get("code")
+    ]
+    if any(p["code"] == "exhausted_post_peak_reentry" for p in penalties):
+        return "exhausted_post_peak_reentry"
+    if not penalties:
+        return str((ranking.get("reasons") or ["selector_rejected"])[0])
+
+    def _points(p: dict[str, Any]) -> float:
+        try:
+            return abs(float(p.get("points") or 0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    return f"entry_grade_reject_{max(penalties, key=_points)['code']}"
+
+
+def _exclude_sideways_paused_candidates(
+    candidates: list[EntryCandidate],
+    snapshots: dict[str, SymbolSnapshot],
+    settings: Any = None,
+) -> list[EntryCandidate]:
+    """Afternoon sideways pause: keep only legs whose index has started to move (CE and PE)."""
+    from app.engines.chop_day_guards import (
+        sideways_afternoon_standdown_active,
+        sideways_standdown_released,
+    )
+    from app.engines.shadow_context import side_pause_ignored
+
+    if not candidates or side_pause_ignored():  # paper scan: never orders
+        return candidates
+    active, reason, _ = sideways_afternoon_standdown_active(snapshots, settings=settings)
+    if not active:
+        return candidates
+    kept: list[EntryCandidate] = []
+    for candidate in candidates:
+        if sideways_standdown_released(candidate.symbol, candidate.side, settings)[0]:
+            kept.append(candidate)
+        else:
+            _record_selector_gate_rejection(candidate, reason, stage="SELECTOR_FILTER")
+    return kept
+
+
 def _building_aligned_ict_alert_ok(
     alert: dict[str, Any],
     snap: SymbolSnapshot,
@@ -2153,6 +2202,7 @@ def find_best_entry(
     # Unlike the established loss cooldown, ELITE/high-mover paths cannot bypass it.
     candidates = _exclude_preorder_rejected_candidates(candidates)
     candidates = _exclude_paused_side_candidates(candidates, settings)
+    candidates = _exclude_sideways_paused_candidates(candidates, snapshots, settings)
     try:
         from app.engines.open_setup_guards import filter_daily_entry_candidates
 
@@ -2500,13 +2550,7 @@ def find_best_entry(
         meta = c.pretrade_meta or {}
         ranking = meta.get("causalRanking") or {}
         if ranking.get("grade") == "REJECT":
-            reasons = ranking.get("reasons") or ["selector_rejected"]
-            reject_reason = str(reasons[0])
-            for penalty in ranking.get("penalties") or []:
-                if isinstance(penalty, dict) and penalty.get("code") == "exhausted_post_peak_reentry":
-                    reject_reason = "exhausted_post_peak_reentry"
-                    break
-            _record_selector_gate_rejection(c, reject_reason)
+            _record_selector_gate_rejection(c, _grade_reject_reason(ranking))
             continue
         if bool(getattr(settings, "ftv_elite_top_only_enabled", True)):
             policy = meta.get("ftvEliteTopPolicy") or {}

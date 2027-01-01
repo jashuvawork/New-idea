@@ -859,6 +859,14 @@ async def _open_from_candidate(
     side_paused, side_reason = entry_side_paused(candidate.side, settings)
     if side_paused:
         return False, side_reason
+    from app.engines.chop_day_guards import sideways_standdown_blocks_leg
+
+    # Afternoon sideways pause, per index and side (one index may be released, the other not).
+    sideways_paused, sideways_reason = sideways_standdown_blocks_leg(
+        symbol, candidate.side, snapshots, settings,
+    )
+    if sideways_paused:
+        return False, sideways_reason
     from app.engines.session_timing import after_entry_cutoff, entry_latest_label
 
     # Hard last-order clock (selector, lift-confirm retries and every other auto path).
@@ -5608,11 +5616,18 @@ async def _process_locked(
                 "message": "Plain chop afternoon stand-down — no new entries",
             })
         else:
-            from app.engines.chop_day_guards import sideways_afternoon_standdown_active
+            from app.engines.chop_day_guards import (
+                sideways_afternoon_standdown_active,
+                sideways_standdown_released_legs,
+            )
 
             standdown, sideways_reason, _sideways_meta = sideways_afternoon_standdown_active(
                 snapshots,
             )
+            # A leg whose index has started to move is let through; the selector filter and
+            # _open_from_candidate keep every other leg paused.
+            if standdown and sideways_standdown_released_legs(snapshots, settings):
+                standdown = False
             if standdown:
                 skipped.append({
                     "symbol": "SESSION",
