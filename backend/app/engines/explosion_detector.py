@@ -1,5 +1,6 @@
 """Explosion detector — captures premium velocity moments like NIFTY CE +67% runs."""
 
+import functools
 import logging
 import threading
 from collections import deque
@@ -67,6 +68,17 @@ def _local_base_rows(full_key: str) -> tuple:
     with _local_base_lock:
         dq = _local_base_hist.get(full_key)
         return tuple(dq) if dq else ()
+
+
+def _with_local_base_lock(fn):
+    # Run a whole base-state read/update atomically under the detector lock.
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _local_base_lock:
+            return fn(*args, **kwargs)
+    return wrapper
+
+
 _armed_base_anchors: dict[str, "ArmedBaseAnchor"] = {}
 _armed_candidate_evidence: dict[str, dict[str, Any]] = {}
 _armed_base_reset_after: dict[str, datetime] = {}
@@ -211,9 +223,9 @@ def _roll_session(now: Optional[datetime] = None) -> None:
         _peak_velocity.clear()
         with _local_base_lock:
             _local_base_hist.clear()
-        _armed_base_anchors.clear()
-        _armed_candidate_evidence.clear()
-        _armed_base_reset_after.clear()
+            _armed_base_anchors.clear()
+            _armed_candidate_evidence.clear()
+            _armed_base_reset_after.clear()
         _chain_day_ohlc.clear()
 
 
@@ -223,15 +235,16 @@ def reset_local_base_state_for_symbol(symbol: str) -> None:
     if not sym:
         return
     prefix = f"{sym}:"
-    for store in (
-        _local_base_hist,
-        _armed_base_anchors,
-        _armed_candidate_evidence,
-        _armed_base_reset_after,
-    ):
-        for key in list(store.keys()):
-            if str(key).startswith(prefix):
-                store.pop(key, None)
+    with _local_base_lock:
+        for store in (
+            _local_base_hist,
+            _armed_base_anchors,
+            _armed_candidate_evidence,
+            _armed_base_reset_after,
+        ):
+            for key in list(store.keys()):
+                if str(key).startswith(prefix):
+                    store.pop(key, None)
 
 
 def reset_detector_state_for_tests() -> None:
@@ -250,9 +263,9 @@ def reset_detector_state_for_tests() -> None:
     _peak_velocity.clear()
     with _local_base_lock:
         _local_base_hist.clear()
-    _armed_base_anchors.clear()
-    _armed_candidate_evidence.clear()
-    _armed_base_reset_after.clear()
+        _armed_base_anchors.clear()
+        _armed_candidate_evidence.clear()
+        _armed_base_reset_after.clear()
     _chain_day_ohlc.clear()
     # Keep today's session date so seeded lows are not wiped by the next _roll_session().
     _session_date = datetime.now(IST).strftime("%Y-%m-%d")
@@ -1623,6 +1636,7 @@ def _session_low_proof(
     return (timing_ok and supported), proof
 
 
+@_with_local_base_lock
 def armed_base_anchor(
     symbol: str,
     strike: float,
@@ -2026,6 +2040,7 @@ def enrich_alert_armed_evidence(alert: dict[str, Any] | None) -> dict[str, Any]:
     return row
 
 
+@_with_local_base_lock
 def align_armed_candidate_evidence(
     symbol: str,
     strike: float,
@@ -2076,6 +2091,7 @@ def align_armed_candidate_evidence(
     return dict(current)
 
 
+@_with_local_base_lock
 def consume_armed_base_anchor(
     symbol: str,
     strike: float,
