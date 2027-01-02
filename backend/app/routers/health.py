@@ -340,6 +340,9 @@ async def deployment_status():
             "message": token_status.get("message", ""),
         },
         "flags": {
+            "trendDayAtmCallChaseWaiverEnabled": settings.trend_day_atm_call_chase_waiver_enabled,
+            "otmCallBlockEnabled": settings.otm_call_block_enabled,
+            "explosionTrackUnscannedDayExtremesEnabled": settings.explosion_track_unscanned_day_extremes_enabled,
             "symbols": settings.symbols,
             "capitalTierEntry": capital_tier_entry_summary(settings),
             "enableLiveTrading": settings.enable_live_trading,

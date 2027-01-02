@@ -1067,6 +1067,13 @@ def validate_candidate(
     sym = candidate.symbol.upper()
     snap = snap_map.get(sym) or candidate.snap
 
+    from app.engines.otm_call_block import otm_call_blocked
+
+    _otm, _otm_reason = otm_call_blocked(sym, candidate.side, candidate.strike, snap)
+    if _otm:
+        meta["otmCallBlocked"] = True
+        return False, _otm_reason, meta
+
     from app.engines.with_day_gate_shadow import check_candidate as _with_day_shadow_check
 
     # Shadow only (live gate off): records picks the with-day gate would block; never blocks.
@@ -1283,8 +1290,26 @@ def validate_candidate(
                 sym, candidate.side, snap, reason=peak_reason or "",
             )
             if not wd_ok:
-                return False, peak_reason, meta
-            meta["withDayChaseWaiver"] = wd_meta
+                from app.engines.trend_day_atm_call_waiver import apply_waiver as _trend_day_waiver
+
+                _trend_day_selected = []
+                if not _trend_day_waiver(
+                    sym, candidate.side, candidate.strike, snap,
+                    reason=peak_reason or "", stage="pretrade", event=explosion_event,
+                    sink=_trend_day_selected,
+                ):
+                    return False, peak_reason, meta
+                meta["trendDayAtmCallWaiver"] = _trend_day_selected[-1]
+                from app.engines import trend_day_atm_call_waiver as _tdw
+                from app.engines.shadow_context import quiet as _tdw_quiet
+
+                if _tdw._attempt.get() is None and not _tdw_quiet():
+                    candidate.pretrade_meta = {
+                        **dict(getattr(candidate, "pretrade_meta", None) or {}),
+                        _tdw.CONTEXT_KEY: _trend_day_selected[-1],
+                    }
+            else:
+                meta["withDayChaseWaiver"] = wd_meta
 
         from app.engines.premium_spike_dump_guard import post_spike_premium_dump_blocked
 

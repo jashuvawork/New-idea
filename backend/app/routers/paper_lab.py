@@ -15,7 +15,9 @@ router = APIRouter(prefix="/api/paper-lab", tags=["paper-lab"])
 
 @router.get("/status")
 async def get_paper_lab_status():
-    return await paper_lab_status()
+    from app.engines.trend_day_atm_call_waiver import status as trend_day_status
+
+    return {**await paper_lab_status(), "trendDayAtmCallWaiver": trend_day_status()}
 
 
 @router.get("/base-rip-monitor")

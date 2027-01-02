@@ -342,6 +342,10 @@ def record_trade_opened(trade: PaperTrade, context: Optional[dict] = None) -> No
     _append_log("TRADE_OPENED", {"trade": trade_payload, "context": event_ctx})
     _record_trade_funnel_event("ENTERED", trade, context, date=date)
     logger.info(_human_log_line("TRADE_OPENED", trade, context))
+    if "trendDayAtmCallWaiver" in (trade.entryContext or {}) or "trendDayAtmCallWaiver" in (context or {}):
+        from app.engines.trend_day_atm_call_waiver import on_trade_recorded
+
+        on_trade_recorded(trade, "waiver_entry", context)
 
 
 def record_trade_mark(trade: PaperTrade) -> None:
@@ -370,6 +374,25 @@ def record_trade_closed(trade: PaperTrade, context: Optional[dict] = None) -> bo
     existing = {t["id"]: i for i, t in enumerate(data["trades"])}
     if trade.id in existing and data["trades"][existing[trade.id]].get("status") == "CLOSED":
         return False
+    _previous_waiver_record = data["trades"][existing[trade.id]] if trade.id in existing else None
+    _closed_previous_marker = None
+    if _previous_waiver_record:
+        from app.engines.trend_day_atm_call_waiver import marker_for_trade
+
+        _had_marker = marker_for_trade(trade, context)
+        _closed_previous_marker = marker_for_trade(trade, context, _previous_waiver_record)
+        if _closed_previous_marker and not _had_marker:
+            trade.entryContext = {
+                **dict(trade.entryContext or {}),
+                "trendDayAtmCallWaiver": _closed_previous_marker,
+                "entryWaiver": "trend_day_atm_call_waiver",
+            }
+            if context is not None:
+                context = {
+                    **context,
+                    "trendDayAtmCallWaiver": _closed_previous_marker,
+                    "entryWaiver": "trend_day_atm_call_waiver",
+                }
     record = _trade_to_record(trade, context)
     record["sessionDate"] = date
     record["closedAt"] = (trade.closedAt or _now()).isoformat()
@@ -404,6 +427,10 @@ def record_trade_closed(trade: PaperTrade, context: Optional[dict] = None) -> bo
     })
     _record_trade_funnel_event("CLOSED", trade, context, date=date)
     logger.info(_human_log_line("TRADE_CLOSED", trade, context))
+    if _closed_previous_marker:
+        from app.engines.trend_day_atm_call_waiver import on_trade_recorded
+
+        on_trade_recorded(trade, "waiver_exit", context, _previous_waiver_record)
     _maybe_archive_completed_batch()
     return True
 

@@ -835,6 +835,10 @@ def _record_deferred_candidate_fallback(
     return suppress_after_preorder_rejection(candidate, reason)
 
 
+from app.engines.trend_day_atm_call_waiver import track_entry_attempt as _track_trend_day_entry
+
+
+@_track_trend_day_entry
 async def _open_from_candidate(
     candidate: EntryCandidate,
     state: AutoTraderState,
@@ -873,6 +877,13 @@ async def _open_from_candidate(
     if after_entry_cutoff(symbol):
         return False, f"after_entry_cutoff_{entry_latest_label()}_IST"
     snap = candidate.snap
+    from app.engines.otm_call_block import otm_call_blocked as _otm_call_blocked
+
+    _otm, _otm_reason = _otm_call_blocked(
+        candidate.symbol, candidate.side, candidate.strike, snap, settings,
+    )
+    if _otm:
+        return False, _otm_reason
     policy_decision = None
     policy_ranking = None
     final_ranking = None
@@ -1368,7 +1379,14 @@ async def _open_from_candidate(
             elif not with_day_chase_waiver(
                 candidate.symbol, candidate.side, snap, reason=st_reason or "",
             )[0]:
-                return False, st_reason
+                from app.engines.trend_day_atm_call_waiver import apply_waiver as _trend_day_waiver
+
+                if not _trend_day_waiver(
+                    candidate.symbol, candidate.side, candidate.strike, snap,
+                    reason=st_reason or "", stage="auto_trader",
+                    event=candidate.explosion_event, settings=settings,
+                ):
+                    return False, st_reason
 
         from app.engines.explosion_entry_guards import (
             _post_session_win,
@@ -1401,7 +1419,14 @@ async def _open_from_candidate(
         if peak_chase and not with_day_chase_waiver(
             candidate.symbol, candidate.side, snap, reason=peak_reason or "",
         )[0]:
-            return False, peak_reason
+            from app.engines.trend_day_atm_call_waiver import apply_waiver as _trend_day_waiver
+
+            if not _trend_day_waiver(
+                candidate.symbol, candidate.side, candidate.strike, snap,
+                reason=peak_reason or "", stage="auto_trader",
+                event=candidate.explosion_event, settings=settings,
+            ):
+                return False, peak_reason
 
         from app.engines.explosion_entry_guards import (
             deep_itm_near_strike_substitute_blocked,
@@ -3554,6 +3579,21 @@ async def _open_from_candidate(
     if lc_blocked:
         return False, lc_reason
 
+    from app.engines.otm_call_block import otm_call_blocked as _final_otm_call_blocked
+
+    _otm, _otm_reason = _final_otm_call_blocked(candidate.symbol, candidate.side, candidate.strike, snap, settings)
+    if _otm:
+        return False, _otm_reason
+
+    from app.engines.trend_day_atm_call_waiver import current_marker as _trend_day_marker, final_check as _trend_day_final_check
+
+    if _trend_day_marker():
+        _td_ok, _td_reason = _trend_day_final_check(candidate, snap, entry_chart_conf)
+        if not _td_ok:
+            return False, _td_reason
+        ctx_extra["trendDayAtmCallWaiver"] = _trend_day_marker()
+        ctx_extra["entryWaiver"] = "trend_day_atm_call_waiver"
+
     if is_live or use_parity:
         if not client:
             return False, "broker client required for live / paper-live-parity"
@@ -3668,6 +3708,9 @@ async def _open_from_candidate(
 
     ctx = merge_execution_chart_context(ctx, chart_meta if chart_meta.get("enabled") else None)
     ctx = annotate_breadth_bypass(ctx, side=candidate.side, snap=snap, score=candidate.score)
+    if ctx_extra.get("entryWaiver") == "trend_day_atm_call_waiver":
+        ctx["trendDayAtmCallWaiver"] = dict(ctx_extra["trendDayAtmCallWaiver"])
+        ctx["entryWaiver"] = "trend_day_atm_call_waiver"
     paper.entryContext = ctx
     state.openPaperTrades.append(paper)
     await asyncio.to_thread(trade_store.record_trade_opened, paper, ctx)
