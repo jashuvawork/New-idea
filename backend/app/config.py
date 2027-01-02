@@ -1228,6 +1228,18 @@ class Settings(BaseSettings):
     explosion_session_trough_ignore_open_minutes: float = 5.0
     explosion_session_trough_late_chase_grade_s_max_lift_pct: float = 0.60
     explosion_session_trough_late_chase_grade_s_max_steps: int = 2
+    # Owner-approved trend-day exception for NIFTY/SENSEX ATM calls, live and paper.
+    trend_day_atm_call_chase_waiver_enabled: bool = True
+    trend_day_atm_call_waiver_symbols_csv: str = "NIFTY,SENSEX"
+    trend_day_atm_call_waiver_start_hm: str = "10:00"
+    trend_day_atm_call_waiver_end_hm: str = "14:45"
+    trend_day_atm_call_waiver_min_index_move_pct: float = 0.30
+    trend_day_atm_call_waiver_min_range_pos: float = 0.80
+    trend_day_atm_call_waiver_min_chart_conf: float = 80.0
+    trend_day_atm_call_waiver_log_enabled: bool = True
+    trend_day_atm_call_notifications_enabled: bool = False
+    # Block new NIFTY/SENSEX out-of-the-money CALL entries, live and paper.
+    otm_call_block_enabled: bool = True
     # first_lift stamp only waives trough chase when still near the session low.
     explosion_session_trough_first_lift_max_waive_lift_pct: float = 0.40
     # Sep07 23900 PE: block deep ITM fallback when near-strike OTM armed on same side.

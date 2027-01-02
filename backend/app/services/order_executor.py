@@ -493,6 +493,11 @@ async def place_entry_order(
     paused, reason = entry_side_paused(side)
     if paused:
         raise UpstoxError(f"{reason}: new {getattr(side, 'value', side)} entries are paused (ENTRY_SIDES_CSV)")
+    from app.engines.otm_call_block import otm_call_blocked
+
+    otm, otm_reason = otm_call_blocked(getattr(snap, "symbol", ""), side, strike, snap)
+    if otm:
+        raise UpstoxError(f"{otm_reason}: out-of-the-money call entries are blocked")
     instrument_key, expiry, lot_size = await resolve_instrument_key(client, snap, strike, side)
     quantity = lots * lot_size
     if quantity <= 0:

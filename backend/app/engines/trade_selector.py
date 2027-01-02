@@ -320,6 +320,15 @@ def _exclude_paused_side_candidates(
         if paused:
             _record_selector_gate_rejection(candidate, reason, stage="SELECTOR_FILTER")
             continue
+        from app.engines.otm_call_block import otm_call_blocked
+
+        otm_snap = getattr(candidate, "snap", None)
+        otm, otm_reason = otm_call_blocked(getattr(candidate, "symbol", None) or getattr(otm_snap, "symbol", ""),
+                                           candidate.side, getattr(candidate, "strike", 0),
+                                           otm_snap, settings)
+        if otm:
+            _record_selector_gate_rejection(candidate, otm_reason, stage="SELECTOR_FILTER")
+            continue
         kept.append(candidate)
     return kept
 
@@ -1431,12 +1440,20 @@ def _explosion_candidates(
         # genuine near-base entry is exempt by construction (current sits at the window low),
         # so this only blocks the late/mid-rip chase — even for must-take/first-lift.
         # With-the-day waiver: index positioned for the trade but barely off its open = early.
+        from app.engines.trend_day_atm_call_waiver import apply_waiver as _trend_day_waiver
+
+        _trend_day_selected: list = []
         pp_blocked, _pp_reason = post_peak_chase_blocked(event)
         if pp_blocked and not with_day_chase_waiver(
             symbol, event.side, snap, reason=_pp_reason or "",
         )[0]:
-            _log_candidate_skip(_pp_reason or "post_peak_chase")
-            continue
+            if not _trend_day_waiver(
+                symbol, event.side, event.strike, snap,
+                reason=_pp_reason or "", stage="selector", event=event,
+                sink=_trend_day_selected, settings=settings,
+            ):
+                _log_candidate_skip(_pp_reason or "post_peak_chase")
+                continue
         from app.engines.rally_capture import infer_alert_causal_grade
 
         _alert_dict = alert if isinstance(alert, dict) else None
@@ -1460,8 +1477,13 @@ def _explosion_candidates(
             elif not with_day_chase_waiver(
                 symbol, event.side, snap, reason=_st_reason or "",
             )[0]:
-                _log_candidate_skip(_st_reason or "session_trough_late_chase")
-                continue
+                if not _trend_day_waiver(
+                    symbol, event.side, event.strike, snap,
+                    reason=_st_reason or "", stage="selector", event=event,
+                    sink=_trend_day_selected, settings=settings,
+                ):
+                    _log_candidate_skip(_st_reason or "session_trough_late_chase")
+                    continue
         coil_blocked, _coil_reason = coil_top_entry_blocked(
             event,
             tier=str(getattr(event, "tier", "") or alert.get("tier") or ""),
@@ -1626,6 +1648,12 @@ def _explosion_candidates(
         # bypassed, and execution-time premium validation still has the final word.
         rank += float(bullish_base.get("rankBonus") or 0.0)
 
+        from app.engines.otm_call_block import otm_call_blocked
+
+        _otm, _otm_reason = otm_call_blocked(symbol, event.side, event.strike, snap, settings)
+        if _otm:
+            _log_candidate_skip(_otm_reason)
+            continue
         out.append(EntryCandidate(
             symbol=symbol,
             snap=snap,
@@ -1645,6 +1673,7 @@ def _explosion_candidates(
                 "bullishLocalBasePrediction": bullish_base,
                 "timingAssessment": timing,
                 "firstLiftReadinessReason": first_lift_readiness_reason,
+                **({"trendDayAtmCallWaiver": _trend_day_selected[-1]} if _trend_day_selected else {}),
                 "ictBaseArmed": bool(alert.get("ictBaseArmed")),
                 "ictEliteBaseReady": bool(alert.get("ictEliteBaseReady")),
                 "ictArmedBaseLaunch": bool(alert.get("ictArmedBaseLaunch")),
