@@ -17,7 +17,13 @@ from pathlib import Path
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-from app.config import get_settings
+
+def get_settings():
+    # Resolve the current config module, which tests or reloads may replace.
+    from app.config import get_settings as current_settings
+
+    return current_settings()
+
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")

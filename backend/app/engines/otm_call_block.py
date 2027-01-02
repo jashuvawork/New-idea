@@ -4,7 +4,13 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from app.config import get_settings
+
+def get_settings():
+    # Resolve the current config module, which tests or reloads may replace.
+    from app.config import get_settings as current_settings
+
+    return current_settings()
+
 
 REASON = "otm_call_blocked"
 
