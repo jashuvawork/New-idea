@@ -863,13 +863,6 @@ async def _open_from_candidate(
     side_paused, side_reason = entry_side_paused(candidate.side, settings)
     if side_paused:
         return False, side_reason
-    from app.engines.otm_call_block import otm_call_blocked as _otm_call_blocked
-
-    _otm, _otm_reason = _otm_call_blocked(
-        candidate.symbol, candidate.side, candidate.strike, getattr(candidate, "snap", None), settings,
-    )
-    if _otm:
-        return False, _otm_reason
     from app.engines.chop_day_guards import sideways_standdown_blocks_leg
 
     # Afternoon sideways pause, per index and side (one index may be released, the other not).
@@ -884,6 +877,13 @@ async def _open_from_candidate(
     if after_entry_cutoff(symbol):
         return False, f"after_entry_cutoff_{entry_latest_label()}_IST"
     snap = candidate.snap
+    from app.engines.otm_call_block import otm_call_blocked as _otm_call_blocked
+
+    _otm, _otm_reason = _otm_call_blocked(
+        candidate.symbol, candidate.side, candidate.strike, snap, settings,
+    )
+    if _otm:
+        return False, _otm_reason
     policy_decision = None
     policy_ranking = None
     final_ranking = None
