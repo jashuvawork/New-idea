@@ -2695,6 +2695,25 @@ class Settings(BaseSettings):
     twox_signal_day_range_min_place_pct: float = 80.0
     # Save the 2x tracker's memory this often so a restart resumes it (0 = off).
     twox_signal_checkpoint_seconds: int = 60
+    # Near-base CALL paper books (Jan 2 2027). Paper only: the 2x tracker never orders.
+    twox_signal_near_base_enabled: bool = True
+    twox_signal_sweet_spot_2x_enabled: bool = True
+    twox_signal_near_base_budget_inr: float = 8500.0
+    twox_signal_near_base_min_otm_pct: float = 0.2
+    twox_signal_near_base_max_otm_pct: float = 1.0
+    twox_signal_near_base_start_hm: str = "10:00"
+    twox_signal_near_base_end_hm: str = "13:00"
+    twox_signal_near_base_min_index_open_pct: float = 0.0
+    twox_signal_near_base_min_index_5m_pct: float = 0.0
+    twox_signal_near_base_max_trades_day: int = 2
+    # Predict / index-turn paper books, off by default after failing out of sample.
+    twox_signal_predict_books_enabled: bool = False
+    twox_signal_turn_books_enabled: bool = False
+    # Feed the 2x tracker from WebSocket LTPs already in tick_store; 10 s tape stays the fallback.
+    twox_signal_tick_feed_enabled: bool = True
+    twox_signal_tick_max_age_s: float = 5.0
+    twox_signal_tick_feed_interval_s: float = 1.0
+    twox_signal_extra_log_enabled: bool = True
     # SHADOW ONLY (app/engines/chase_shadow.py): after a live chase gate blocks a top pick,
     # re-run the selector quietly with only these chase gates skipped (every other gate
     # still applies), optionally run the live exec chart check, and follow the pick on the

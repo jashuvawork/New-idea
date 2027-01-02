@@ -530,7 +530,7 @@ def test_summary_books_exist_before_any_trade():
     out = summarize([])
     assert set(out["books"]) == {
         "breakout", "with_day", "gap_fade", "range_break", "early", "best", "best_paused", "predict_ce",
-        "predict_pe", "turn_ce", "turn_pe",
+        "predict_pe", "turn_ce", "turn_pe", "near_base_call", "sweet_spot_2x",
     }
     assert set(out["books"]["breakout"]) == set(PLANS)
     assert out["books"]["with_day"]["50"]["closed"] == 0

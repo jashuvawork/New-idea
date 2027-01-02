@@ -94,6 +94,7 @@ import math
 import os
 import pickle
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -161,7 +162,18 @@ PREDICT_RULE_SKIPS = ("index_already_ran", "far_from_money", "put_2x_not_bought"
 #   NOT proven: most of it is gone at a turn of 0.17 % or 0.23 % (PUT +Rs 20,210 / +Rs 7,621, CALL
 #   +Rs 31,773 / +Rs 8,808 with s50), so 0.2 % may be luck. Own books: they change no other book.
 TURN_BOOKS = {"CALL": "turn_ce", "PUT": "turn_pe"}
-BOOKS = (*ENTRY_TYPES, BEST_BOOK, BEST_PAUSED_BOOK, *PREDICT_BOOKS.values(), *TURN_BOOKS.values())
+# Near-base CALL books (paper only, owner Jan 2 2027: "Fix all and make it paper").
+# near_base_call buys the FIRST launch alert of a CALL (any shape, not only the later 2X grade);
+# sweet_spot_2x buys the same filter on the 2X grade, for comparison. Each book: CALL only, one trade
+# at a time, at most near_base_max_trades_day buys a day. They never share slots with other books.
+NEAR_BASE_BOOK = "near_base_call"
+SWEET_SPOT_BOOK = "sweet_spot_2x"
+NEAR_BASE_BOOKS = (NEAR_BASE_BOOK, SWEET_SPOT_BOOK)
+NEAR_BASE_PLANS = ("h75", "s50", "100", "trail")     # primary first: h75 (half at +75 %, rest to 2x)
+BOOKS = (
+    *ENTRY_TYPES, BEST_BOOK, BEST_PAUSED_BOOK, *PREDICT_BOOKS.values(), *TURN_BOOKS.values(),
+    *NEAR_BASE_BOOKS,
+)
 # Few-trades account (paper, owner Dec 31: "one trade at a time ... maximum 1 to 2 trades a day ... it
 # should check the highest lowest from 9:20"). With max_trades_day > 0 only these four books buy, as one
 # account: one trade at a time and at most max_trades_day buys a day over CALL and PUT, NIFTY and SENSEX
@@ -298,6 +310,33 @@ class TwoXParams:
     step_size_pct: int = 50
     step_first_pct: float = 100.0
     step_margin_pct: float = 10.0
+    # Near-base CALL books (paper only). Filter, all must hold at the launch:
+    # CALL; index up since the 09:15 open (> near_base_min_index_open_pct) and up over the last
+    # 5 min (> near_base_min_index_5m_pct); strike near_base_min_otm_pct..near_base_max_otm_pct %
+    # out of the money; premium inside the index's best band; near_base_start_hm..near_base_end_hm;
+    # one lot inside near_base_budget_inr at the current lot size; on-time fill (not late).
+    near_base_enabled: bool = True
+    sweet_spot_2x_enabled: bool = True
+    near_base_budget_inr: float = 8500.0
+    near_base_min_otm_pct: float = 0.2
+    near_base_max_otm_pct: float = 1.0
+    near_base_start_hm: str = "10:00"
+    near_base_end_hm: str = "13:00"
+    near_base_min_index_open_pct: float = 0.0
+    near_base_min_index_5m_pct: float = 0.0
+    near_base_max_trades_day: int = 2
+    # Predict / index-turn books: off by default (out of sample, 29 Dec-1 Jan: 62 "UP" calls, 0
+    # doubled). Code kept; set the flag to measure them again.
+    # Defaults True so direct TwoXParams() keeps the old books; settings default False (runtime off).
+    predict_books_enabled: bool = True
+    turn_books_enabled: bool = True
+    # Tick feed: overlay fresh WebSocket LTPs (tick_store) on the 10 s tape batch, and feed the
+    # tracker from those ticks between batches. The tape stays the fallback.
+    tick_feed_enabled: bool = True
+    tick_max_age_s: float = 5.0
+    tick_feed_interval_s: float = 1.0
+    # Extra per-signal data logged on every launch (no new REST calls).
+    extra_log_enabled: bool = True
 
     @property
     def target_keys(self) -> tuple[str, ...]:
@@ -406,6 +445,28 @@ def params_from_settings(settings: Any = None) -> TwoXParams:
         step_margin_pct=float(getattr(s, "twox_signal_step_margin_pct", d.step_margin_pct)),
         predict_pe_buy_2x=bool(getattr(s, "twox_signal_predict_pe_buy_2x", d.predict_pe_buy_2x)),
         best_paused_book=bool(getattr(s, "twox_signal_best_paused_book", d.best_paused_book)),
+        near_base_enabled=bool(getattr(s, "twox_signal_near_base_enabled", d.near_base_enabled)),
+        sweet_spot_2x_enabled=bool(getattr(s, "twox_signal_sweet_spot_2x_enabled", d.sweet_spot_2x_enabled)),
+        near_base_budget_inr=float(getattr(s, "twox_signal_near_base_budget_inr", d.near_base_budget_inr)),
+        near_base_min_otm_pct=float(getattr(s, "twox_signal_near_base_min_otm_pct", d.near_base_min_otm_pct)),
+        near_base_max_otm_pct=float(getattr(s, "twox_signal_near_base_max_otm_pct", d.near_base_max_otm_pct)),
+        near_base_start_hm=str(getattr(s, "twox_signal_near_base_start_hm", d.near_base_start_hm)),
+        near_base_end_hm=str(getattr(s, "twox_signal_near_base_end_hm", d.near_base_end_hm)),
+        near_base_min_index_open_pct=float(
+            getattr(s, "twox_signal_near_base_min_index_open_pct", d.near_base_min_index_open_pct)
+        ),
+        near_base_min_index_5m_pct=float(
+            getattr(s, "twox_signal_near_base_min_index_5m_pct", d.near_base_min_index_5m_pct)
+        ),
+        near_base_max_trades_day=int(
+            getattr(s, "twox_signal_near_base_max_trades_day", d.near_base_max_trades_day)
+        ),
+        predict_books_enabled=bool(getattr(s, "twox_signal_predict_books_enabled", False)),
+        turn_books_enabled=bool(getattr(s, "twox_signal_turn_books_enabled", False)),
+        tick_feed_enabled=bool(getattr(s, "twox_signal_tick_feed_enabled", d.tick_feed_enabled)),
+        tick_max_age_s=float(getattr(s, "twox_signal_tick_max_age_s", d.tick_max_age_s)),
+        tick_feed_interval_s=float(getattr(s, "twox_signal_tick_feed_interval_s", d.tick_feed_interval_s)),
+        extra_log_enabled=bool(getattr(s, "twox_signal_extra_log_enabled", d.extra_log_enabled)),
     )
 
 
@@ -531,6 +592,33 @@ def classify_shape(
     return "other"
 
 
+
+def _range_breakout(hist: Any, ts: float, window_s: float, spot: float) -> Optional[bool]:
+    """True when the index is above its highest price of the previous window (not this tick)."""
+    if not hist or spot <= 0:
+        return None
+    prior = [v for t, v in hist if ts - window_s <= t < ts - 0.5]
+    if len(prior) < 3:
+        return None
+    return bool(spot > max(prior))
+
+
+def _depth_snapshot(key: str, ts: float) -> Optional[dict[str, Any]]:
+    """Latest depth sample already kept by the depth shadow, if any. Never fetches."""
+    try:
+        from app.engines import base_depth_shadow as bd
+
+        dq = bd._depth.get(key)
+        if not dq:
+            return None
+        t, c = dq[-1]
+        if ts - t > 120:
+            return None
+        return c
+    except Exception:
+        return None
+
+
 def _lot_and_budget(symbol: str, p: TwoXParams) -> tuple[float, float]:
     """Units per lot and per-trade budget from the live capital book (defaults if unavailable)."""
     lot = 20.0 if symbol == "SENSEX" else 65.0
@@ -608,6 +696,14 @@ class TwoXTracker:
         self._turn_armed: dict[str, bool] = {}                   # "symbol:side" -> may signal a turn
         self._day_range: dict[str, list[float]] = {}             # symbol -> [first second, low, high]
         self._day_buys = 0                                       # few-trades account: buys today
+        # Near-base CALL books: buys today, the open trade (row + plans still running), skips.
+        self._nb_buys: dict[str, int] = {b: 0 for b in NEAR_BASE_BOOKS}
+        self._nb_open: dict[str, Optional[dict[str, Any]]] = {b: None for b in NEAR_BASE_BOOKS}
+        self._nb_skips: dict[str, dict[str, int]] = {b: {} for b in NEAR_BASE_BOOKS}
+        self._nb_late: dict[str, int] = {b: 0 for b in NEAR_BASE_BOOKS}
+        self._feat_prev: dict[str, dict[str, float]] = {}         # key -> last seen oi / iv
+        self.price_sources: dict[str, int] = {"tick": 0, "tape": 0}
+        self.late_by_source: dict[str, int] = {"tick": 0, "tape": 0}
 
     def _roll(self, now: datetime) -> None:
         day = now.strftime("%Y-%m-%d")
@@ -638,6 +734,8 @@ class TwoXTracker:
                 continue
             prices[key] = px
             meta[key] = c
+            src = "tick" if c.get("priceSource") == "tick" else "tape"
+            self.price_sources[src] = self.price_sources.get(src, 0) + 1
             # Index price from live chain rows only. Archived-strike fallback rows keep the index
             # price from when the strike was archived (can be hours old), so it is never used.
             if not c.get("archivedTickFallback"):
@@ -722,14 +820,27 @@ class TwoXTracker:
             st.day_low = min(st.day_low, px) if st.day_low > 0 else px
             st.prev = px
             if row is not None:
+                if row.get("late"):
+                    src = row.get("priceSource") or "tape"
+                    self.late_by_source[src] = self.late_by_source.get(src, 0) + 1
+                if self.p.extra_log_enabled:
+                    try:
+                        row["extra"] = self._extra_features(key, meta[key], ts, now)
+                    except Exception:  # logging must never stop detection
+                        row["extra"] = None
                 self._open[okey] = row
                 self.signals.append(row)
                 if row["grade"] == "2X":
                     self._follow_rows[id(row)] = row
                 new_rows.append(row)
         self._pick_best(new_rows, ts)
-        entries = self._predict_step(new_rows, prices, frozen, now, ts)
-        entries += self._turn_step(prices, meta, frozen, now, ts)
+        entries: list[dict[str, Any]] = []
+        if self.p.predict_books_enabled:
+            entries += self._predict_step(new_rows, prices, frozen, now, ts)
+        if self.p.turn_books_enabled:
+            entries += self._turn_step(prices, meta, frozen, now, ts)
+        self._near_base_follow(now)
+        self._near_base_step(new_rows, meta, now, ts)
         out += [self._public(r, "signal") for r in new_rows]
         out += [self._public(r, "signal") for r in entries]
         return out
@@ -1437,6 +1548,185 @@ class TwoXTracker:
             "_tgt": targets,
             "_peakAll": fill,
             "_lastAll": px,
+            "priceSource": "tick" if c.get("priceSource") == "tick" else "tape",
+        }
+
+
+    # ------------------------------------------------ near-base CALL books (paper)
+    def _near_base_plans(self) -> tuple[str, ...]:
+        have = set(self.p.exit_plans)
+        return tuple(pl for pl in NEAR_BASE_PLANS if pl in have)
+
+    def _plan_done(self, row: Mapping[str, Any], plan: str) -> bool:
+        if plan == "trail":
+            return bool(row.get("_trailDone"))
+        t = (row.get("_tgt") or {}).get(plan)
+        return bool(t and t.get("done"))
+
+    def _near_base_follow(self, now: datetime) -> None:
+        """Free a near-base book once every exit plan of its open trade has finished."""
+        for book in NEAR_BASE_BOOKS:
+            op = self._nb_open.get(book)
+            if not op:
+                continue
+            row = op["row"]
+            if all(self._plan_done(row, pl) for pl in op["plans"]):
+                self._nb_open[book] = None
+
+    def _near_base_reason(
+        self, row: Mapping[str, Any], book: str, lots_budget: int
+    ) -> Optional[str]:
+        """None when the launch passes the near-base filter, else the first failing check."""
+        p = self.p
+        if row.get("side") != "CALL":
+            return "not_call"
+        if row.get("entryKind") in PAPER_ENTRY_KINDS:
+            return "not_launch"
+        if book == SWEET_SPOT_BOOK and row.get("grade") != "2X":
+            return "not_2x"
+        hm = str(row.get("signalAt") or "")[11:16]
+        if not (p.near_base_start_hm <= hm <= p.near_base_end_hm):
+            return "time"
+        if row.get("late"):
+            return "late"
+        otm = row.get("otmPct")
+        if otm is None or not (p.near_base_min_otm_pct <= float(otm) <= p.near_base_max_otm_pct):
+            return "otm"
+        if not in_best_band(p, str(row.get("symbol")), _num(row.get("fillPremium"))):
+            return "premium_band"
+        fo = row.get("indexFromOpenPct")
+        if fo is None or float(fo) <= p.near_base_min_index_open_pct:
+            return "index_not_up_from_open"
+        m5 = row.get("indexMove5mPct")
+        if m5 is None or float(m5) <= p.near_base_min_index_5m_pct:
+            return "index_5m_not_up"
+        if lots_budget < 1:
+            return "budget"
+        return None
+
+    def _near_base_lots(self, row: Mapping[str, Any]) -> tuple[int, int]:
+        sym = str(row.get("symbol") or "")
+        lot = float(row.get("lotUnits") or 0)
+        try:
+            from app.engines.capital_allocator import lot_multiplier
+
+            lot = float(lot_multiplier(sym) or lot)
+        except Exception:
+            pass
+        fill = _num(row.get("fillPremium"))
+        if lot <= 0 or fill <= 0:
+            return 0, int(lot)
+        return int(self.p.near_base_budget_inr // (fill * lot)), int(lot)
+
+    def _nb_skip(self, book: str, reason: str) -> None:
+        d = self._nb_skips.setdefault(book, {})
+        d[reason] = d.get(reason, 0) + 1
+
+    def _near_base_step(
+        self,
+        new_rows: list[dict[str, Any]],
+        meta: Mapping[str, Mapping[str, Any]],
+        now: datetime,
+        ts: float,
+    ) -> None:
+        p = self.p
+        enabled_books = []
+        if p.near_base_enabled:
+            enabled_books.append(NEAR_BASE_BOOK)
+        if p.sweet_spot_2x_enabled:
+            enabled_books.append(SWEET_SPOT_BOOK)
+        if not enabled_books or not new_rows:
+            return
+        plans = self._near_base_plans()
+        for book in enabled_books:
+            cands: list[dict[str, Any]] = []
+            for row in new_rows:
+                lots, lot = self._near_base_lots(row)
+                why = self._near_base_reason(row, book, lots)
+                if why == "late" and row.get("side") == "CALL":
+                    probe = dict(row)
+                    probe["late"] = False
+                    if self._near_base_reason(probe, book, lots) is None:
+                        self._nb_late[book] = self._nb_late.get(book, 0) + 1
+                if why is not None:
+                    if row.get("side") == "CALL":
+                        self._nb_skip(book, why)
+                    continue
+                cands.append(row)
+            if not cands:
+                continue
+            cands.sort(key=lambda r: (_otm_rank(r), r["key"]))
+            pick = cands[0]
+            if self._nb_open.get(book):
+                for r in cands:
+                    r.setdefault("nearBaseSkip", {})[book] = "book_busy"
+                    self._nb_skip(book, "book_busy")
+                continue
+            if self._nb_buys.get(book, 0) >= p.near_base_max_trades_day:
+                for r in cands:
+                    r.setdefault("nearBaseSkip", {})[book] = "max_trades_day"
+                    self._nb_skip(book, "max_trades_day")
+                continue
+            lots, lot = self._near_base_lots(pick)
+            pick.setdefault("nearBase", {})[book] = {
+                "lots": lots, "lotUnits": lot, "budgetInr": p.near_base_budget_inr,
+                "primaryPlan": plans[0] if plans else None,
+            }
+            pick["books"][book] = list(plans)
+            if not pick.get("_tgt"):
+                pick["_tgt"] = {k: {"done": False} for k in p.target_keys}
+            self._follow_rows[id(pick)] = pick
+            self._nb_buys[book] = self._nb_buys.get(book, 0) + 1
+            self._nb_open[book] = {"row": pick, "plans": list(plans)}
+            for r in cands[1:]:
+                r.setdefault("nearBaseSkip", {})[book] = "not_best_pick"
+                self._nb_skip(book, "not_best_pick")
+
+    def _extra_features(
+        self, key: str, c: Mapping[str, Any], ts: float, now: datetime
+    ) -> dict[str, Any]:
+        """Per-signal research fields already in memory. Missing -> null. No REST calls."""
+        sym = key.split(":", 1)[0]
+        oi = c.get("oi")
+        iv = c.get("iv")
+        prev = self._feat_prev.get(key) or {}
+        oi_chg = None
+        if oi is not None and prev.get("oi") is not None:
+            oi_chg = float(oi) - float(prev["oi"])
+        iv_chg = None
+        if iv is not None and prev.get("iv") is not None:
+            iv_chg = float(iv) - float(prev["iv"])
+        saved = dict(prev)
+        if oi is not None:
+            saved["oi"] = float(oi)
+        if iv is not None:
+            saved["iv"] = float(iv)
+        self._feat_prev[key] = saved
+        bid = _num(c.get("bid"))
+        ask = _num(c.get("ask"))
+        spread = None
+        if bid > 0 and ask > 0 and ask >= bid:
+            spread = round((ask - bid) / ((ask + bid) / 2.0) * 100.0, 3)
+        depth = _depth_snapshot(key, ts)
+        spot = self._index_spot(sym, ts)
+        brk15 = _range_breakout(self._spot_hist.get(sym), ts, 15 * 60, spot)
+        brk30 = _range_breakout(self._spot_hist.get(sym), ts, 30 * 60, spot)
+        return {
+            "iv": round(float(iv), 3) if iv is not None else None,
+            "ivChange": round(iv_chg, 3) if iv_chg is not None else None,
+            "oi": int(oi) if oi is not None else None,
+            "oiChange": int(oi_chg) if oi_chg is not None else None,
+            "volume": c.get("volume"),
+            "bid": bid or None,
+            "ask": ask or None,
+            "spreadPct": spread,
+            "bidQty5": depth.get("bidQty5") if depth else None,
+            "askQty5": depth.get("askQty5") if depth else None,
+            "depthImbalance5": depth.get("depthImbalance5") if depth else None,
+            "futuresBasis": None,
+            "indexBreakout15m": brk15,
+            "indexBreakout30m": brk30,
+            "priceSource": "tick" if c.get("priceSource") == "tick" else "tape",
         }
 
     # ------------------------------------------------------- open setups
@@ -1812,6 +2102,7 @@ class TwoXTracker:
         res = exit_px / fill - 1.0 if fill > 0 else 0.0
         units = int(row.get("lotUnits") or 0)
         lots = int(row.get("lots") or 0)
+        row["_trailDone"] = True
         self._release(row, "trail", now, round(res * fill * units * lots, 2))
         out = self._public(row, "closed")
         out.update({
@@ -1865,6 +2156,19 @@ class TwoXTracker:
             },
             "bestBands": {sym: [lo, hi] for sym, lo, hi in self.p.best_bands},
             "bestSides": list(self.p.best_sides),
+            "nearBase": {
+                "ordersPlaced": False,
+                "paperOnly": True,
+                "enabled": {"near_base_call": self.p.near_base_enabled, "sweet_spot_2x": self.p.sweet_spot_2x_enabled},
+                "buysToday": dict(self._nb_buys),
+                "open": {b: (None if not op else op["row"].get("key")) for b, op in self._nb_open.items()},
+                "skips": {b: dict(v) for b, v in self._nb_skips.items()},
+                "lateFills": dict(self._nb_late),
+                "priceSources": dict(self.price_sources),
+                "lateBySource": dict(self.late_by_source),
+                "predictBooksEnabled": self.p.predict_books_enabled,
+                "turnBooksEnabled": self.p.turn_books_enabled,
+            },
             "openSetups": {
                 sym: {k: s[k] for k in ("open", "hi", "lo", "gapPct", "prevClose", "fade", "brk", "ok")}
                 for sym, s in self._sess.items()
@@ -2032,7 +2336,79 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         ),
         "predictSkipped": _count([r for r in sig if r.get("predictSkip")], "predictSkip"),
         "predictScore": predict_score(every),
+        "nearBase": summarize_near_base(every),
     }
+
+
+def summarize_near_base(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Daily paper result of the near-base CALL book and the sweet-spot 2X book, per exit plan.
+    P&L is scaled to the near-base lots stored on the buy (Rs 8,500 budget)."""
+    every = [e for e in events if e.get("event") == EVENT]
+    out: dict[str, Any] = {"ordersPlaced": False, "paperOnly": True, "books": {}}
+    for book in NEAR_BASE_BOOKS:
+        buys = [
+            r for r in every
+            if r.get("status") == "signal" and book in (r.get("books") or {})
+        ]
+        closed = {
+            (r.get("key"), r.get("signalAt")): r
+            for r in every if r.get("status") == "closed" and book in (r.get("books") or {})
+        }
+        fol = {
+            (r.get("key"), r.get("signalAt")): r
+            for r in every if r.get("status") == "followup" and book in (r.get("books") or {})
+        }
+        plans: dict[str, Any] = {}
+        for plan in NEAR_BASE_PLANS:
+            rows = []
+            for b in buys:
+                if plan not in ((b.get("books") or {}).get(book) or []):
+                    continue
+                ident = (b.get("key"), b.get("signalAt"))
+                nb = ((b.get("nearBase") or {}).get(book) or {})
+                lots = int(nb.get("lots") or b.get("lots") or 0)
+                units = int(nb.get("lotUnits") or b.get("lotUnits") or 0)
+                fill = _num(b.get("fillPremium"))
+                if plan == "trail":
+                    c = closed.get(ident)
+                    if not c:
+                        continue
+                    res = _num(c.get("resultPct"))
+                    peak = _num(c.get("peakMultiple"))
+                else:
+                    f = fol.get(ident)
+                    t = ((f or {}).get("targets") or {}).get(plan) or {}
+                    if not t.get("done"):
+                        continue
+                    res = _num(t.get("resultPct"))
+                    peak = _num((f or {}).get("peakAfterSignal"))
+                pnl = res / 100.0 * fill * units * lots
+                rows.append({"res": res, "pnl": pnl, "peak": peak})
+            n = len(rows)
+            plans[plan] = {
+                "closed": n,
+                "wins": sum(1 for x in rows if x["pnl"] > 0),
+                "hit50": sum(1 for x in rows if x["peak"] >= 1.5),
+                "hit2x": sum(1 for x in rows if x["peak"] >= 2.0),
+                "pnlInr": round(sum(x["pnl"] for x in rows), 2),
+                "avgResultPct": round(sum(x["res"] for x in rows) / n, 2) if n else 0.0,
+            }
+        out["books"][book] = {
+            "buys": len(buys),
+            "primaryPlan": "h75",
+            "plans": plans,
+            "trades": [
+                {
+                    "key": b.get("key"), "signalAt": b.get("signalAt"),
+                    "fill": b.get("fillPremium"), "grade": b.get("grade"),
+                    "shape": b.get("shape"), "otmPct": b.get("otmPct"),
+                    "priceSource": b.get("priceSource"),
+                    "lots": ((b.get("nearBase") or {}).get(book) or {}).get("lots"),
+                }
+                for b in buys
+            ],
+        }
+    return out
 
 
 def predict_score(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
@@ -2280,8 +2656,11 @@ def observe_tape_batch(
                     _seen_index["prev"][sym] = val
                 return val
 
+            contracts = _prepare_contracts(contracts, snapshots, tr.p)
+            _remember_tape(now, contracts, snapshots)
             rows = tr.observe(now, contracts, _greeks_lookup(snapshots), _open, _prev)
             _save_checkpoint(tr, _ist(now))
+            _ensure_tick_feeder(tr.p)
             return rows
     except Exception as exc:  # pragma: no cover - must never disturb the live loop
         logger.debug("2x signal skipped: %s", exc)
@@ -2495,4 +2874,177 @@ def status_summary(settings: Any = None) -> dict[str, Any]:
         out["today"]["books"] = st["summary"]["books"]
         out["today"]["byEntryType"] = st["byEntryType"]
         out["today"]["skippedByRules"] = st["summary"]["skippedByRules"]
+        out["today"]["nearBase"] = st["summary"].get("nearBase")
+        out["today"]["nearBaseLive"] = st.get("nearBase")
     return out
+
+
+# ---------------------------------------------------------------- tick feed (paper)
+# The 10 s premium tape stays the fallback. When the WebSocket LTP cache (tick_store) has a fresh
+# price, that price is used instead, both on each tape batch and between batches. No REST calls.
+_tape_contracts: list[dict[str, Any]] = []
+_tape_snapshots: Optional[Mapping[str, Any]] = None
+_tape_at: float = 0.0
+_tick_thread_started = False
+_tick_dirty = False
+
+
+def _snapshot_leg_fields(snapshots: Optional[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """key -> iv / bid / ask from the snapshot heatmap already in memory."""
+    out: dict[str, dict[str, Any]] = {}
+    if not snapshots:
+        return out
+    for symbol, snap in snapshots.items():
+        for row in getattr(snap, "heatmap", None) or []:
+            strike = _num(getattr(row, "strike", None))
+            if strike <= 0:
+                continue
+            for side, iv_n, bid_n, ask_n in (
+                ("CALL", "callIv", "callBid", "callAsk"),
+                ("PUT", "putIv", "putBid", "putAsk"),
+            ):
+                key = f"{str(symbol).upper()}:{side}:{strike:g}"
+                # contract keys use the strike as stored; also index the raw float form
+                fields = {
+                    "iv": getattr(row, iv_n, None),
+                    "bid": getattr(row, bid_n, None),
+                    "ask": getattr(row, ask_n, None),
+                }
+                out[key] = fields
+                out[f"{str(symbol).upper()}:{side}:{strike}"] = fields
+    return out
+
+
+def _prepare_contracts(
+    contracts: Iterable[Mapping[str, Any]],
+    snapshots: Optional[Mapping[str, Any]],
+    p: TwoXParams,
+) -> list[dict[str, Any]]:
+    """Copy tape contracts, attach IV / bid / ask from the snapshot, overlay fresh WS LTPs."""
+    legs = _snapshot_leg_fields(snapshots) if p.extra_log_enabled else {}
+    ticks = None
+    if p.tick_feed_enabled:
+        try:
+            from app.services import tick_store
+
+            ticks = tick_store
+        except Exception:
+            ticks = None
+    spots: dict[str, float] = {}
+    out: list[dict[str, Any]] = []
+    for c in contracts or []:
+        d = dict(c)
+        key = str(d.get("key") or "")
+        leg = legs.get(key)
+        if leg:
+            for f in ("iv", "bid", "ask"):
+                if d.get(f) is None and leg.get(f) is not None:
+                    d[f] = leg.get(f)
+        d.setdefault("priceSource", "tape")
+        if ticks is not None:
+            ik = d.get("instrumentKey")
+            if ik:
+                try:
+                    ltp = ticks.get_ltp(str(ik), max_age_seconds=p.tick_max_age_s)
+                except Exception:
+                    ltp = None
+                if ltp and ltp > 0:
+                    d["premium"] = float(ltp)
+                    d["priceSource"] = "tick"
+            sym = key.split(":", 1)[0]
+            if sym and not d.get("archivedTickFallback"):
+                if sym not in spots:
+                    try:
+                        spots[sym] = float(ticks.get_index_spot(sym, max_age_seconds=p.tick_max_age_s) or 0.0)
+                    except Exception:
+                        spots[sym] = 0.0
+                if spots[sym] > 0:
+                    d["spot"] = spots[sym]
+        out.append(d)
+    return out
+
+
+def _remember_tape(now: datetime, contracts: list[dict[str, Any]], snapshots: Optional[Mapping[str, Any]]) -> None:
+    global _tape_contracts, _tape_snapshots, _tape_at
+    _tape_contracts = [dict(c) for c in contracts]
+    _tape_snapshots = snapshots
+    _tape_at = _ist(now).timestamp()
+
+
+def _ensure_tick_feeder(p: TwoXParams) -> None:
+    global _tick_thread_started, _tick_dirty
+    if _tick_thread_started or not p.tick_feed_enabled:
+        return
+    try:
+        from app.services.tick_store import on_tick
+
+        def _mark(key: str, ltp: float) -> None:
+            global _tick_dirty
+            _tick_dirty = True
+
+        on_tick(_mark)
+        t = threading.Thread(target=_tick_loop, name="twox-tick-feed", daemon=True)
+        t.start()
+        _tick_thread_started = True
+    except Exception as exc:  # pragma: no cover
+        logger.debug("2x tick feed not started: %s", exc)
+
+
+def _tick_loop() -> None:
+    global _tick_dirty
+    while True:
+        try:
+            p = params_from_settings()
+            time.sleep(max(0.2, float(p.tick_feed_interval_s or 1.0)))
+            if not _tick_dirty or not p.tick_feed_enabled or not enabled():
+                continue
+            _tick_dirty = False
+            feed_ticks(datetime.now(IST))
+        except Exception as exc:  # pragma: no cover
+            logger.debug("2x tick feed skipped: %s", exc)
+
+
+def feed_ticks(now: datetime) -> list[dict[str, Any]]:
+    """Feed the tracker the latest WebSocket prices between tape batches. Paper only. Never raises."""
+    try:
+        from app.engines.shadow_context import quiet
+
+        if quiet() or not enabled():
+            return []
+        p = params_from_settings()
+        if not p.tick_feed_enabled or not _tape_contracts:
+            return []
+        now = _ist(now)
+        # Do not run ahead of a tape batch that has not arrived for a long time (feed down).
+        if _tape_at and now.timestamp() - _tape_at > 120:
+            return []
+        contracts = _prepare_contracts(_tape_contracts, _tape_snapshots, p)
+        if not any(c.get("priceSource") == "tick" for c in contracts):
+            return []
+        with _obs_lock:
+            tr = _instance()
+            if tr._day != now.strftime("%Y-%m-%d"):
+                return []
+            open_for = _index_open_lookup(_tape_snapshots)
+            prev_for = _prev_close_lookup(_tape_snapshots)
+
+            def _open(sym: str) -> float:
+                val = open_for(sym)
+                return val if val > 0 else _seen_index["open"].get(sym, 0.0)
+
+            def _prev(sym: str) -> float:
+                val = prev_for(sym)
+                return val if val > 0 else _seen_index["prev"].get(sym, 0.0)
+
+            rows = tr.observe(now, contracts, _greeks_lookup(_tape_snapshots), _open, _prev)
+        if rows:
+            try:
+                from app.services.radar_learning import record_twox_signal
+
+                record_twox_signal(now.strftime("%Y-%m-%d"), rows, now)
+            except Exception as exc:
+                logger.debug("2x tick rows not recorded: %s", exc)
+        return rows
+    except Exception as exc:  # pragma: no cover
+        logger.debug("2x tick feed skipped: %s", exc)
+        return []
